@@ -1,0 +1,1613 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BottomBar } from './components/BottomBar';
+import { CostModal } from './components/CostModal';
+import { DrawingSheetModal } from './components/DrawingSheetModal';
+import { LeftSidebar } from './components/LeftSidebar';
+import { MoveDialog } from './components/MoveDialog';
+import { RightSidebar } from './components/RightSidebar';
+import { RoomModal } from './components/RoomModal';
+import { SceneViewport, SceneViewportHandle } from './components/SceneViewport';
+import { TopToolbar } from './components/TopToolbar';
+import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from './data/catalog';
+import { MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
+import { PROJECT_PRESETS } from './data/presets';
+import {
+  CameraViewMode,
+  CustomDimension,
+  DrawingCallout,
+  DrawingConfig,
+  DrawingConfigsByDoc,
+  DrawingDimension,
+  DrawingDocType,
+  GridStepMm,
+  PriceConfig,
+  ProjectData,
+  RenderMode,
+  RoomConfig,
+  RoomFeature,
+  SavedSection,
+  SceneModule,
+  SectionConfig,
+} from './types/furniture';
+import { calculateBOM, exportBOMtoCSV } from './utils/costCalculator';
+import { getRoomBounds, snapToNearestWall } from './utils/roomGeometry';
+import { createDefaultSectionConfig } from './utils/sectionMath';
+import { findAllCollidingIds, getEffectiveFootprint, snapPosition } from './utils/snapEngine';
+
+const AUTOSAVE_KEY = 'pro100_web_autosave_v1';
+const RECENT_ORDERS_KEY = 'pro100_web_recent_orders_v1';
+
+function loadRecentOrders(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentOrders(list: string[]) {
+  try {
+    localStorage.setItem(RECENT_ORDERS_KEY, JSON.stringify(list.slice(0, 5)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function sanitizeLoadedSection(sec: SectionConfig | undefined, room: RoomConfig): SectionConfig | undefined {
+  if (!sec || typeof sec.enabled !== 'boolean') return undefined;
+  const ny = sec.planeNormal?.y ?? 0;
+  // Reset accidental oblique diagonal planeNormal saved by earlier builds back to clean cardinal axis
+  const isTilted = Math.abs(ny) > 0.015 && Math.abs(ny) < 0.985;
+  const fallback = createDefaultSectionConfig(room);
+  return {
+    ...fallback,
+    ...sec,
+    planeNormal: isTilted
+      ? { x: 0, y: 0, z: -1 }
+      : sec.planeNormal ?? fallback.planeNormal,
+    planePoint: sec.planePoint ?? fallback.planePoint,
+    localCenter: sec.localCenter ?? fallback.localCenter,
+    pickPlaneActive: false,
+    pickCenterActive: false,
+  };
+}
+
+interface HistorySnapshot {
+  room: RoomConfig;
+  modules: SceneModule[];
+  roomFeatures: RoomFeature[];
+  customDimensions: CustomDimension[];
+}
+
+function createDefaultDrawingConfig(
+  docType: DrawingDocType,
+  projectName: string,
+  orderName = '',
+  roomName = '',
+): DrawingConfig {
+  const baseStamp = {
+    title: roomName || projectName || 'Кухня',
+    orderNumber: orderName || 'Договор №001',
+    docSubtitle:
+      docType === 'agreement'
+        ? 'Эскиз на согласование'
+        : docType === 'assembly'
+          ? 'Сборочный чертёж'
+          : 'Спецификация материалов',
+    author: 'Конструктор',
+    checker: 'Тех. контроль',
+    normControl: '',
+    approver: '',
+    company: 'Мебельное ателье',
+    sheetNumber: '1',
+    sheetsTotal: docType === 'agreement' ? '1' : '1',
+  };
+
+  if (docType === 'assembly') {
+    return {
+      paperFormat: 'A4',
+      orientation: 'landscape',
+      scaleMode: 'auto',
+      enabledViews: ['iso'],
+      specPosition: 'bottom',
+      stampPosition: 'bottom-right',
+      showModuleDims: true,
+      showOverallDims: true,
+      showCustomDims: true,
+      showPositionNumbers: true,
+      showGrid: false,
+      showSectionDetail: true,
+      detailScaleMode: 'auto',
+      agreementNotes: '',
+      viewOffsets: {
+        top: { dx: 0, dy: 0 },
+        front: { dx: 0, dy: 0 },
+        right: { dx: 0, dy: 0 },
+        iso: { dx: 0, dy: 0 },
+      },
+      annotations: [],
+      stamp: baseStamp,
+    };
+  }
+
+  if (docType === 'specification') {
+    return {
+      paperFormat: 'A4',
+      orientation: 'portrait',
+      scaleMode: 'auto',
+      enabledViews: ['top'],
+      specPosition: 'bottom',
+      stampPosition: 'bottom-right',
+      showModuleDims: false,
+      showOverallDims: false,
+      showCustomDims: false,
+      showPositionNumbers: true,
+      showGrid: false,
+      showSectionDetail: false,
+      detailScaleMode: 'auto',
+      agreementNotes: '',
+      viewOffsets: {
+        top: { dx: 0, dy: 0 },
+        front: { dx: 0, dy: 0 },
+        right: { dx: 0, dy: 0 },
+        iso: { dx: 0, dy: 0 },
+      },
+      annotations: [],
+      stamp: baseStamp,
+    };
+  }
+
+  // agreement
+  return {
+    paperFormat: 'A3',
+    orientation: 'landscape',
+    scaleMode: 'auto',
+    enabledViews: ['top', 'front', 'right', 'iso'],
+    specPosition: 'hidden',
+    stampPosition: 'bottom-right',
+    showModuleDims: true,
+    showOverallDims: true,
+    showCustomDims: true,
+    showPositionNumbers: true,
+    showGrid: true,
+    showSectionDetail: false,
+    detailScaleMode: 'auto',
+    agreementNotes:
+      'Корпус — ЛДСП 16 мм влагостойкая. Кромка ПВХ 2 мм по передним торцам, 0,5 мм по остальным открытым. Фасады — МДФ 18 мм.',
+    viewOffsets: {
+      top: { dx: 0, dy: 0 },
+      front: { dx: 0, dy: 0 },
+      right: { dx: 0, dy: 0 },
+      iso: { dx: 0, dy: 0 },
+    },
+    annotations: [],
+    stamp: baseStamp,
+  };
+}
+
+function createDefaultDrawingConfigs(
+  projectName: string,
+  orderName = '',
+  roomName = '',
+): DrawingConfigsByDoc {
+  return {
+    agreement: createDefaultDrawingConfig('agreement', projectName, orderName, roomName),
+    assembly: createDefaultDrawingConfig('assembly', projectName, orderName, roomName),
+    specification: createDefaultDrawingConfig('specification', projectName, orderName, roomName),
+  };
+}
+
+function mergeDrawingConfigs(
+  saved: Partial<DrawingConfigsByDoc> | undefined,
+  projectName: string,
+  orderName = '',
+  roomName = '',
+): DrawingConfigsByDoc {
+  const defaults = createDefaultDrawingConfigs(projectName, orderName, roomName);
+  if (!saved) return defaults;
+  return {
+    agreement: saved.agreement
+      ? {
+          ...defaults.agreement,
+          ...saved.agreement,
+          viewOffsets: { ...defaults.agreement.viewOffsets, ...(saved.agreement.viewOffsets ?? {}) },
+          stamp: { ...defaults.agreement.stamp, ...(saved.agreement.stamp ?? {}) },
+        }
+      : defaults.agreement,
+    assembly: saved.assembly
+      ? {
+          ...defaults.assembly,
+          ...saved.assembly,
+          viewOffsets: { ...defaults.assembly.viewOffsets, ...(saved.assembly.viewOffsets ?? {}) },
+          stamp: { ...defaults.assembly.stamp, ...(saved.assembly.stamp ?? {}) },
+        }
+      : defaults.assembly,
+    specification: saved.specification
+      ? {
+          ...defaults.specification,
+          ...saved.specification,
+          viewOffsets: { ...defaults.specification.viewOffsets, ...(saved.specification.viewOffsets ?? {}) },
+          stamp: { ...defaults.specification.stamp, ...(saved.specification.stamp ?? {}) },
+        }
+      : defaults.specification,
+  };
+}
+
+function createInitialProject(): ProjectData {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ProjectData;
+      if (
+        parsed &&
+        Array.isArray(parsed.modules) &&
+        parsed.room &&
+        Number.isFinite(parsed.room.width) &&
+        Number.isFinite(parsed.room.depth) &&
+        Number.isFinite(parsed.room.height)
+      ) {
+        const validPoly =
+          Array.isArray(parsed.room.polygon) &&
+          parsed.room.polygon.length >= 3 &&
+          parsed.room.polygon.every((p) => Number.isFinite(p?.x) && Number.isFinite(p?.z))
+            ? parsed.room.polygon
+            : undefined;
+        const roomObj: RoomConfig = {
+          name: typeof parsed.room.name === 'string' ? parsed.room.name : undefined,
+          width: Math.max(1000, parsed.room.width),
+          depth: Math.max(1000, parsed.room.depth),
+          height: Math.max(1800, parsed.room.height),
+          polygon: validPoly,
+        };
+        const defaultPrices = createDefaultPriceConfig();
+        return {
+          name: parsed.name || 'Проект кухни',
+          orderName: typeof parsed.orderName === 'string' ? parsed.orderName : '',
+          room: roomObj,
+          modules: parsed.modules.filter((m) => m && m.id && Number.isFinite(m.w) && Number.isFinite(m.h) && Number.isFinite(m.d)),
+          roomFeatures: Array.isArray(parsed.roomFeatures)
+            ? parsed.roomFeatures.filter((f) => f && f.id && Number.isFinite(f.w))
+            : [],
+          customDimensions: Array.isArray(parsed.customDimensions)
+            ? parsed.customDimensions.filter((d) => d && d.id && d.p1 && d.p2)
+            : [],
+          drawingDimensions: Array.isArray(parsed.drawingDimensions)
+            ? parsed.drawingDimensions.filter((d) => d && d.id && Array.isArray(d.points))
+            : [],
+          drawingCallouts: Array.isArray(parsed.drawingCallouts)
+            ? parsed.drawingCallouts.filter((c) => c && c.id && typeof c.text === 'string')
+            : [],
+          drawingConfigs: parsed.drawingConfigs,
+          savedSections: Array.isArray(parsed.savedSections)
+            ? parsed.savedSections.filter((s) => s && s.id && s.section)
+            : [],
+          activeSection: sanitizeLoadedSection(parsed.activeSection, roomObj),
+          priceConfig: parsed.priceConfig
+            ? {
+                ...defaultPrices,
+                ...parsed.priceConfig,
+                materialPrices: {
+                  ...defaultPrices.materialPrices,
+                  ...(parsed.priceConfig.materialPrices ?? {}),
+                },
+              }
+            : defaultPrices,
+        };
+      }
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  const preset = PROJECT_PRESETS[0];
+  return {
+    name: preset.name,
+    room: { ...preset.room },
+    modules: preset.modules.map((m) => ({ ...m })),
+    roomFeatures: [],
+    customDimensions: [],
+    drawingDimensions: [],
+    drawingCallouts: [],
+    priceConfig: createDefaultPriceConfig(),
+  };
+}
+
+function makeUniqueId(prefix = 'mod'): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function App() {
+  const initial = useMemo(() => createInitialProject(), []);
+
+  const [projectName, setProjectName] = useState(initial.name);
+  const [orderName, setOrderName] = useState(initial.orderName ?? '');
+  const [recentOrders, setRecentOrders] = useState<string[]>(() => loadRecentOrders());
+  const [room, setRoom] = useState<RoomConfig>(initial.room);
+  const [modules, setModules] = useState<SceneModule[]>(initial.modules);
+  const [roomFeatures, setRoomFeatures] = useState<RoomFeature[]>(initial.roomFeatures ?? []);
+  const [customDimensions, setCustomDimensions] = useState<CustomDimension[]>(
+    initial.customDimensions ?? [],
+  );
+  const [priceConfig, setPriceConfig] = useState<PriceConfig>(initial.priceConfig);
+
+  const [selectedId, setSelectedId] = useState<string | null>(initial.modules[0]?.id ?? null);
+  const [selectedType, setSelectedType] = useState<'module' | 'feature' | null>(
+    initial.modules[0] ? 'module' : null,
+  );
+
+  const [cameraMode, setCameraMode] = useState<CameraViewMode>('perspective');
+  const [renderMode, setRenderMode] = useState<RenderMode>('realistic');
+  const [gridStepMm, setGridStepMm] = useState<GridStepMm>(50);
+  const [magneticSnap, setMagneticSnap] = useState(true);
+  const [collisionDetection, setCollisionDetection] = useState(true);
+  const [blockCollisions, setBlockCollisions] = useState(false);
+  const [verticalDragMode, setVerticalDragMode] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showDimensions, setShowDimensions] = useState(true);
+  const [dimensionToolActive, setDimensionToolActive] = useState(false);
+
+  const [costModalOpen, setCostModalOpen] = useState(false);
+  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
+  const [roomModalOpen, setRoomModalOpen] = useState(false);
+  const [drawingModalOpen, setDrawingModalOpen] = useState(false);
+  const [drawingDocType, setDrawingDocType] = useState<DrawingDocType>('agreement');
+  const [drawingConfigs, setDrawingConfigs] = useState<DrawingConfigsByDoc>(() =>
+    mergeDrawingConfigs(
+      initial.drawingConfigs,
+      initial.name,
+      initial.orderName ?? '',
+      initial.room.name ?? '',
+    ),
+  );
+  const [drawingDimensions, setDrawingDimensions] = useState<DrawingDimension[]>(
+    () => initial.drawingDimensions ?? [],
+  );
+  const [drawingCallouts, setDrawingCallouts] = useState<DrawingCallout[]>(
+    () => initial.drawingCallouts ?? [],
+  );
+  const [section, setSection] = useState<SectionConfig>(
+    () => initial.activeSection ?? createDefaultSectionConfig(initial.room),
+  );
+  const [savedSections, setSavedSections] = useState<SavedSection[]>(
+    () => initial.savedSections ?? [],
+  );
+  const [selectedDrawingSectionId, setSelectedDrawingSectionId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Undo / Redo history
+  const [history, setHistory] = useState<HistorySnapshot[]>([]);
+  const [future, setFuture] = useState<HistorySnapshot[]>([]);
+  const lastCommittedRef = useRef<HistorySnapshot>({
+    room: initial.room,
+    modules: initial.modules,
+    roomFeatures: initial.roomFeatures ?? [],
+    customDimensions: initial.customDimensions ?? [],
+  });
+
+  const viewportRef = useRef<SceneViewportHandle | null>(null);
+  const clipboardRef = useRef<SceneModule | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Autosave to localStorage
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const data: ProjectData = {
+          name: projectName,
+          orderName,
+          room,
+          modules,
+          roomFeatures,
+          customDimensions,
+          drawingDimensions,
+          drawingCallouts,
+          drawingConfigs,
+          savedSections,
+          activeSection: section,
+          priceConfig,
+        };
+        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(data));
+      } catch {
+        // ignore quota errors
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    projectName,
+    orderName,
+    room,
+    modules,
+    roomFeatures,
+    customDimensions,
+    drawingDimensions,
+    drawingCallouts,
+    drawingConfigs,
+    savedSections,
+    section,
+    priceConfig,
+  ]);
+
+  const pushHistory = useCallback(
+    (
+      nextRoom: RoomConfig,
+      nextModules: SceneModule[],
+      nextFeatures: RoomFeature[] = roomFeatures,
+      nextDims: CustomDimension[] = customDimensions,
+    ) => {
+      const prev = lastCommittedRef.current;
+      setHistory((h) => [...h.slice(-39), prev]);
+      setFuture([]);
+      lastCommittedRef.current = {
+        room: { ...nextRoom, polygon: nextRoom.polygon?.map((p) => ({ ...p })) },
+        modules: nextModules.map((m) => ({ ...m })),
+        roomFeatures: nextFeatures.map((f) => ({ ...f })),
+        customDimensions: nextDims.map((d) => ({ ...d, p1: { ...d.p1 }, p2: { ...d.p2 } })),
+      };
+    },
+    [roomFeatures, customDimensions],
+  );
+
+  const commitCurrentToHistory = useCallback(() => {
+    setHistory((h) => [...h.slice(-39), lastCommittedRef.current]);
+    setFuture([]);
+    lastCommittedRef.current = {
+      room: { ...room, polygon: room.polygon?.map((p) => ({ ...p })) },
+      modules: modules.map((m) => ({ ...m })),
+      roomFeatures: roomFeatures.map((f) => ({ ...f })),
+      customDimensions: customDimensions.map((d) => ({ ...d, p1: { ...d.p1 }, p2: { ...d.p2 } })),
+    };
+  }, [room, modules, roomFeatures, customDimensions]);
+
+  const handleUndo = useCallback(() => {
+    setHistory((prevHist) => {
+      if (prevHist.length === 0) return prevHist;
+      const target = prevHist[prevHist.length - 1];
+      setFuture((f) => [lastCommittedRef.current, ...f]);
+      lastCommittedRef.current = target;
+      setRoom(target.room);
+      setModules(target.modules);
+      setRoomFeatures(target.roomFeatures);
+      setCustomDimensions(target.customDimensions);
+      return prevHist.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prevFut) => {
+      if (prevFut.length === 0) return prevFut;
+      const target = prevFut[0];
+      setHistory((h) => [...h, lastCommittedRef.current]);
+      lastCommittedRef.current = target;
+      setRoom(target.room);
+      setModules(target.modules);
+      setRoomFeatures(target.roomFeatures);
+      setCustomDimensions(target.customDimensions);
+      return prevFut.slice(1);
+    });
+  }, []);
+
+  const handleSelectEntity = useCallback((id: string | null, type: 'module' | 'feature' | null) => {
+    setSelectedId(id);
+    setSelectedType(type);
+  }, []);
+
+  const selectedModule = useMemo(
+    () => (selectedType === 'module' ? modules.find((m) => m.id === selectedId) ?? null : null),
+    [modules, selectedId, selectedType],
+  );
+
+  const selectedFeature = useMemo(
+    () =>
+      selectedType === 'feature' ? roomFeatures.find((f) => f.id === selectedId) ?? null : null,
+    [roomFeatures, selectedId, selectedType],
+  );
+
+  const selectedEntity = selectedModule ?? selectedFeature;
+
+  const collidingIds = useMemo(
+    () => (collisionDetection ? findAllCollidingIds(modules) : new Set<string>()),
+    [modules, collisionDetection],
+  );
+
+  const bom = useMemo(() => calculateBOM(modules, priceConfig), [modules, priceConfig]);
+
+  const getCameraSectionNormal = useCallback((mode: CameraViewMode) => {
+    switch (mode) {
+      case 'top':
+        return { x: 0, y: -1, z: 0 };
+      case 'front':
+        return { x: 0, y: 0, z: -1 };
+      case 'back':
+        return { x: 0, y: 0, z: 1 };
+      case 'right':
+        return { x: -1, y: 0, z: 0 };
+      case 'left':
+        return { x: 1, y: 0, z: 0 };
+      case 'axonometry':
+      case 'perspective':
+      default:
+        return viewportRef.current?.getCardinalViewNormal() ?? { x: 0, y: 0, z: -1 };
+    }
+  }, []);
+
+  const handleUpdateSection = useCallback((patch: Partial<SectionConfig>) => {
+    setSection((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleSetSectionPlaneAxis = useCallback(
+    (axis: 'front' | 'profile' | 'plan') => {
+      const b = getRoomBounds(room);
+      const normal =
+        axis === 'plan'
+          ? { x: 0, y: -1, z: 0 }
+          : axis === 'profile'
+            ? { x: -1, y: 0, z: 0 }
+            : { x: 0, y: 0, z: -1 };
+      setSection((prev) => ({
+        ...prev,
+        planeNormal: normal,
+        planePoint: {
+          x: Math.round((b.minX + b.maxX) * 0.5),
+          y: Math.round(room.height * 0.5),
+          z: Math.round((b.minZ + b.maxZ) * 0.5),
+        },
+        planeOffsetMm: 0,
+        pickPlaneActive: false,
+      }));
+    },
+    [room],
+  );
+
+  const handleAlignSectionToCamera = useCallback(
+    (targetMode: CameraViewMode = cameraMode) => {
+      const b = getRoomBounds(room);
+      const normal = getCameraSectionNormal(targetMode);
+      setSection((prev) => ({
+        ...prev,
+        planeNormal: normal,
+        planePoint: {
+          x: Math.round((b.minX + b.maxX) * 0.5),
+          y: Math.round(room.height * 0.5),
+          z: Math.round((b.minZ + b.maxZ) * 0.5),
+        },
+        planeOffsetMm: 0,
+        pickPlaneActive: false,
+      }));
+    },
+    [cameraMode, room, getCameraSectionNormal],
+  );
+
+  const handleToggleSectionEnabled = useCallback(
+    (enabled: boolean) => {
+      if (!enabled) {
+        setSection((prev) => ({
+          ...prev,
+          enabled: false,
+          pickPlaneActive: false,
+          pickCenterActive: false,
+        }));
+        return;
+      }
+      const b = getRoomBounds(room);
+      const normal = getCameraSectionNormal(cameraMode);
+      setSection((prev) => ({
+        ...prev,
+        enabled: true,
+        planeNormal: normal,
+        planePoint: {
+          x: Math.round((b.minX + b.maxX) * 0.5),
+          y: Math.round(room.height * 0.5),
+          z: Math.round((b.minZ + b.maxZ) * 0.5),
+        },
+        planeOffsetMm: 0,
+        pickPlaneActive: false,
+        pickCenterActive: prev.mode === 'local',
+      }));
+    },
+    [cameraMode, room, getCameraSectionNormal],
+  );
+
+  const handleChangeCameraMode = useCallback(
+    (mode: CameraViewMode) => {
+      setCameraMode(mode);
+      if (
+        section.enabled &&
+        section.mode === 'plane' &&
+        mode !== 'perspective' &&
+        mode !== 'axonometry'
+      ) {
+        handleAlignSectionToCamera(mode);
+      }
+    },
+    [section.enabled, section.mode, handleAlignSectionToCamera],
+  );
+
+  const handleCaptureSectionSnapshot = useCallback(() => {
+    const index = savedSections.length + 1;
+    const shapeLabel =
+      section.localShape === 'sphere'
+        ? 'Сфера'
+        : section.localShape === 'box'
+          ? 'Куб'
+          : 'Цилиндр';
+    const name =
+      section.mode === 'plane'
+        ? `Разрез ${index} (Плоскость)`
+        : `Сечение ${index} (${shapeLabel} Ø${section.localDiameterMm})`;
+    const snap: SavedSection = {
+      id: makeUniqueId('sec'),
+      name,
+      createdAt: new Date().toISOString(),
+      section: {
+        ...section,
+        enabled: true,
+        pickPlaneActive: false,
+        pickCenterActive: false,
+        planeNormal: { ...section.planeNormal },
+        planePoint: { ...section.planePoint },
+        localCenter: { ...section.localCenter },
+      },
+    };
+    setSavedSections((prev) => [...prev, snap]);
+    setSelectedDrawingSectionId(snap.id);
+    notify(`«${name}» сохранён — автоматически подтянется в Чертежи`);
+  }, [savedSections.length, section, notify]);
+
+  const handleDeleteSavedSection = useCallback(
+    (id: string) => {
+      setSavedSections((prev) => prev.filter((s) => s.id !== id));
+      setSelectedDrawingSectionId((prev) => (prev === id ? null : prev));
+    },
+    [],
+  );
+
+  const handleOpenDrawingModal = useCallback(() => {
+    if (section.enabled) {
+      setSelectedDrawingSectionId('__active__');
+    } else if (savedSections.length > 0) {
+      setSelectedDrawingSectionId((prev) => {
+        if (prev && savedSections.some((s) => s.id === prev)) return prev;
+        return savedSections[savedSections.length - 1].id;
+      });
+    } else {
+      setSelectedDrawingSectionId(null);
+    }
+    setDrawingModalOpen(true);
+  }, [section.enabled, savedSections]);
+
+  // Add module from template at specified or auto-snapped position
+  const addModuleFromTemplate = useCallback(
+    (templateId: string, dropX?: number, dropY?: number, dropZ?: number) => {
+      const tpl = TEMPLATE_MAP[templateId];
+      if (!tpl) return;
+
+      const bounds = getRoomBounds(room);
+      const rawX = dropX ?? Math.round((bounds.minX + bounds.maxX) / 2);
+      const rawY = dropY ?? tpl.defaultY;
+      const rawZ = dropZ ?? Math.round(bounds.minZ + tpl.defaultDims.d / 2);
+
+      const candidate: SceneModule = {
+        id: makeUniqueId('mod'),
+        templateId: tpl.id,
+        name: tpl.name,
+        kind: tpl.kind,
+        x: rawX,
+        y: rawY,
+        z: rawZ,
+        w: tpl.defaultDims.w,
+        h: tpl.defaultDims.h,
+        d: tpl.defaultDims.d,
+        rotationY: 0,
+        thickness: 16,
+        bodyMaterialId: tpl.defaultBodyMaterialId,
+        frontMaterialId: tpl.defaultFrontMaterialId,
+        topMaterialId: tpl.defaultTopMaterialId,
+        doorCount: tpl.doorCount,
+        drawerCount: tpl.drawerCount,
+        shelfCount: tpl.shelfCount,
+        hasCountertop: tpl.hasCountertop,
+        hasPlinth: tpl.hasPlinth,
+        hasRod: tpl.hasRod,
+        hasSink: tpl.hasSink,
+        hasOven: tpl.hasOven,
+        visible: true,
+        locked: false,
+      };
+
+      const snapped = snapPosition(candidate, modules, room, {
+        gridStepMm,
+        magneticSnap,
+        clampToRoom: true,
+      });
+      candidate.x = snapped.x;
+      candidate.y = snapped.y;
+      candidate.z = snapped.z;
+
+      const nextModules = [...modules, candidate];
+      setModules(nextModules);
+      setSelectedId(candidate.id);
+      setSelectedType('module');
+      pushHistory(room, nextModules);
+    },
+    [modules, room, gridStepMm, magneticSnap, pushHistory],
+  );
+
+  // Add room feature (door, window, radiator, pipe, vent, outlet, column)
+  const addFeatureFromTemplate = useCallback(
+    (
+      templateId: string,
+      dropX?: number,
+      dropY?: number,
+      dropZ?: number,
+      dropRotY?: number,
+    ) => {
+      const tpl = ROOM_FEATURE_MAP[templateId];
+      if (!tpl) return;
+
+      const bounds = getRoomBounds(room);
+      let x = dropX ?? Math.round((bounds.minX + bounds.maxX) / 2);
+      const y = dropY ?? tpl.defaultY;
+      let z = dropZ ?? Math.round(bounds.minZ + tpl.defaultDims.d / 2);
+      let rotationY = dropRotY ?? 0;
+
+      if (tpl.wallSnap && dropX === undefined) {
+        const wallSnap = snapToNearestWall(x, z, tpl.defaultDims.d, room, 3000);
+        if (wallSnap) {
+          x = wallSnap.x;
+          z = wallSnap.z;
+          rotationY = wallSnap.rotationY;
+        }
+      }
+
+      const feat: RoomFeature = {
+        id: makeUniqueId('rf'),
+        templateId: tpl.id,
+        kind: tpl.kind,
+        name: tpl.name,
+        x,
+        y: Math.min(Math.max(0, y), Math.max(0, room.height - tpl.defaultDims.h)),
+        z,
+        w: tpl.defaultDims.w,
+        h: Math.min(tpl.defaultDims.h, room.height),
+        d: tpl.defaultDims.d,
+        rotationY,
+        wallSnap: tpl.wallSnap,
+        visible: true,
+        locked: false,
+      };
+
+      const nextFeatures = [...roomFeatures, feat];
+      setRoomFeatures(nextFeatures);
+      setSelectedId(feat.id);
+      setSelectedType('feature');
+      pushHistory(room, modules, nextFeatures);
+      notify(`Добавлено: ${tpl.name}`);
+    },
+    [room, modules, roomFeatures, pushHistory, notify],
+  );
+
+  const handleMoveModuleLive = useCallback((id: string, x: number, y: number, z: number) => {
+    setModules((prev) => prev.map((m) => (m.id === id ? { ...m, x, y, z } : m)));
+  }, []);
+
+  const handleMoveFeatureLive = useCallback(
+    (id: string, x: number, y: number, z: number, rotationY?: number) => {
+      setRoomFeatures((prev) =>
+        prev.map((f) =>
+          f.id === id ? { ...f, x, y, z, rotationY: rotationY ?? f.rotationY } : f,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleUpdateModule = useCallback(
+    (id: string, patch: Partial<SceneModule>, commitHistory = true) => {
+      const bounds = getRoomBounds(room);
+      setModules((prev) => {
+        const next = prev.map((m) => {
+          if (m.id !== id) return m;
+          const merged = { ...m, ...patch };
+          const { effW, effD } = getEffectiveFootprint(merged.w, merged.d, merged.rotationY);
+          merged.x = Math.round(
+            Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, merged.x)),
+          );
+          merged.z = Math.round(
+            Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, merged.z)),
+          );
+          merged.y = Math.round(Math.max(0, Math.min(Math.max(0, room.height - merged.h), merged.y)));
+          return merged;
+        });
+        if (commitHistory) pushHistory(room, next);
+        return next;
+      });
+    },
+    [room, pushHistory],
+  );
+
+  const handleUpdateFeature = useCallback(
+    (id: string, patch: Partial<RoomFeature>, commitHistory = true) => {
+      setRoomFeatures((prev) => {
+        const next = prev.map((f) => {
+          if (f.id !== id) return f;
+          const merged = { ...f, ...patch };
+          merged.y = Math.round(Math.max(0, Math.min(Math.max(0, room.height - merged.h), merged.y)));
+          return merged;
+        });
+        if (commitHistory) pushHistory(room, modules, next);
+        return next;
+      });
+    },
+    [room, modules, pushHistory],
+  );
+
+  const handleRotateSelected = useCallback(
+    (deltaDeg: number) => {
+      if (selectedModule) {
+        const nextRot = (((selectedModule.rotationY + deltaDeg) % 360) + 360) % 360;
+        handleUpdateModule(selectedModule.id, { rotationY: nextRot }, true);
+      } else if (selectedFeature) {
+        const nextRot = (((selectedFeature.rotationY + deltaDeg) % 360) + 360) % 360;
+        handleUpdateFeature(selectedFeature.id, { rotationY: nextRot }, true);
+      }
+    },
+    [selectedModule, selectedFeature, handleUpdateModule, handleUpdateFeature],
+  );
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedModule) {
+      const { effW } = getEffectiveFootprint(
+        selectedModule.w,
+        selectedModule.d,
+        selectedModule.rotationY,
+      );
+      const copy: SceneModule = {
+        ...selectedModule,
+        id: makeUniqueId('mod'),
+        x: selectedModule.x + effW,
+        locked: false,
+      };
+      const snapped = snapPosition(copy, modules, room, {
+        gridStepMm,
+        magneticSnap,
+        clampToRoom: true,
+      });
+      copy.x = snapped.x;
+      copy.y = snapped.y;
+      copy.z = snapped.z;
+      const next = [...modules, copy];
+      setModules(next);
+      setSelectedId(copy.id);
+      setSelectedType('module');
+      pushHistory(room, next);
+    } else if (selectedFeature) {
+      const copy: RoomFeature = {
+        ...selectedFeature,
+        id: makeUniqueId('rf'),
+        x: selectedFeature.x + 250,
+        locked: false,
+      };
+      const next = [...roomFeatures, copy];
+      setRoomFeatures(next);
+      setSelectedId(copy.id);
+      setSelectedType('feature');
+      pushHistory(room, modules, next);
+    }
+  }, [selectedModule, selectedFeature, modules, roomFeatures, room, gridStepMm, magneticSnap, pushHistory]);
+
+  const handleDeleteModule = useCallback(
+    (id: string) => {
+      const next = modules.filter((m) => m.id !== id);
+      setModules(next);
+      if (selectedId === id) {
+        setSelectedId(null);
+        setSelectedType(null);
+      }
+      pushHistory(room, next);
+    },
+    [modules, selectedId, room, pushHistory],
+  );
+
+  const handleDeleteFeature = useCallback(
+    (id: string) => {
+      const next = roomFeatures.filter((f) => f.id !== id);
+      setRoomFeatures(next);
+      if (selectedId === id) {
+        setSelectedId(null);
+        setSelectedType(null);
+      }
+      pushHistory(room, modules, next);
+    },
+    [roomFeatures, selectedId, room, modules, pushHistory],
+  );
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedType === 'module' && selectedId) {
+      handleDeleteModule(selectedId);
+    } else if (selectedType === 'feature' && selectedId) {
+      handleDeleteFeature(selectedId);
+    }
+  }, [selectedType, selectedId, handleDeleteModule, handleDeleteFeature]);
+
+  const handleAddCustomDimension = useCallback(
+    (p1: { x: number; y: number; z: number }, p2: { x: number; y: number; z: number }) => {
+      const dim: CustomDimension = {
+        id: makeUniqueId('dim'),
+        p1,
+        p2,
+      };
+      const nextDims = [...customDimensions, dim];
+      setCustomDimensions(nextDims);
+      pushHistory(room, modules, roomFeatures, nextDims);
+      const len = Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z));
+      notify(`Размер добавлен: ${len} мм`);
+    },
+    [customDimensions, room, modules, roomFeatures, pushHistory, notify],
+  );
+
+  const handleDeleteCustomDimension = useCallback(
+    (id: string) => {
+      const nextDims = customDimensions.filter((d) => d.id !== id);
+      setCustomDimensions(nextDims);
+      pushHistory(room, modules, roomFeatures, nextDims);
+    },
+    [customDimensions, room, modules, roomFeatures, pushHistory],
+  );
+
+  const handleMoveDialogAction = useCallback(
+    (dx: number, dy: number, dz: number, duplicate: boolean) => {
+      if (selectedModule) {
+        if (duplicate) {
+          const bounds = getRoomBounds(room);
+          const copy: SceneModule = {
+            ...selectedModule,
+            id: makeUniqueId('mod'),
+            x: selectedModule.x + dx,
+            y: selectedModule.y + dy,
+            z: selectedModule.z + dz,
+            locked: false,
+          };
+          const { effW, effD } = getEffectiveFootprint(copy.w, copy.d, copy.rotationY);
+          copy.x = Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, copy.x));
+          copy.z = Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, copy.z));
+          copy.y = Math.max(0, Math.min(Math.max(0, room.height - copy.h), copy.y));
+          const next = [...modules, copy];
+          setModules(next);
+          setSelectedId(copy.id);
+          setSelectedType('module');
+          pushHistory(room, next);
+        } else {
+          handleUpdateModule(
+            selectedModule.id,
+            {
+              x: selectedModule.x + dx,
+              y: selectedModule.y + dy,
+              z: selectedModule.z + dz,
+            },
+            true,
+          );
+        }
+      } else if (selectedFeature) {
+        if (duplicate) {
+          const copy: RoomFeature = {
+            ...selectedFeature,
+            id: makeUniqueId('rf'),
+            x: selectedFeature.x + dx,
+            y: Math.max(0, Math.min(room.height - selectedFeature.h, selectedFeature.y + dy)),
+            z: selectedFeature.z + dz,
+            locked: false,
+          };
+          const next = [...roomFeatures, copy];
+          setRoomFeatures(next);
+          setSelectedId(copy.id);
+          setSelectedType('feature');
+          pushHistory(room, modules, next);
+        } else {
+          handleUpdateFeature(
+            selectedFeature.id,
+            {
+              x: selectedFeature.x + dx,
+              y: selectedFeature.y + dy,
+              z: selectedFeature.z + dz,
+            },
+            true,
+          );
+        }
+      }
+    },
+    [
+      selectedModule,
+      selectedFeature,
+      modules,
+      roomFeatures,
+      room,
+      pushHistory,
+      handleUpdateModule,
+      handleUpdateFeature,
+    ],
+  );
+
+  const handleApplyMaterial = useCallback(
+    (materialId: string, slot: 'body' | 'front' | 'top', applyToAll: boolean) => {
+      const key =
+        slot === 'body' ? 'bodyMaterialId' : slot === 'front' ? 'frontMaterialId' : 'topMaterialId';
+      if (applyToAll || !selectedModule) {
+        if (!selectedModule && !applyToAll) {
+          notify('Выделите модуль или зажмите Shift для замены во всем проекте');
+          return;
+        }
+        const next = modules.map((m) => ({ ...m, [key]: materialId }));
+        setModules(next);
+        pushHistory(room, next);
+        notify('Материал применен ко всем модулям проекта');
+      } else {
+        handleUpdateModule(selectedModule.id, { [key]: materialId }, true);
+      }
+    },
+    [selectedModule, modules, room, pushHistory, handleUpdateModule, notify],
+  );
+
+  const handleApplyMaterialAll = useCallback(
+    (slot: 'body' | 'front' | 'top', materialId: string) => {
+      const key =
+        slot === 'body' ? 'bodyMaterialId' : slot === 'front' ? 'frontMaterialId' : 'topMaterialId';
+      const next = modules.map((m) => ({ ...m, [key]: materialId }));
+      setModules(next);
+      pushHistory(room, next);
+      notify('Материал применен ко всем модулям');
+    },
+    [modules, room, pushHistory, notify],
+  );
+
+  const handleDropMaterial = useCallback(
+    (
+      materialId: string,
+      targetModuleId: string,
+      partRole: 'body' | 'front' | 'top' | 'hardware',
+      shiftKey: boolean,
+    ) => {
+      const mat = MATERIAL_MAP[materialId];
+      if (!mat) return;
+      const target = modules.find((m) => m.id === targetModuleId);
+      if (!target) return;
+
+      let slot: 'body' | 'front' | 'top' = 'front';
+      if (partRole === 'top' && target.hasCountertop) {
+        slot = 'top';
+      } else if (partRole === 'body') {
+        slot = 'body';
+      } else if (mat.category === 'countertop' && target.hasCountertop) {
+        slot = 'top';
+      } else if (target.doorCount === 0 && target.drawerCount === 0) {
+        slot = 'body';
+      }
+
+      const key =
+        slot === 'body' ? 'bodyMaterialId' : slot === 'front' ? 'frontMaterialId' : 'topMaterialId';
+
+      const slotLabel = slot === 'top' ? 'столешница' : slot === 'body' ? 'корпус' : 'фасад';
+
+      if (shiftKey) {
+        const next = modules.map((m) => ({ ...m, [key]: materialId }));
+        setModules(next);
+        pushHistory(room, next);
+        notify(`Текстура «${mat.name}» (${slotLabel}) применена ко всем модулям`);
+      } else {
+        handleUpdateModule(targetModuleId, { [key]: materialId }, true);
+        setSelectedId(targetModuleId);
+        setSelectedType('module');
+        notify(`Текстура «${mat.name}» → ${target.name} (${slotLabel})`);
+      }
+    },
+    [modules, room, pushHistory, handleUpdateModule, notify],
+  );
+
+  const handleSelectPreset = useCallback(
+    (presetId: string) => {
+      const p = PROJECT_PRESETS.find((x) => x.id === presetId);
+      if (!p) return;
+      const cloned = p.modules.map((m) => ({ ...m }));
+      setProjectName(p.name);
+      setRoom({ ...p.room });
+      setModules(cloned);
+      setRoomFeatures([]);
+      setCustomDimensions([]);
+      setSelectedId(cloned[0]?.id ?? null);
+      setSelectedType(cloned[0] ? 'module' : null);
+      pushHistory(p.room, cloned, [], []);
+      notify(`Загружен шаблон «${p.name}»`);
+    },
+    [pushHistory, notify],
+  );
+
+  const handleExportJson = useCallback(() => {
+    const data: ProjectData = {
+      name: projectName,
+      orderName,
+      room,
+      modules,
+      roomFeatures,
+      customDimensions,
+      drawingDimensions,
+      drawingCallouts,
+      drawingConfigs,
+      savedSections,
+      activeSection: section,
+      priceConfig,
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = projectName.trim().replace(/[^a-zA-Zа-яА-Я0-9_-]/g, '_') || 'pro100_project';
+    a.download = `${safeName}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    notify('Проект сохранен в JSON');
+  }, [
+    projectName,
+    orderName,
+    room,
+    modules,
+    roomFeatures,
+    customDimensions,
+    drawingDimensions,
+    drawingCallouts,
+    drawingConfigs,
+    savedSections,
+    section,
+    priceConfig,
+    notify,
+  ]);
+
+  const handleImportJson = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result)) as ProjectData;
+          if (!parsed || !Array.isArray(parsed.modules) || !parsed.room) {
+            notify('Неверный формат файла проекта');
+            return;
+          }
+          const rf = Array.isArray(parsed.roomFeatures) ? parsed.roomFeatures : [];
+          const cd = Array.isArray(parsed.customDimensions) ? parsed.customDimensions : [];
+          const importedName = parsed.name || 'Импортированный проект';
+          setProjectName(importedName);
+          const importedOrder = typeof parsed.orderName === 'string' ? parsed.orderName.trim() : '';
+          setOrderName(importedOrder);
+          if (importedOrder) {
+            setRecentOrders((prev) => {
+              const next = [importedOrder, ...prev.filter((o) => o !== importedOrder)].slice(0, 5);
+              saveRecentOrders(next);
+              return next;
+            });
+          }
+          setRoom(parsed.room);
+          setModules(parsed.modules);
+          setRoomFeatures(rf);
+          setCustomDimensions(cd);
+          setDrawingDimensions(
+            Array.isArray(parsed.drawingDimensions) ? parsed.drawingDimensions : [],
+          );
+          setDrawingCallouts(
+            Array.isArray(parsed.drawingCallouts) ? parsed.drawingCallouts : [],
+          );
+          setDrawingConfigs(
+            mergeDrawingConfigs(
+              parsed.drawingConfigs,
+              importedName,
+              importedOrder,
+              parsed.room.name ?? '',
+            ),
+          );
+          setSavedSections(Array.isArray(parsed.savedSections) ? parsed.savedSections : []);
+          const loadedSec = sanitizeLoadedSection(parsed.activeSection, parsed.room);
+          if (loadedSec) setSection(loadedSec);
+          if (parsed.priceConfig) setPriceConfig(parsed.priceConfig);
+          setSelectedId(parsed.modules[0]?.id ?? null);
+          setSelectedType(parsed.modules[0] ? 'module' : null);
+          pushHistory(parsed.room, parsed.modules, rf, cd);
+          notify('Проект загружен');
+        } catch {
+          notify('Не удалось прочитать JSON-файл');
+        }
+      };
+      reader.readAsText(file);
+    },
+    [pushHistory, notify],
+  );
+
+  // Keyboard shortcuts (PRO100 style)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT';
+      if (isEditingInput) return;
+
+      const modKey = e.ctrlKey || e.metaKey;
+
+      if (modKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleExportJson();
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 'c' && selectedModule) {
+        e.preventDefault();
+        clipboardRef.current = { ...selectedModule };
+        notify('Модуль скопирован в буфер');
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 'v' && clipboardRef.current) {
+        e.preventDefault();
+        const src = clipboardRef.current;
+        const { effW } = getEffectiveFootprint(src.w, src.d, src.rotationY);
+        const pasted: SceneModule = {
+          ...src,
+          id: makeUniqueId('mod'),
+          x: src.x + effW,
+          locked: false,
+        };
+        const snapped = snapPosition(pasted, modules, room, {
+          gridStepMm,
+          magneticSnap,
+          clampToRoom: true,
+        });
+        pasted.x = snapped.x;
+        pasted.y = snapped.y;
+        pasted.z = snapped.z;
+        const next = [...modules, pasted];
+        setModules(next);
+        setSelectedId(pasted.id);
+        setSelectedType('module');
+        pushHistory(room, next);
+        return;
+      }
+      if (e.key === 'Insert') {
+        e.preventDefault();
+        addModuleFromTemplate('p-panel');
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 'd' && selectedEntity) {
+        e.preventDefault();
+        handleDuplicateSelected();
+        return;
+      }
+      if (modKey && e.key.toLowerCase() === 'm' && selectedEntity) {
+        e.preventDefault();
+        setMoveDialogOpen((v) => !v);
+        return;
+      }
+      if (modKey && (e.key === '[' || e.key === 'х') && selectedEntity) {
+        e.preventDefault();
+        handleRotateSelected(90);
+        return;
+      }
+      if (modKey && (e.key === ']' || e.key === 'ъ') && selectedEntity) {
+        e.preventDefault();
+        handleRotateSelected(-90);
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEntity) {
+        e.preventDefault();
+        handleDeleteSelected();
+        return;
+      }
+      if (e.key.toLowerCase() === 'r' && !modKey) {
+        viewportRef.current?.resetCamera();
+        return;
+      }
+      if (e.key === 'Escape') {
+        setSelectedId(null);
+        setSelectedType(null);
+        setMoveDialogOpen(false);
+        setDimensionToolActive(false);
+        return;
+      }
+
+      // Arrow keys nudge selected entity: 1mm (Shift = 10mm)
+      if (selectedEntity && !selectedEntity.locked) {
+        const step = e.shiftKey ? 10 : 1;
+        const applyPatch = (patch: Partial<Pick<SceneModule, 'x' | 'y' | 'z'>>) => {
+          if (selectedType === 'module') handleUpdateModule(selectedEntity.id, patch, true);
+          else handleUpdateFeature(selectedEntity.id, patch, true);
+        };
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          applyPatch({ x: selectedEntity.x - step });
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          applyPatch({ x: selectedEntity.x + step });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (modKey || verticalDragMode) applyPatch({ y: selectedEntity.y + step });
+          else applyPatch({ z: selectedEntity.z - step });
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (modKey || verticalDragMode) applyPatch({ y: selectedEntity.y - step });
+          else applyPatch({ z: selectedEntity.z + step });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    selectedModule,
+    selectedEntity,
+    selectedType,
+    verticalDragMode,
+    modules,
+    room,
+    gridStepMm,
+    magneticSnap,
+    handleUndo,
+    handleRedo,
+    handleExportJson,
+    addModuleFromTemplate,
+    pushHistory,
+    notify,
+    handleDuplicateSelected,
+    handleRotateSelected,
+    handleDeleteSelected,
+    handleUpdateModule,
+    handleUpdateFeature,
+  ]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
+      <TopToolbar
+        projectName={projectName}
+        orderName={orderName}
+        roomName={room.name}
+        onRenameProject={setProjectName}
+        onSelectPreset={handleSelectPreset}
+        onExportJson={handleExportJson}
+        onImportJson={handleImportJson}
+        canUndo={history.length > 0}
+        canRedo={future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        gridStepMm={gridStepMm}
+        onChangeGridStep={setGridStepMm}
+        magneticSnap={magneticSnap}
+        onToggleMagneticSnap={() => setMagneticSnap((v) => !v)}
+        collisionDetection={collisionDetection}
+        onToggleCollisionDetection={() => setCollisionDetection((v) => !v)}
+        blockCollisions={blockCollisions}
+        onToggleBlockCollisions={() => setBlockCollisions((v) => !v)}
+        verticalDragMode={verticalDragMode}
+        onToggleVerticalDragMode={() => setVerticalDragMode((v) => !v)}
+        showGrid={showGrid}
+        onToggleShowGrid={() => setShowGrid((v) => !v)}
+        showDimensions={showDimensions}
+        onToggleShowDimensions={() => setShowDimensions((v) => !v)}
+        dimensionToolActive={dimensionToolActive}
+        onToggleDimensionTool={() => setDimensionToolActive((v) => !v)}
+        renderMode={renderMode}
+        onChangeRenderMode={setRenderMode}
+        hasSelection={Boolean(selectedEntity)}
+        onRotateSelected={handleRotateSelected}
+        onOpenMoveDialog={() => setMoveDialogOpen((v) => !v)}
+        onDuplicateSelected={handleDuplicateSelected}
+        onDeleteSelected={handleDeleteSelected}
+        onOpenRoomModal={() => setRoomModalOpen(true)}
+        onOpenDrawingModal={handleOpenDrawingModal}
+        onOpenCostModal={() => setCostModalOpen(true)}
+        onExportCsv={() => {
+          exportBOMtoCSV(bom, projectName);
+          notify('Смета экспортирована в CSV');
+        }}
+        onCaptureScreenshot={() => {
+          viewportRef.current?.captureScreenshot(`${projectName || 'pro100'}_3d.png`);
+          notify('Скриншот 3D-сцены сохранен');
+        }}
+        totalCost={bom.totalCost}
+      />
+
+      {/* Main CAD Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <LeftSidebar
+          modules={modules}
+          roomFeatures={roomFeatures}
+          customDimensions={customDimensions}
+          selectedId={selectedId}
+          selectedType={selectedType}
+          room={room}
+          collidingIds={collidingIds}
+          onSelectEntity={handleSelectEntity}
+          onUpdateModule={handleUpdateModule}
+          onUpdateFeature={handleUpdateFeature}
+          onApplyMaterialAll={handleApplyMaterialAll}
+          onDeleteModule={handleDeleteModule}
+          onDeleteFeature={handleDeleteFeature}
+          onDeleteCustomDimension={handleDeleteCustomDimension}
+        />
+
+        <main className="relative min-w-0 min-h-0 h-full flex-1 overflow-hidden">
+          <SceneViewport
+            ref={viewportRef}
+            room={room}
+            modules={modules}
+            roomFeatures={roomFeatures}
+            customDimensions={customDimensions}
+            selectedId={selectedId}
+            selectedType={selectedType}
+            cameraMode={cameraMode}
+            renderMode={renderMode}
+            gridStepMm={gridStepMm}
+            magneticSnap={magneticSnap}
+            collisionDetection={collisionDetection}
+            blockCollisions={blockCollisions}
+            showGrid={showGrid}
+            showDimensions={showDimensions}
+            verticalDragMode={verticalDragMode}
+            dimensionToolActive={dimensionToolActive}
+            section={section}
+            onUpdateSection={handleUpdateSection}
+            onSelectEntity={handleSelectEntity}
+            onMoveModuleLive={handleMoveModuleLive}
+            onMoveFeatureLive={handleMoveFeatureLive}
+            onCommitHistory={commitCurrentToHistory}
+            onDropTemplate={(tplId, x, y, z) => addModuleFromTemplate(tplId, x, y, z)}
+            onDropFeature={(tplId, x, y, z, rotY) =>
+              addFeatureFromTemplate(tplId, x, y, z, rotY)
+            }
+            onDropMaterial={handleDropMaterial}
+            onAddCustomDimension={handleAddCustomDimension}
+          />
+
+          {/* Subtle Toast Notification */}
+          {toast && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-md">
+              {toast}
+            </div>
+          )}
+        </main>
+
+        <RightSidebar
+          selectedId={selectedId}
+          selectedType={selectedType}
+          priceConfig={priceConfig}
+          onAddModule={(tplId) => addModuleFromTemplate(tplId)}
+          onAddFeature={(tplId) => addFeatureFromTemplate(tplId)}
+          onApplyMaterial={handleApplyMaterial}
+        />
+      </div>
+
+      <BottomBar
+        cameraMode={cameraMode}
+        onChangeCameraMode={handleChangeCameraMode}
+        onResetCamera={() => viewportRef.current?.resetCamera()}
+        room={room}
+        orderName={orderName}
+        moduleCount={modules.length}
+        featureCount={roomFeatures.length}
+        gridStepMm={gridStepMm}
+        renderMode={renderMode}
+        selectedEntity={selectedEntity}
+        collidingCount={collidingIds.size}
+        section={section}
+        savedSectionCount={savedSections.length}
+        onToggleSectionEnabled={handleToggleSectionEnabled}
+        onUpdateSection={handleUpdateSection}
+        onAlignSectionToCamera={() => handleAlignSectionToCamera()}
+        onSetSectionPlaneAxis={handleSetSectionPlaneAxis}
+        onCaptureSectionSnapshot={handleCaptureSectionSnapshot}
+      />
+
+      <MoveDialog
+        open={moveDialogOpen}
+        selected={selectedEntity ? { id: selectedEntity.id, name: selectedEntity.name } : null}
+        onMove={handleMoveDialogAction}
+        onClose={() => setMoveDialogOpen(false)}
+      />
+
+      <RoomModal
+        open={roomModalOpen}
+        room={room}
+        orderName={orderName}
+        recentOrders={recentOrders}
+        onSave={(nextRoom, nextOrderName) => {
+          setRoom(nextRoom);
+          setOrderName(nextOrderName);
+          if (nextOrderName) {
+            setRecentOrders((prev) => {
+              const updated = [nextOrderName, ...prev.filter((o) => o !== nextOrderName)].slice(
+                0,
+                5,
+              );
+              saveRecentOrders(updated);
+              return updated;
+            });
+          }
+          pushHistory(nextRoom, modules);
+          const roomLabel = nextRoom.name ? `«${nextRoom.name}» ` : '';
+          notify(
+            `Помещение ${roomLabel}обновлено (${nextRoom.width} × ${nextRoom.depth} × ${nextRoom.height} мм)`,
+          );
+        }}
+        onClose={() => setRoomModalOpen(false)}
+      />
+
+      <DrawingSheetModal
+        open={drawingModalOpen}
+        projectName={projectName}
+        orderName={orderName}
+        room={room}
+        modules={modules}
+        roomFeatures={roomFeatures}
+        customDimensions={customDimensions}
+        bom={bom}
+        priceConfig={priceConfig}
+        docType={drawingDocType}
+        onChangeDocType={setDrawingDocType}
+        configsByDoc={drawingConfigs}
+        onChangeConfig={(doc, next) =>
+          setDrawingConfigs((prev) => ({
+            ...prev,
+            [doc]: next,
+          }))
+        }
+        drawingDimensions={drawingDimensions}
+        onAddDrawingDimension={(dim) => setDrawingDimensions((prev) => [...prev, dim])}
+        onDeleteDrawingDimension={(id) =>
+          setDrawingDimensions((prev) => prev.filter((d) => d.id !== id))
+        }
+        drawingCallouts={drawingCallouts}
+        onAddDrawingCallout={(c) => setDrawingCallouts((prev) => [...prev, c])}
+        onDeleteDrawingCallout={(id) =>
+          setDrawingCallouts((prev) => prev.filter((c) => c.id !== id))
+        }
+        activeSection={section}
+        savedSections={savedSections}
+        selectedSectionId={selectedDrawingSectionId}
+        onSelectSectionId={setSelectedDrawingSectionId}
+        onDeleteSavedSection={handleDeleteSavedSection}
+        onUpdateModule={handleUpdateModule}
+        onAddCustomDimension={handleAddCustomDimension}
+        onDeleteCustomDimension={handleDeleteCustomDimension}
+        onClose={() => setDrawingModalOpen(false)}
+      />
+
+      <CostModal
+        open={costModalOpen}
+        projectName={projectName}
+        bom={bom}
+        priceConfig={priceConfig}
+        onUpdatePriceConfig={setPriceConfig}
+        onClose={() => setCostModalOpen(false)}
+      />
+    </div>
+  );
+}

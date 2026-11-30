@@ -1,0 +1,6 @@
+{
+  "name": "ПРО100 Веб — 3D Конструктор мебели",
+  "description": "Интерактивный 3D-конструктор корпусной, кухонной и гардеробной мебели в стиле PRO100 с перетаскиванием модулей, привязкой к сетке и мгновенным расчетом стоимости.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
