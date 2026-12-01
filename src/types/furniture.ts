@@ -61,8 +61,11 @@ export interface ModuleTemplate {
   defaultBodyMaterialId: string;
   defaultFrontMaterialId: string;
   defaultTopMaterialId: string;
+  defaultFrontStyle?: FrontStyle;
   description: string;
 }
+
+export type FrontStyle = 'flat' | 'profile-classic';
 
 export interface SceneModule {
   id: string;
@@ -77,6 +80,8 @@ export interface SceneModule {
   d: number; // depth in mm
   rotationY: number; // degrees
   thickness: number; // mm (16 or 18)
+  frontStyle?: FrontStyle; // 'profile-classic' (22mm milled frame) or 'flat' (18mm smooth)
+  frontProfileId?: string; // id from FACADE_PROFILES (e.g. 'fiesta-classic', 'provence', 'neo-classic', 'modern-line')
   bodyMaterialId: string;
   frontMaterialId: string;
   topMaterialId: string;
@@ -145,6 +150,12 @@ export interface CustomDimension {
   id: string;
   p1: { x: number; y: number; z: number };
   p2: { x: number; y: number; z: number };
+  kind?: DrawingDimensionKind | 'callout';
+  points?: Array<{ x: number; y: number; z: number }>;
+  offsetVec?: { x: number; y: number; z: number };
+  offsetMm?: number;
+  moduleId?: string;
+  customText?: string;
   label?: string;
 }
 
@@ -241,7 +252,15 @@ export type DrawingViewType = 'top' | 'front' | 'right' | 'iso';
 
 export type DrawingDocType = 'agreement' | 'assembly' | 'specification';
 
-export type DrawingDimensionKind = 'linear' | 'chain' | 'baseline' | 'radial' | 'diameter';
+export type DrawingDimensionKind =
+  | 'linear'
+  | 'reverse'
+  | 'chain'
+  | 'baseline'
+  | 'radial'
+  | 'diameter';
+
+export type DimToolMode = DrawingDimensionKind | 'rapid-overall' | 'rapid-interior';
 
 export interface DrawingDimPoint {
   sx: number; // paper mm
@@ -255,9 +274,14 @@ export interface DrawingDimension {
   moduleId?: string; // scoped to specific module sheet on assembly tab
   kind: DrawingDimensionKind;
   view: DrawingViewType | 'sheet';
+  viewPart?: 'carcass' | 'facades' | 'overview'; // assembly sub-view attachment
+  anchorOffsetDx?: number; // view offset dx snapshot at placement
+  anchorOffsetDy?: number; // view offset dy snapshot at placement
   points: DrawingDimPoint[];
   offsetMm: number;
   axisLock?: 'auto' | 'h' | 'v';
+  paperPerRealMm?: number; // accurate scale override (e.g. inside magnified Node A)
+  extDir?: { ux: number; uy: number }; // unit screen direction of extension lines (for neat iso alignment)
   customText?: string;
 }
 
@@ -278,6 +302,43 @@ export interface DrawingCallout {
   partPosition?: string;
   partName?: string;
   materialName?: string;
+  planeAxes?: { ux: number; uy: number; vx: number; vy: number };
+  isOccluded?: boolean;
+}
+
+export type AxonDisplayMode =
+  | 'hidden-removed'
+  | 'hidden-thin'
+  | 'textured-lines'
+  | 'textured-translucent';
+
+export type GostLineTypeId =
+  | 'solid-main'
+  | 'solid-thin'
+  | 'dashed'
+  | 'dash-dot-thin'
+  | 'dash-dot-thick'
+  | 'wavy'
+  | 'dash-two-dot-thin'
+  | 'custom-width'
+  | 'break-thin'
+  | 'auxiliary';
+
+export interface DrawingLineSettings {
+  thinLinePx: number;
+  mainLinePx: number;
+  customLineMm: number;
+  activeLineType: GostLineTypeId;
+  lineColors: Partial<Record<GostLineTypeId, string>>;
+  inactiveViewColor: string;
+  textFontSizeMm: number;
+  textItalic: boolean;
+  arrowLenMm: number;
+  dimColor: string;
+  useRadialMenu: boolean;
+  calloutFontSizeMm?: number;
+  calloutZoomCoeff?: number;
+  specFontSizeMm?: number;
 }
 
 export interface DrawingConfig {
@@ -285,11 +346,15 @@ export interface DrawingConfig {
   orientation: 'landscape' | 'portrait';
   scaleMode: 'auto' | '1:10' | '1:20' | '1:25' | '1:50';
   enabledViews: DrawingViewType[];
+  axonDisplayMode?: AxonDisplayMode;
+  calloutBoxPadMm?: number;
+  showCalloutBounds?: boolean;
   specPosition: 'right' | 'bottom' | 'hidden';
   stampPosition: 'bottom-right' | 'bottom-full' | 'hidden';
   showModuleDims: boolean;
   showOverallDims: boolean;
   showCustomDims: boolean;
+  hideAllDims?: boolean;
   showPositionNumbers: boolean;
   showGrid: boolean;
   showSectionDetail: boolean;
@@ -338,6 +403,17 @@ export interface SavedSection {
   section: SectionConfig;
 }
 
+export interface SheetNodeState {
+  enabled: boolean;
+  diameterMm: number;
+  focusLocal?: { x: number; y: number; z: number };
+  insetPos?: { x: number; y: number }; // paper mm center of magnified detail circle
+  carcassOffset?: { dx: number; dy: number };
+  facadesOffset?: { dx: number; dy: number };
+  overviewOffset?: { dx: number; dy: number };
+  calloutContourPos?: Record<string, number>;
+}
+
 export interface ProjectData {
   name: string;
   orderName?: string;
@@ -348,6 +424,9 @@ export interface ProjectData {
   drawingDimensions?: DrawingDimension[];
   drawingCallouts?: DrawingCallout[];
   drawingConfigs?: DrawingConfigsByDoc;
+  drawingLineSettings?: DrawingLineSettings;
+  sheetNodeStates?: Record<string, SheetNodeState>;
+  deletedSheetKeys?: string[];
   savedSections?: SavedSection[];
   activeSection?: SectionConfig;
   priceConfig: PriceConfig;

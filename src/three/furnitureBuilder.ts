@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RenderMode, RoomFeature, SceneModule } from '../types/furniture';
+import { FACADE_PROFILE_MAP } from '../data/facadeProfiles';
 import {
   getFurnitureMaterial,
   getSharedAccentMaterial,
@@ -164,6 +165,163 @@ function addPartBox(
   return mesh;
 }
 
+const milledGeoCache = new Map<string, THREE.BufferGeometry>();
+
+/**
+ * Creates custom procedural 3D geometry for classic milled facade with 45° corner miters.
+ * Profile matches the user technical cross-section diagram (image_ce124e36.png):
+ * - Overall facade thickness: 22 mm
+ * - Outer chamfer: 14 mm wide (slopes from 19 mm thickness up to 22 mm)
+ * - V-groove 1: at 14 mm from outer edge (width ~2 mm, depth 1.5 mm down to 20.5 mm)
+ * - Flat plateau: 39 mm wide at full 22 mm thickness (from 14 mm to 53 mm)
+ * - V-groove 2: at 53 mm from outer edge (width ~2 mm, depth 1.5 mm down to 20.5 mm)
+ * - Inner bevel: 23 mm wide (slopes from 22 mm down to 14 mm at 76 mm)
+ * - Step drop: 90° vertical step at 76 mm frame width (drops 14 mm down to 9 mm)
+ * - Recessed flat center panel (филёнка): flat panel at 9 mm thickness (13 mm recessed from front)
+ * - Corners connect on 45° diagonal miters ("запил 45°" as in image_bbac2db5.png and image_f244ac1d.png)
+ */
+function createMilledFrontBufferGeometry(wMm: number, hMm: number, dMm = 22, profileId = 'fiesta-classic'): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const halfW = (wMm * MM_TO_M) / 2;
+  const halfH = (hMm * MM_TO_M) / 2;
+  const totalThick = dMm * MM_TO_M;
+  const zBack = -totalThick / 2;
+
+  // Scale frame if door/drawer is smaller than standard dimensions
+  const minDim = Math.min(wMm, hMm);
+  const defProfile = FACADE_PROFILE_MAP[profileId] ?? FACADE_PROFILE_MAP['fiesta-classic'];
+  const baseRings = defProfile.rings;
+  const frameW = defProfile.frameWidthMm;
+  const scale = minDim < frameW * 2 + 20 ? Math.max(0.25, (minDim - 20) / (frameW * 2 + 20)) : 1.0;
+
+  const profileRings = baseRings.map((r, idx) => {
+    // Scale inward rings proportionally
+    const isInnerOrOuter = idx === 0 || r.d === 0 || r.d >= frameW;
+    const dVal = isInnerOrOuter ? (r.d >= frameW ? Math.min(wMm / 2 - 10, r.d * scale) : r.d) : r.d * scale;
+    return { d: dVal, h: r.h };
+  });
+
+  function getRingCorners(dMmVal: number, hMmVal: number) {
+    const dM = dMmVal * MM_TO_M;
+    const x0 = -halfW + dM;
+    const x1 = halfW - dM;
+    const y0 = -halfH + dM;
+    const y1 = halfH - dM;
+    const z = zBack + hMmVal * MM_TO_M;
+    return [
+      [x0, y0, z], // 0: bottom-left
+      [x1, y0, z], // 1: bottom-right
+      [x1, y1, z], // 2: top-right
+      [x0, y1, z], // 3: top-left
+    ];
+  }
+
+  const rings = profileRings.map((r) => getRingCorners(r.d, r.h));
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  function addQuad(p0: number[], p1: number[], p2: number[], p3: number[]) {
+    const triVerts = [p0, p1, p2, p0, p2, p3];
+    for (const v of triVerts) {
+      positions.push(v[0], v[1], v[2]);
+      uvs.push((v[0] + halfW) / (halfW * 2), (v[1] + halfH) / (halfH * 2));
+    }
+  }
+
+  // 1. Connect consecutive concentric rings (creates 45° miters automatically at corners)
+  for (let r = 0; r < rings.length - 1; r++) {
+    const A = rings[r];
+    const B = rings[r + 1];
+    addQuad(A[0], A[1], B[1], B[0]);
+    addQuad(A[1], A[2], B[2], B[1]);
+    addQuad(A[2], A[3], B[3], B[2]);
+    addQuad(A[3], A[0], B[0], B[3]);
+  }
+
+  // 2. Central recessed flat panel
+  const P = rings[rings.length - 1];
+  addQuad(P[0], P[1], P[2], P[3]);
+
+  // 3. Back face (flat at zBack)
+  const B0 = [-halfW, -halfH, zBack];
+  const B1 = [halfW, -halfH, zBack];
+  const B2 = [halfW, halfH, zBack];
+  const B3 = [-halfW, halfH, zBack];
+  addQuad(B0, B3, B2, B1);
+
+  // 4. Outer perimeter sides
+  const R0 = rings[0];
+  addQuad(B0, B1, R0[1], R0[0]);
+  addQuad(B1, B2, R0[2], R0[1]);
+  addQuad(B2, B3, R0[3], R0[2]);
+  addQuad(B3, B0, R0[0], R0[3]);
+
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+
+  return geo;
+}
+
+export function getMilledFrontGeometry(wMm: number, hMm: number, dMm = 22, profileId = 'fiesta-classic'): THREE.BufferGeometry {
+  const key = `${profileId}_${Math.round(wMm)}_${Math.round(hMm)}_${Math.round(dMm)}`;
+  const cached = milledGeoCache.get(key);
+  if (cached) return cached;
+
+  const geo = createMilledFrontBufferGeometry(wMm, hMm, dMm, profileId);
+  milledGeoCache.set(key, geo);
+  return geo;
+}
+
+function addMilledFrontPart(
+  parent: THREE.Group,
+  wMm: number,
+  hMm: number,
+  dMm: number,
+  xMm: number,
+  yMm: number,
+  zMm: number,
+  material: THREE.Material,
+  role: PartRole,
+  renderMode: RenderMode,
+  matKey: string,
+  withEdges = true,
+  profileId = 'fiesta-classic',
+): THREE.Mesh {
+  const geo = getMilledFrontGeometry(wMm, hMm, dMm, profileId);
+  const resolvedMat = resolveMaterialForMode(material, renderMode, `${matKey}_${role}`);
+  const mesh = new THREE.Mesh(geo, resolvedMat);
+  mesh.position.set(xMm * MM_TO_M, yMm * MM_TO_M, zMm * MM_TO_M);
+  mesh.userData.partRole = role;
+  mesh.userData.boxDimsMm = { w: wMm, h: hMm, d: dMm };
+  mesh.castShadow = renderMode !== 'wireframe' && renderMode !== 'translucent';
+  mesh.receiveShadow = renderMode !== 'wireframe';
+
+  const showEdges =
+    renderMode === 'wireframe' ||
+    renderMode === 'color-contours' ||
+    renderMode === 'translucent' ||
+    (renderMode === 'textured' && withEdges);
+
+  if (showEdges) {
+    const edges = new THREE.EdgesGeometry(geo, 12);
+    const edgeMat =
+      renderMode === 'wireframe'
+        ? wireframeEdgeMat
+        : renderMode === 'color-contours' || renderMode === 'translucent' || renderMode === 'textured'
+          ? strongEdgeLineMat
+          : sharedEdgeLineMat;
+    const line = new THREE.LineSegments(edges, edgeMat);
+    line.raycast = noopRaycast;
+    line.userData.isEdgeLine = true;
+    mesh.add(line);
+  }
+
+  parent.add(mesh);
+  return mesh;
+}
+
 function addBarHandle(
   parent: THREE.Group,
   xMm: number,
@@ -242,6 +400,7 @@ export function buildFurnitureGroup(
   const H = mod.h;
   const D = mod.d;
   const t = mod.thickness || 16;
+  const isMilled = (mod.frontStyle ?? 'profile-classic') === 'profile-classic';
 
   // 1. Standalone panels / shelves / countertops
   if (mod.kind === 'panel' || mod.kind === 'shelf-board' || mod.kind === 'countertop-board') {
@@ -270,8 +429,13 @@ export function buildFurnitureGroup(
       const eachH = stackH / mod.drawerCount;
       for (let i = 0; i < mod.drawerCount; i++) {
         const dy = legH - eachH / 2 - i * eachH - 4;
-        addPartBox(group, pedW - 6, eachH - 4, 18, pedX, dy, D / 2 - 22, frontMat, 'front', renderMode, mod.frontMaterialId);
-        addBarHandle(group, pedX, dy, D / 2 - 13, 120, false, chromeMat, renderMode);
+        if (isMilled) {
+          addMilledFrontPart(group, pedW - 6, eachH - 4, 22, pedX, dy, D / 2 - 20, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
+          addBarHandle(group, pedX, dy, D / 2 - 9, 120, false, chromeMat, renderMode);
+        } else {
+          addPartBox(group, pedW - 6, eachH - 4, 18, pedX, dy, D / 2 - 22, frontMat, 'front', renderMode, mod.frontMaterialId, true);
+          addBarHandle(group, pedX, dy, D / 2 - 13, 120, false, chromeMat, renderMode);
+        }
       }
     } else {
       addPartBox(group, t, legH, D - 40, W / 2 - t / 2 - 10, legH / 2, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId);
@@ -320,12 +484,25 @@ export function buildFurnitureGroup(
 
     const doorW1 = Math.max(140, W - wingW - 6);
     const doorZ1 = -D / 2 + wingD + 9;
-    addPartBox(group, doorW1, carcassH - 4, 18, W / 2 - doorW1 / 2 - 2, baseY + carcassH / 2, doorZ1, frontMat, 'front', renderMode, mod.frontMaterialId);
-    addBarHandle(group, W / 2 - doorW1 + 32, baseY + carcassH - 95, doorZ1 + 9, 140, true, chromeMat, renderMode);
+    if (isMilled) {
+      addMilledFrontPart(group, doorW1, carcassH - 4, 22, W / 2 - doorW1 / 2 - 2, baseY + carcassH / 2, doorZ1 + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
+      addBarHandle(group, W / 2 - doorW1 + 32, baseY + carcassH - 95, doorZ1 + 13, 140, true, chromeMat, renderMode);
+    } else {
+      addPartBox(group, doorW1, carcassH - 4, 18, W / 2 - doorW1 / 2 - 2, baseY + carcassH / 2, doorZ1, frontMat, 'front', renderMode, mod.frontMaterialId, true);
+      addBarHandle(group, W / 2 - doorW1 + 32, baseY + carcassH - 95, doorZ1 + 9, 140, true, chromeMat, renderMode);
+    }
 
     const doorW2 = Math.max(140, D - wingD - 6);
     const doorX2 = -W / 2 + wingW + 9;
-    addPartBox(group, 18, carcassH - 4, doorW2, doorX2, baseY + carcassH / 2, D / 2 - doorW2 / 2 - 2, frontMat, 'front', renderMode, mod.frontMaterialId);
+    if (isMilled) {
+      const d2Group = new THREE.Group();
+      d2Group.position.set((doorX2 + 2) * MM_TO_M, (baseY + carcassH / 2) * MM_TO_M, (D / 2 - doorW2 / 2 - 2) * MM_TO_M);
+      d2Group.rotation.y = -Math.PI / 2;
+      addMilledFrontPart(d2Group, doorW2, carcassH - 4, 22, 0, 0, 0, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
+      group.add(d2Group);
+    } else {
+      addPartBox(group, 18, carcassH - 4, doorW2, doorX2, baseY + carcassH / 2, D / 2 - doorW2 / 2 - 2, frontMat, 'front', renderMode, mod.frontMaterialId, true);
+    }
 
     if (mod.hasCountertop) {
       const topY = H - topThick / 2;
@@ -485,9 +662,14 @@ export function buildFurnitureGroup(
     const drZ = mod.kind === 'wardrobe-sliding' ? carcassCenterZ + carcassD / 2 - 55 : frontZ;
     for (let i = 0; i < mod.drawerCount; i++) {
       const cy = carcassBaseY + gap + eachH / 2 + i * (eachH + gap);
-      addPartBox(group, drW, eachH, 18, drX, cy, drZ, frontMat, 'front', renderMode, mod.frontMaterialId, true);
-      if (mod.kind !== 'wardrobe-sliding') {
-        addBarHandle(group, drX, cy, drZ + 9, Math.min(180, drW * 0.35), false, chromeMat, renderMode);
+      if (isMilled && mod.kind !== 'wardrobe-sliding') {
+        addMilledFrontPart(group, drW, eachH, 22, drX, cy, drZ + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
+        addBarHandle(group, drX, cy, drZ + 13, Math.min(180, drW * 0.35), false, chromeMat, renderMode);
+      } else {
+        addPartBox(group, drW, eachH, 18, drX, cy, drZ, frontMat, 'front', renderMode, mod.frontMaterialId, true);
+        if (mod.kind !== 'wardrobe-sliding') {
+          addBarHandle(group, drX, cy, drZ + 9, Math.min(180, drW * 0.35), false, chromeMat, renderMode);
+        }
       }
     }
   }
@@ -510,6 +692,8 @@ export function buildFurnitureGroup(
         addPartBox(group, doorW - frame * 2, frame, 18, dx, doorY + doorH / 2 - frame / 2, dz, frontMat, 'front', renderMode, mod.frontMaterialId);
         addPartBox(group, doorW - frame * 2, frame, 18, dx, doorY - doorH / 2 + frame / 2, dz, frontMat, 'front', renderMode, mod.frontMaterialId);
         addPartBox(group, doorW - frame * 2, doorH - frame * 2, 4, dx, doorY, dz, glassMat, 'front', renderMode, 'glass', false);
+      } else if (isMilled && !isSliding) {
+        addMilledFrontPart(group, doorW, doorH, 22, dx, doorY, dz + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
       } else {
         addPartBox(group, doorW, doorH, 18, dx, doorY, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true);
       }
@@ -526,11 +710,12 @@ export function buildFurnitureGroup(
             : carcassBaseY + doorH - 95;
         const handleX =
           mod.doorCount === 1
-            ? dx + doorW / 2 - 36
+            ? dx + doorW / 2 - 32
             : i % 2 === 0
               ? dx + doorW / 2 - 32
               : dx - doorW / 2 + 32;
-        addBarHandle(group, handleX, handleY, dz + 9, Math.min(160, doorH * 0.25), true, chromeMat, renderMode);
+        const handleZ = isMilled ? dz + 13 : dz + 9;
+        addBarHandle(group, handleX, handleY, handleZ, Math.min(160, doorH * 0.25), true, chromeMat, renderMode);
       }
     }
   }

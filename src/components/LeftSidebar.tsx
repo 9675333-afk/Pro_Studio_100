@@ -13,8 +13,10 @@ import {
   Unlock,
 } from 'lucide-react';
 import { MATERIALS } from '../data/materials';
+import { FACADE_PROFILES } from '../data/facadeProfiles';
 import {
   CustomDimension,
+  FrontStyle,
   RoomConfig,
   RoomFeature,
   SceneModule,
@@ -33,6 +35,8 @@ interface LeftSidebarProps {
   onUpdateModule: (id: string, patch: Partial<SceneModule>, commitHistory?: boolean) => void;
   onUpdateFeature: (id: string, patch: Partial<RoomFeature>, commitHistory?: boolean) => void;
   onApplyMaterialAll: (slot: 'body' | 'front' | 'top', materialId: string) => void;
+  onApplyFrontStyleAll?: (style: FrontStyle) => void;
+  onOpenShowroom?: () => void;
   onDeleteModule: (id: string) => void;
   onDeleteFeature: (id: string) => void;
   onDeleteCustomDimension: (id: string) => void;
@@ -50,6 +54,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onUpdateModule,
   onUpdateFeature,
   onApplyMaterialAll,
+  onApplyFrontStyleAll,
+  onOpenShowroom,
   onDeleteModule,
   onDeleteFeature,
   onDeleteCustomDimension,
@@ -570,30 +576,106 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </div>
 
               {(selectedMod.doorCount > 0 || selectedMod.drawerCount > 0) && (
-                <div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>Фасады</span>
-                    <button
-                      type="button"
-                      onClick={() => onApplyMaterialAll('front', selectedMod.frontMaterialId)}
-                      className="text-blue-600 hover:underline"
+                <div className="space-y-2">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>Материал фасада</span>
+                      <button
+                        type="button"
+                        onClick={() => onApplyMaterialAll('front', selectedMod.frontMaterialId)}
+                        className="text-blue-600 hover:underline"
+                      >
+                        Ко всем
+                      </button>
+                    </div>
+                    <select
+                      value={selectedMod.frontMaterialId}
+                      onChange={(e) =>
+                        onUpdateModule(selectedMod.id, { frontMaterialId: e.target.value }, true)
+                      }
+                      className="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900"
                     >
-                      Ко всем
-                    </button>
+                      {MATERIALS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    value={selectedMod.frontMaterialId}
-                    onChange={(e) =>
-                      onUpdateModule(selectedMod.id, { frontMaterialId: e.target.value }, true)
-                    }
-                    className="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900"
-                  >
-                    {MATERIALS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>Стиль фасада</span>
+                      {onApplyFrontStyleAll && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onApplyFrontStyleAll(selectedMod.frontStyle ?? 'profile-classic')
+                          }
+                          className="text-blue-600 hover:underline"
+                        >
+                          Ко всем
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={selectedMod.frontStyle ?? 'profile-classic'}
+                      onChange={(e) =>
+                        onUpdateModule(
+                          selectedMod.id,
+                          { frontStyle: e.target.value as FrontStyle },
+                          true,
+                        )
+                      }
+                      className="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900"
+                    >
+                      <option value="profile-classic">
+                        Фрезеровка (каталог профилей)
                       </option>
-                    ))}
-                  </select>
+                      <option value="flat">Гладкий 18 мм</option>
+                    </select>
+
+                    {(selectedMod.frontStyle ?? 'profile-classic') === 'profile-classic' && (
+                      <div className="mt-2 space-y-1.5">
+                        <div className="text-[10px] font-medium text-slate-600">Каталог фрезеровок:</div>
+                        <select
+                          value={selectedMod.frontProfileId ?? 'fiesta-classic'}
+                          onChange={(e) =>
+                            onUpdateModule(
+                              selectedMod.id,
+                              { frontProfileId: e.target.value },
+                              true,
+                            )
+                          }
+                          className="w-full rounded border border-teal-300 bg-teal-50/50 px-2 py-1 text-xs font-medium text-teal-900"
+                        >
+                          {FACADE_PROFILES.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.thicknessMm} мм)
+                            </option>
+                          ))}
+                        </select>
+                        <div className="rounded bg-teal-50/90 p-1.5 text-[10px] leading-tight text-teal-800 border border-teal-200/80">
+                          <div className="font-semibold text-teal-900">
+                            {FACADE_PROFILES.find((p) => p.id === (selectedMod.frontProfileId ?? 'fiesta-classic'))?.name ?? 'Профиль'}
+                          </div>
+                          <div className="mt-0.5">
+                            {FACADE_PROFILES.find((p) => p.id === (selectedMod.frontProfileId ?? 'fiesta-classic'))?.description}
+                          </div>
+                        </div>
+
+                        {onOpenShowroom && (
+                          <button
+                            type="button"
+                            onClick={onOpenShowroom}
+                            className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-600 transition-colors"
+                          >
+                            🛋 Открыть шоурум и свет
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

@@ -1,9 +1,14 @@
 import React from 'react';
-import { DrawingCallout, DrawingConfig, DrawingDimension } from '../types/furniture';
+import {
+  DrawingCallout,
+  DrawingConfig,
+  DrawingDimension,
+  DrawingLineSettings,
+} from '../types/furniture';
+import { pxToPaperMm } from '../utils/drawingDefaults';
 
 /**
  * Draws a closed sharp GOST 2.307-2011 arrowhead pointing from tip along unit direction (ux, uy).
- * Default arrow tip is at (x, y), tail extends backwards along (-ux, -uy).
  */
 export const GostArrowHead: React.FC<{
   x: number;
@@ -13,7 +18,7 @@ export const GostArrowHead: React.FC<{
   color?: string;
   len?: number;
   halfW?: number;
-}> = ({ x, y, ux, uy, color = '#1d4ed8', len = 2.8, halfW = 0.55 }) => {
+}> = ({ x, y, ux, uy, color = '#1d4ed8', len = 2.2, halfW = 0.44 }) => {
   const px = -uy;
   const py = ux;
   const bx = x - ux * len;
@@ -27,8 +32,8 @@ export const GostArrowHead: React.FC<{
 };
 
 /**
- * Renders a single GOST linear dimension with extension lines protruding 1.8mm past the dim line,
- * sharp closed arrowheads, and centered dimension text placed above horizontal / left of vertical lines.
+ * Renders a single GOST linear dimension with extension lines protruding 1.6mm past the dim line,
+ * sharp closed arrowheads, and centered dimension text placed cleanly along the measured edge.
  */
 export const GostLinearDimSvg: React.FC<{
   dimKey?: string;
@@ -38,8 +43,15 @@ export const GostLinearDimSvg: React.FC<{
   y2: number;
   text: string;
   offsetMm?: number;
+  extDir?: { ux: number; uy: number };
   color?: string;
   axisLock?: 'auto' | 'h' | 'v';
+  thinStrokeMm?: number;
+  fontSizeMm?: number;
+  fontItalic?: boolean;
+  arrowLenMm?: number;
+  selected?: boolean;
+  onSelectAndStartDrag?: (e: React.PointerEvent) => void;
   onDelete?: () => void;
 }> = ({
   dimKey,
@@ -49,8 +61,15 @@ export const GostLinearDimSvg: React.FC<{
   y2,
   text,
   offsetMm = 0,
+  extDir,
   color = '#1d4ed8',
   axisLock = 'auto',
+  thinStrokeMm = 0.16,
+  fontSizeMm = 2.35,
+  fontItalic = true,
+  arrowLenMm = 2.2,
+  selected = false,
+  onSelectAndStartDrag,
   onDelete,
 }) => {
   let tx1 = x1;
@@ -71,12 +90,12 @@ export const GostLinearDimSvg: React.FC<{
   const dx = tx2 - tx1;
   const dy = ty2 - ty1;
   const len = Math.hypot(dx, dy);
-  if (len < 1.0) return null;
+  if (len < 0.8) return null;
 
   const ux = dx / len;
   const uy = dy / len;
-  const nx = -uy;
-  const ny = ux;
+  const nx = extDir && axisLock === 'auto' ? extDir.ux : -uy;
+  const ny = extDir && axisLock === 'auto' ? extDir.uy : ux;
 
   const off = axisLock === 'auto' ? offsetMm : 0;
   const ax1 = tx1 + nx * off;
@@ -91,13 +110,12 @@ export const GostLinearDimSvg: React.FC<{
   const extDir2Y = ay2 - y2;
   const extLen2 = Math.hypot(extDir2X, extDir2Y);
 
-  const protrude = 1.8;
+  const protrude = 1.6;
   const ex1 = extLen1 > 0.2 ? ax1 + (extDir1X / extLen1) * protrude : ax1;
   const ey1 = extLen1 > 0.2 ? ay1 + (extDir1Y / extLen1) * protrude : ay1;
   const ex2 = extLen2 > 0.2 ? ax2 + (extDir2X / extLen2) * protrude : ax2;
   const ey2 = extLen2 > 0.2 ? ay2 + (extDir2Y / extLen2) * protrude : ay2;
 
-  // Text angle strictly follows GOST 2.307-2011: readable from bottom or right
   let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
   if (deg > 90) deg -= 180;
   if (deg <= -90) deg += 180;
@@ -107,38 +125,79 @@ export const GostLinearDimSvg: React.FC<{
   const rad = (deg * Math.PI) / 180;
   const upX = Math.sin(rad);
   const upY = -Math.cos(rad);
-  const outsideText = len < 8;
-  const textPosX = outsideText ? ax2 + ux * 4.5 + upX * 1.1 : mx + upX * 1.1;
-  const textPosY = outsideText ? ay2 + uy * 4.5 + upY * 1.1 : my + upY * 1.1;
+  const outsideText = len < 7.5;
+  const textPosX = outsideText ? ax2 + ux * 4.2 + upX * 1.0 : mx + upX * 1.0;
+  const textPosY = outsideText ? ay2 + uy * 4.2 + upY * 1.0 : my + upY * 1.0;
+  const renderColor = selected ? '#ea580c' : color;
 
   return (
-    <g key={dimKey} className={onDelete ? 'cursor-pointer group' : undefined} onDoubleClick={onDelete}>
+    <g
+      key={dimKey}
+      className={
+        onSelectAndStartDrag
+          ? 'cursor-grab active:cursor-grabbing group'
+          : onDelete
+            ? 'cursor-pointer group'
+            : undefined
+      }
+      onPointerDown={(e) => {
+        if (onSelectAndStartDrag && e.button === 0) {
+          e.stopPropagation();
+          onSelectAndStartDrag(e);
+        }
+      }}
+      onClick={(e) => {
+        if (onSelectAndStartDrag) e.stopPropagation();
+      }}
+      onDoubleClick={onDelete}
+    >
+      {selected && (
+        <line
+          x1={ax1}
+          y1={ay1}
+          x2={ax2}
+          y2={ay2}
+          stroke="#fb923c"
+          strokeWidth={Math.max(1.2, thinStrokeMm * 4)}
+          opacity={0.35}
+        />
+      )}
       {extLen1 > 0.3 && (
-        <line x1={x1} y1={y1} x2={ex1} y2={ey1} stroke={color} strokeWidth={0.2} opacity={0.85} />
+        <line x1={x1} y1={y1} x2={ex1} y2={ey1} stroke={renderColor} strokeWidth={thinStrokeMm} opacity={0.85} />
       )}
       {extLen2 > 0.3 && (
-        <line x1={x2} y1={y2} x2={ex2} y2={ey2} stroke={color} strokeWidth={0.2} opacity={0.85} />
+        <line x1={x2} y1={y2} x2={ex2} y2={ey2} stroke={renderColor} strokeWidth={thinStrokeMm} opacity={0.85} />
       )}
-      <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={color} strokeWidth={0.26} />
+      <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={renderColor} strokeWidth={thinStrokeMm * 1.15} />
       {outsideText && (
-        <line x1={ax2} y1={ay2} x2={ax2 + ux * 7.5} y2={ay2 + uy * 7.5} stroke={color} strokeWidth={0.22} />
+        <line x1={ax2} y1={ay2} x2={ax2 + ux * 7.0} y2={ay2 + uy * 7.0} stroke={renderColor} strokeWidth={thinStrokeMm} />
       )}
-      <GostArrowHead x={ax1} y={ay1} ux={-ux} uy={-uy} color={color} len={2.4} halfW={0.48} />
-      <GostArrowHead x={ax2} y={ay2} ux={ux} uy={uy} color={color} len={2.4} halfW={0.48} />
+      <GostArrowHead x={ax1} y={ay1} ux={-ux} uy={-uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
+      <GostArrowHead x={ax2} y={ay2} ux={ux} uy={uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
       <g transform={`translate(${textPosX}, ${textPosY}) rotate(${deg})`}>
         <text
           x={0}
           y={0}
           textAnchor="middle"
-          fill={color}
-          fontSize={2.45}
+          fill={renderColor}
+          fontSize={fontSizeMm}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={600}
-          fontStyle="italic"
+          fontStyle={fontItalic ? 'italic' : 'normal'}
         >
           {text}
         </text>
       </g>
+      {(onSelectAndStartDrag || onDelete) && (
+        <line
+          x1={ax1}
+          y1={ay1}
+          x2={outsideText ? ax2 + ux * 7.0 : ax2}
+          y2={outsideText ? ay2 + uy * 7.0 : ay2}
+          stroke="transparent"
+          strokeWidth={3.8}
+        />
+      )}
     </g>
   );
 };
@@ -146,6 +205,7 @@ export const GostLinearDimSvg: React.FC<{
 /**
  * Renders user-placed GOST dimension of any kind:
  * - linear
+ * - reverse (линия разметки задается первой -> последовательные точки вдоль неё)
  * - chain (цепочка смежных размеров на одной линии)
  * - baseline (от общей базы с общей размерной линией по ГОСТ 2.307-2011)
  * - radial (R...)
@@ -154,19 +214,42 @@ export const GostLinearDimSvg: React.FC<{
 export const GostUserDimensionSvg: React.FC<{
   dim: DrawingDimension;
   paperPerRealMm: number;
+  lineSettings?: DrawingLineSettings;
   color?: string;
+  selected?: boolean;
+  onSelectAndStartDrag?: (e: React.PointerEvent) => void;
   onDelete?: () => void;
-}> = ({ dim, paperPerRealMm, color = '#1d4ed8', onDelete }) => {
+}> = ({
+  dim,
+  paperPerRealMm,
+  lineSettings,
+  color,
+  selected = false,
+  onSelectAndStartDrag,
+  onDelete,
+}) => {
   const pts = dim.points;
   if (pts.length < 2) return null;
 
-  const calcRealDistMm = (a: (typeof pts)[number], b: (typeof pts)[number], lock: 'auto' | 'h' | 'v' = 'auto') => {
+  const baseColor = color || lineSettings?.dimColor || '#1d4ed8';
+  const activeColor = selected ? '#ea580c' : baseColor;
+  const thinMm = lineSettings ? pxToPaperMm(lineSettings.thinLinePx) : 0.16;
+  const fontMm = lineSettings?.textFontSizeMm ?? 2.35;
+  const fontItalic = lineSettings?.textItalic ?? true;
+  const arrowLen = lineSettings?.arrowLenMm ?? 2.2;
+  const effScale = dim.paperPerRealMm ?? paperPerRealMm;
+
+  const calcRealDistMm = (
+    a: (typeof pts)[number],
+    b: (typeof pts)[number],
+    lock: 'auto' | 'h' | 'v' = 'auto',
+  ) => {
     if (a.p3 && b.p3 && lock === 'auto') {
       return Math.round(Math.hypot(b.p3.x - a.p3.x, b.p3.y - a.p3.y, b.p3.z - a.p3.z));
     }
     const dxPaper = lock === 'v' ? 0 : b.sx - a.sx;
     const dyPaper = lock === 'h' ? 0 : b.sy - a.sy;
-    return Math.round(Math.hypot(dxPaper, dyPaper) / Math.max(0.001, paperPerRealMm));
+    return Math.round(Math.hypot(dxPaper, dyPaper) / Math.max(0.0001, effScale));
   };
 
   if (dim.kind === 'linear') {
@@ -179,15 +262,38 @@ export const GostUserDimensionSvg: React.FC<{
         y2={pts[1].sy}
         text={label}
         offsetMm={dim.offsetMm}
-        color={color}
+        extDir={dim.extDir}
+        color={baseColor}
         axisLock={dim.axisLock}
+        thinStrokeMm={thinMm}
+        fontSizeMm={fontMm}
+        fontItalic={fontItalic}
+        arrowLenMm={arrowLen}
+        selected={selected}
+        onSelectAndStartDrag={onSelectAndStartDrag}
         onDelete={onDelete}
       />
     );
   }
 
-  if (dim.kind === 'chain') {
-    // Collinear chain along direction of p0 -> p1 (or locked H/V)
+  const interactiveClass = onSelectAndStartDrag
+    ? 'cursor-grab active:cursor-grabbing'
+    : onDelete
+      ? 'cursor-pointer'
+      : undefined;
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (onSelectAndStartDrag && e.button === 0) {
+      e.stopPropagation();
+      onSelectAndStartDrag(e);
+    }
+  };
+
+  const handleClick = (e: React.MouseEvent) => {
+    if (onSelectAndStartDrag) e.stopPropagation();
+  };
+
+  if (dim.kind === 'chain' || dim.kind === 'reverse') {
     const p0 = pts[0];
     const pLast = pts[pts.length - 1];
     const lock = dim.axisLock ?? 'auto';
@@ -199,6 +305,14 @@ export const GostUserDimensionSvg: React.FC<{
     } else if (lock === 'v') {
       ux = 0;
       uy = pLast.sy >= p0.sy ? 1 : -1;
+    } else if (dim.kind === 'reverse' && dim.extDir) {
+      // Reference line is perpendicular to extDir
+      ux = -dim.extDir.uy;
+      uy = dim.extDir.ux;
+      if ((pLast.sx - p0.sx) * ux + (pLast.sy - p0.sy) * uy < 0) {
+        ux = -ux;
+        uy = -uy;
+      }
     } else {
       const dx = pLast.sx - p0.sx;
       const dy = pLast.sy - p0.sy;
@@ -206,8 +320,8 @@ export const GostUserDimensionSvg: React.FC<{
       ux = dx / d;
       uy = dy / d;
     }
-    const nx = -uy;
-    const ny = ux;
+    const nx = dim.extDir && lock === 'auto' ? dim.extDir.ux : -uy;
+    const ny = dim.extDir && lock === 'auto' ? dim.extDir.uy : ux;
     const lineOriginX = p0.sx + nx * dim.offsetMm;
     const lineOriginY = p0.sy + ny * dim.offsetMm;
 
@@ -221,13 +335,18 @@ export const GostUserDimensionSvg: React.FC<{
     });
 
     return (
-      <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
+      <g
+        className={interactiveClass}
+        onPointerDown={handlePointerDown}
+        onClick={handleClick}
+        onDoubleClick={onDelete}
+      >
         {projPts.map((pp, i) => {
           const ex = pp.lx - pp.orig.sx;
           const ey = pp.ly - pp.orig.sy;
           const el = Math.hypot(ex, ey);
-          const extX = el > 0.2 ? pp.lx + (ex / el) * 1.8 : pp.lx;
-          const extY = el > 0.2 ? pp.ly + (ey / el) * 1.8 : pp.ly;
+          const extX = el > 0.2 ? pp.lx + (ex / el) * 1.6 : pp.lx;
+          const extY = el > 0.2 ? pp.ly + (ey / el) * 1.6 : pp.ly;
           return (
             <line
               key={`ext-${i}`}
@@ -235,8 +354,8 @@ export const GostUserDimensionSvg: React.FC<{
               y1={pp.orig.sy}
               x2={extX}
               y2={extY}
-              stroke={color}
-              strokeWidth={0.2}
+              stroke={activeColor}
+              strokeWidth={thinMm}
               opacity={0.85}
             />
           );
@@ -246,36 +365,48 @@ export const GostUserDimensionSvg: React.FC<{
           const segDx = b.lx - a.lx;
           const segDy = b.ly - a.ly;
           const segLen = Math.hypot(segDx, segDy);
-          if (segLen < 0.8) return null;
+          if (segLen < 0.7) return null;
           const sux = segDx / segLen;
           const suy = segDy / segLen;
           let deg = (Math.atan2(segDy, segDx) * 180) / Math.PI;
           if (deg > 90) deg -= 180;
           if (deg <= -90) deg += 180;
           const rad = (deg * Math.PI) / 180;
-          const mx = (a.lx + b.lx) * 0.5 + Math.sin(rad) * 1.1;
-          const my = (a.ly + b.ly) * 0.5 - Math.cos(rad) * 1.1;
+          const mx = (a.lx + b.lx) * 0.5 + Math.sin(rad) * 1.0;
+          const my = (a.ly + b.ly) * 0.5 - Math.cos(rad) * 1.0;
           const val = calcRealDistMm(a.orig, b.orig, lock);
 
           return (
             <g key={`seg-${i}`}>
-              <line x1={a.lx} y1={a.ly} x2={b.lx} y2={b.ly} stroke={color} strokeWidth={0.26} />
-              <GostArrowHead x={a.lx} y={a.ly} ux={-sux} uy={-suy} color={color} len={2.2} halfW={0.44} />
-              <GostArrowHead x={b.lx} y={b.ly} ux={sux} uy={suy} color={color} len={2.2} halfW={0.44} />
+              {selected && (
+                <line
+                  x1={a.lx}
+                  y1={a.ly}
+                  x2={b.lx}
+                  y2={b.ly}
+                  stroke="#fb923c"
+                  strokeWidth={Math.max(1.2, thinMm * 4)}
+                  opacity={0.35}
+                />
+              )}
+              <line x1={a.lx} y1={a.ly} x2={b.lx} y2={b.ly} stroke={activeColor} strokeWidth={thinMm * 1.15} />
+              <GostArrowHead x={a.lx} y={a.ly} ux={-sux} uy={-suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+              <GostArrowHead x={b.lx} y={b.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
               <g transform={`translate(${mx}, ${my}) rotate(${deg})`}>
                 <text
                   x={0}
                   y={0}
                   textAnchor="middle"
-                  fill={color}
-                  fontSize={2.35}
+                  fill={activeColor}
+                  fontSize={fontMm}
                   fontFamily="JetBrains Mono, monospace"
                   fontWeight={600}
-                  fontStyle="italic"
+                  fontStyle={fontItalic ? 'italic' : 'normal'}
                 >
                   {val}
                 </text>
               </g>
+              <line x1={a.lx} y1={a.ly} x2={b.lx} y2={b.ly} stroke="transparent" strokeWidth={3.8} />
             </g>
           );
         })}
@@ -284,7 +415,6 @@ export const GostUserDimensionSvg: React.FC<{
   }
 
   if (dim.kind === 'baseline') {
-    // GOST 2.307-2011 p.5.45: Common dimension line from origin dot with cumulative labels
     const p0 = pts[0];
     const pLast = pts[pts.length - 1];
     const lock = dim.axisLock ?? 'auto';
@@ -303,8 +433,8 @@ export const GostUserDimensionSvg: React.FC<{
       ux = dx / d;
       uy = dy / d;
     }
-    const nx = -uy;
-    const ny = ux;
+    const nx = dim.extDir && lock === 'auto' ? dim.extDir.ux : -uy;
+    const ny = dim.extDir && lock === 'auto' ? dim.extDir.uy : ux;
     const lineOriginX = p0.sx + nx * dim.offsetMm;
     const lineOriginY = p0.sy + ny * dim.offsetMm;
 
@@ -325,13 +455,29 @@ export const GostUserDimensionSvg: React.FC<{
     if (deg <= -90) deg += 180;
 
     return (
-      <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
+      <g
+        className={interactiveClass}
+        onPointerDown={handlePointerDown}
+        onClick={handleClick}
+        onDoubleClick={onDelete}
+      >
+        {selected && (
+          <line
+            x1={first.lx}
+            y1={first.ly}
+            x2={last.lx}
+            y2={last.ly}
+            stroke="#fb923c"
+            strokeWidth={Math.max(1.2, thinMm * 4)}
+            opacity={0.35}
+          />
+        )}
         {projPts.map((pp, i) => {
           const ex = pp.lx - pp.orig.sx;
           const ey = pp.ly - pp.orig.sy;
           const el = Math.hypot(ex, ey);
-          const extX = el > 0.2 ? pp.lx + (ex / el) * 1.8 : pp.lx;
-          const extY = el > 0.2 ? pp.ly + (ey / el) * 1.8 : pp.ly;
+          const extX = el > 0.2 ? pp.lx + (ex / el) * 1.6 : pp.lx;
+          const extY = el > 0.2 ? pp.ly + (ey / el) * 1.6 : pp.ly;
           return (
             <line
               key={`bext-${i}`}
@@ -339,22 +485,20 @@ export const GostUserDimensionSvg: React.FC<{
               y1={pp.orig.sy}
               x2={extX}
               y2={extY}
-              stroke={color}
-              strokeWidth={0.2}
+              stroke={activeColor}
+              strokeWidth={thinMm}
               opacity={0.85}
             />
           );
         })}
-        {/* Single continuous common dimension line */}
-        <line x1={first.lx} y1={first.ly} x2={last.lx} y2={last.ly} stroke={color} strokeWidth={0.26} />
-        {/* Zero origin open circle per GOST */}
-        <circle cx={first.lx} cy={first.ly} r={0.85} fill="#ffffff" stroke={color} strokeWidth={0.32} />
+        <line x1={first.lx} y1={first.ly} x2={last.lx} y2={last.ly} stroke={activeColor} strokeWidth={thinMm * 1.15} />
+        <circle cx={first.lx} cy={first.ly} r={0.75} fill="#ffffff" stroke={activeColor} strokeWidth={thinMm * 1.3} />
         <text
           x={first.lx}
-          y={first.ly - 1.5}
+          y={first.ly - 1.4}
           textAnchor="middle"
-          fill={color}
-          fontSize={2.1}
+          fill={activeColor}
+          fontSize={fontMm * 0.9}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={600}
         >
@@ -369,17 +513,17 @@ export const GostUserDimensionSvg: React.FC<{
           const val = calcRealDistMm(first.orig, pp.orig, lock);
           return (
             <g key={`bstep-${i}`}>
-              <GostArrowHead x={pp.lx} y={pp.ly} ux={sux} uy={suy} color={color} len={2.3} halfW={0.46} />
-              <g transform={`translate(${pp.lx - sux * 2.2}, ${pp.ly - suy * 2.2 - 1.4}) rotate(${deg})`}>
+              <GostArrowHead x={pp.lx} y={pp.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+              <g transform={`translate(${pp.lx - sux * 2.0}, ${pp.ly - suy * 2.0 - 1.3}) rotate(${deg})`}>
                 <text
                   x={0}
                   y={0}
                   textAnchor="end"
-                  fill={color}
-                  fontSize={2.3}
+                  fill={activeColor}
+                  fontSize={fontMm}
                   fontFamily="JetBrains Mono, monospace"
                   fontWeight={600}
-                  fontStyle="italic"
+                  fontStyle={fontItalic ? 'italic' : 'normal'}
                 >
                   {val}
                 </text>
@@ -387,6 +531,7 @@ export const GostUserDimensionSvg: React.FC<{
             </g>
           );
         })}
+        <line x1={first.lx} y1={first.ly} x2={last.lx} y2={last.ly} stroke="transparent" strokeWidth={3.8} />
       </g>
     );
   }
@@ -397,7 +542,7 @@ export const GostUserDimensionSvg: React.FC<{
     const dx = rim.sx - center.sx;
     const dy = rim.sy - center.sy;
     const rPaper = Math.hypot(dx, dy);
-    if (rPaper < 0.8) return null;
+    if (rPaper < 0.7) return null;
     const ux = dx / rPaper;
     const uy = dy / rPaper;
     const rReal = dim.customText || `R${calcRealDistMm(center, rim, 'auto')}`;
@@ -408,23 +553,30 @@ export const GostUserDimensionSvg: React.FC<{
     const shelfEndX = tipEndX + shelfDir * 9;
 
     return (
-      <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
-        <circle cx={center.sx} cy={center.sy} r={0.45} fill={color} />
-        <line x1={center.sx} y1={center.sy} x2={tipEndX} y2={tipEndY} stroke={color} strokeWidth={0.25} />
-        <line x1={tipEndX} y1={tipEndY} x2={shelfEndX} y2={tipEndY} stroke={color} strokeWidth={0.25} />
-        <GostArrowHead x={rim.sx} y={rim.sy} ux={ux} uy={uy} color={color} len={2.4} halfW={0.48} />
+      <g
+        className={interactiveClass}
+        onPointerDown={handlePointerDown}
+        onClick={handleClick}
+        onDoubleClick={onDelete}
+      >
+        <circle cx={center.sx} cy={center.sy} r={0.42} fill={activeColor} />
+        <line x1={center.sx} y1={center.sy} x2={tipEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
+        <line x1={tipEndX} y1={tipEndY} x2={shelfEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
+        <GostArrowHead x={rim.sx} y={rim.sy} ux={ux} uy={uy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
         <text
           x={(tipEndX + shelfEndX) * 0.5}
           y={tipEndY - 0.9}
           textAnchor="middle"
-          fill={color}
-          fontSize={2.4}
+          fill={activeColor}
+          fontSize={fontMm}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={600}
-          fontStyle="italic"
+          fontStyle={fontItalic ? 'italic' : 'normal'}
         >
           {rReal}
         </text>
+        <line x1={center.sx} y1={center.sy} x2={tipEndX} y2={tipEndY} stroke="transparent" strokeWidth={3.8} />
+        <line x1={tipEndX} y1={tipEndY} x2={shelfEndX} y2={tipEndY} stroke="transparent" strokeWidth={3.8} />
       </g>
     );
   }
@@ -435,7 +587,7 @@ export const GostUserDimensionSvg: React.FC<{
   const dx = rim.sx - center.sx;
   const dy = rim.sy - center.sy;
   const rPaper = Math.hypot(dx, dy);
-  if (rPaper < 0.8) return null;
+  if (rPaper < 0.7) return null;
   const ux = dx / rPaper;
   const uy = dy / rPaper;
   const oppX = center.sx - dx;
@@ -447,52 +599,100 @@ export const GostUserDimensionSvg: React.FC<{
   const shelfEndX = leadX + shelfDir * 10;
 
   return (
-    <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
+    <g
+      className={interactiveClass}
+      onPointerDown={handlePointerDown}
+      onClick={handleClick}
+      onDoubleClick={onDelete}
+    >
       <circle
         cx={center.sx}
         cy={center.sy}
         r={rPaper}
         fill="none"
-        stroke={color}
-        strokeWidth={0.18}
+        stroke={activeColor}
+        strokeWidth={thinMm}
         strokeDasharray="1.2 1.0"
         opacity={0.45}
       />
-      <line x1={oppX} y1={oppY} x2={leadX} y2={leadY} stroke={color} strokeWidth={0.25} />
-      <line x1={leadX} y1={leadY} x2={shelfEndX} y2={leadY} stroke={color} strokeWidth={0.25} />
-      <GostArrowHead x={rim.sx} y={rim.sy} ux={ux} uy={uy} color={color} len={2.4} halfW={0.48} />
-      <GostArrowHead x={oppX} y={oppY} ux={-ux} uy={-uy} color={color} len={2.4} halfW={0.48} />
+      <line x1={oppX} y1={oppY} x2={leadX} y2={leadY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
+      <line x1={leadX} y1={leadY} x2={shelfEndX} y2={leadY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
+      <GostArrowHead x={rim.sx} y={rim.sy} ux={ux} uy={uy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+      <GostArrowHead x={oppX} y={oppY} ux={-ux} uy={-uy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
       <text
         x={(leadX + shelfEndX) * 0.5}
         y={leadY - 0.9}
         textAnchor="middle"
-        fill={color}
-        fontSize={2.4}
+        fill={activeColor}
+        fontSize={fontMm}
         fontFamily="JetBrains Mono, monospace"
         fontWeight={600}
-        fontStyle="italic"
+        fontStyle={fontItalic ? 'italic' : 'normal'}
       >
         {dReal}
       </text>
+      <line x1={oppX} y1={oppY} x2={leadX} y2={leadY} stroke="transparent" strokeWidth={3.8} />
+      <line x1={leadX} y1={leadY} x2={shelfEndX} y2={leadY} stroke="transparent" strokeWidth={3.8} />
     </g>
   );
 };
 
 /**
- * Renders a GOST / PRO100 Leader Callout (Выноска):
- * - Anchor dot or arrow at panel/element
- * - Leader line to bend point
- * - Horizontal shelf with label (or circle position badge)
+ * Renders a planar translucent target square in the detail's face plane
+ * (visible = solid translucent fill; occluded/hidden behind panel = translucent dashed lines).
+ */
+export const PlanarTargetSquareSvg: React.FC<{
+  cx: number;
+  cy: number;
+  axes?: { ux: number; uy: number; vx: number; vy: number };
+  halfSize?: number;
+  color?: string;
+  isOccluded?: boolean;
+}> = ({
+  cx,
+  cy,
+  axes = { ux: 1, uy: 0, vx: 0, vy: 1 },
+  halfSize = 1.15,
+  color = '#1d4ed8',
+  isOccluded = false,
+}) => {
+  const p1x = cx - axes.ux * halfSize - axes.vx * halfSize;
+  const p1y = cy - axes.uy * halfSize - axes.vy * halfSize;
+  const p2x = cx + axes.ux * halfSize - axes.vx * halfSize;
+  const p2y = cy + axes.uy * halfSize - axes.vy * halfSize;
+  const p3x = cx + axes.ux * halfSize + axes.vx * halfSize;
+  const p3y = cy + axes.uy * halfSize + axes.vy * halfSize;
+  const p4x = cx - axes.ux * halfSize + axes.vx * halfSize;
+  const p4y = cy - axes.uy * halfSize + axes.vy * halfSize;
+
+  return (
+    <polygon
+      points={`${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y} ${p4x},${p4y}`}
+      fill={color}
+      fillOpacity={isOccluded ? 0.08 : 0.22}
+      stroke={color}
+      strokeWidth={0.16}
+      strokeOpacity={isOccluded ? 0.48 : 0.88}
+      strokeDasharray={isOccluded ? '0.65 0.5' : undefined}
+    />
+  );
+};
+
+/**
+ * Renders a GOST / PRO100 Leader Callout (Выноска) with planar translucent target square.
  */
 export const GostCalloutSvg: React.FC<{
   callout: DrawingCallout;
   color?: string;
+  thinStrokeMm?: number;
+  fontSizeMm?: number;
   onDelete?: () => void;
-}> = ({ callout, color = '#1d4ed8', onDelete }) => {
-  const { anchorX, anchorY, shelfX, shelfY, shelfDir, text, isCircleBadge } = callout;
+}> = ({ callout, color = '#1d4ed8', thinStrokeMm = 0.16, fontSizeMm = 2.45, onDelete }) => {
+  const { anchorX, anchorY, shelfX, shelfY, shelfDir, text, isCircleBadge, planeAxes, isOccluded } =
+    callout;
 
   if (isCircleBadge) {
-    const r = 3.2;
+    const r = 3.0;
     const dx = shelfX - anchorX;
     const dy = shelfY - anchorY;
     const dist = Math.hypot(dx, dy) || 1;
@@ -503,15 +703,21 @@ export const GostCalloutSvg: React.FC<{
 
     return (
       <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
-        <line x1={anchorX} y1={anchorY} x2={lineEndX} y2={lineEndY} stroke={color} strokeWidth={0.28} />
-        <GostArrowHead x={anchorX} y={anchorY} ux={-ux} uy={-uy} color={color} len={2.2} halfW={0.45} />
-        <circle cx={shelfX} cy={shelfY} r={r} fill="#ffffff" stroke={color} strokeWidth={0.32} />
+        <PlanarTargetSquareSvg
+          cx={anchorX}
+          cy={anchorY}
+          axes={planeAxes}
+          color={color}
+          isOccluded={isOccluded}
+        />
+        <line x1={anchorX} y1={anchorY} x2={lineEndX} y2={lineEndY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
+        <circle cx={shelfX} cy={shelfY} r={r} fill="#ffffff" stroke={color} strokeWidth={thinStrokeMm * 1.3} />
         <text
           x={shelfX}
-          y={shelfY + 0.95}
+          y={shelfY + 0.9}
           textAnchor="middle"
           fill={color}
-          fontSize={2.7}
+          fontSize={fontSizeMm * 1.05}
           fontFamily="JetBrains Mono, monospace"
           fontWeight={700}
           fontStyle="italic"
@@ -522,21 +728,27 @@ export const GostCalloutSvg: React.FC<{
     );
   }
 
-  const shelfLen = Math.max(10, Math.min(72, text.length * 1.48 + 3));
+  const shelfLen = Math.max(9, Math.min(72, text.length * (fontSizeMm * 0.58) + 3));
   const endX = shelfDir === 'right' ? shelfX + shelfLen : shelfX - shelfLen;
   const textX = (shelfX + endX) * 0.5;
 
   return (
     <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
-      <line x1={anchorX} y1={anchorY} x2={shelfX} y2={shelfY} stroke={color} strokeWidth={0.28} />
-      <line x1={shelfX} y1={shelfY} x2={endX} y2={shelfY} stroke={color} strokeWidth={0.28} />
-      <circle cx={anchorX} cy={anchorY} r={0.58} fill={color} />
+      <PlanarTargetSquareSvg
+        cx={anchorX}
+        cy={anchorY}
+        axes={planeAxes}
+        color={color}
+        isOccluded={isOccluded}
+      />
+      <line x1={anchorX} y1={anchorY} x2={shelfX} y2={shelfY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
+      <line x1={shelfX} y1={shelfY} x2={endX} y2={shelfY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
       <text
         x={textX}
-        y={shelfY - 0.9}
+        y={shelfY - 0.85}
         textAnchor="middle"
         fill={color}
-        fontSize={2.5}
+        fontSize={fontSizeMm}
         fontFamily="serif"
         fontStyle="italic"
         fontWeight={600}
@@ -548,23 +760,18 @@ export const GostCalloutSvg: React.FC<{
 };
 
 /**
- * Renders the GOST 2.104-2006 / ESKD Left-Edge Inventory Border + Top-Left Rotated Room Badge
- * matching the uploaded 330 PDF template.
+ * Renders a clean minimal drawing border without side inventory clutter.
  */
 export const GostBorderAndRotatedHeader: React.FC<{
   frameX: number;
   frameY: number;
   frameW: number;
   frameH: number;
+  mainStrokeMm?: number;
   roomLabel?: string;
-}> = ({ frameX, frameY, frameW, frameH, roomLabel }) => {
-  const invX = 8;
-  const invW = 12;
-  const invTop = frameY + frameH - 145;
-
+}> = ({ frameX, frameY, frameW, frameH, mainStrokeMm = 0.28, roomLabel }) => {
   return (
     <g>
-      {/* Main Drawing Border */}
       <rect
         x={frameX}
         y={frameY}
@@ -572,73 +779,29 @@ export const GostBorderAndRotatedHeader: React.FC<{
         height={frameH}
         fill="none"
         stroke="#0f172a"
-        strokeWidth={0.65}
+        strokeWidth={mainStrokeMm}
       />
 
-      {/* Left Inventory Strip (ГОСТ 2.104 Графы 19-23) */}
-      <rect
-        x={invX}
-        y={invTop}
-        width={invW}
-        height={145}
-        fill="#ffffff"
-        stroke="#0f172a"
-        strokeWidth={0.45}
-      />
-      <line x1={invX + 5} y1={invTop} x2={invX + 5} y2={invTop + 145} stroke="#0f172a" strokeWidth={0.3} />
-      {[
-        { y: invTop + 25, label: 'Инв. № подл.' },
-        { y: invTop + 60, label: 'Подп. и дата' },
-        { y: invTop + 85, label: 'Взам. инв. №' },
-        { y: invTop + 110, label: 'Инв. № дубл.' },
-      ].map((row, idx) => (
-        <g key={idx}>
-          <line x1={invX} y1={row.y} x2={invX + invW} y2={row.y} stroke="#0f172a" strokeWidth={0.3} />
-          <text
-            x={invX + 3.5}
-            y={row.y - 12}
-            textAnchor="middle"
-            fontSize={1.7}
-            fill="#1e293b"
-            transform={`rotate(-90 ${invX + 3.5} ${row.y - 12})`}
-          >
-            {row.label}
-          </text>
-        </g>
-      ))}
-      <text
-        x={invX + 3.5}
-        y={invTop + 128}
-        textAnchor="middle"
-        fontSize={1.7}
-        fill="#1e293b"
-        transform={`rotate(-90 ${invX + 3.5} ${invTop + 128})`}
-      >
-        Подп. и дата
-      </text>
-
-      {/* Top-Left Rotated Room / Designation Box (like 330 PDF) */}
       {roomLabel && (
         <g>
           <rect
             x={frameX}
             y={frameY}
-            width={58}
-            height={11}
+            width={44}
+            height={7.5}
             fill="#ffffff"
             stroke="#0f172a"
-            strokeWidth={0.45}
+            strokeWidth={mainStrokeMm * 0.85}
           />
           <text
-            x={frameX + 29}
-            y={frameY + 7.2}
+            x={frameX + 22}
+            y={frameY + 5.2}
             textAnchor="middle"
-            fontSize={4.8}
+            fontSize={3.5}
             fontFamily="serif"
             fontStyle="italic"
             fontWeight={600}
             fill="#1e3a8a"
-            transform={`rotate(180 ${frameX + 29} ${frameY + 5.6})`}
           >
             {roomLabel}
           </text>
@@ -649,7 +812,8 @@ export const GostBorderAndRotatedHeader: React.FC<{
 };
 
 /**
- * Renders the GOST 2.104-2006 Form 1 Title Block (Штамп) matching pages 1-3 of the 330 PDF.
+ * Compact minimal title block (Штамп) with essential fields only:
+ * Project/Room, Order, Document subtitle, Author, Checker, Scale, Sheet.
  */
 export const GostForm1StampSvg: React.FC<{
   x: number;
@@ -662,141 +826,68 @@ export const GostForm1StampSvg: React.FC<{
   config: DrawingConfig;
   scaleLabel: string;
 }> = ({ x, y, w, h, roomLabel, orderNumber, subtitle, config, scaleLabel }) => {
-  const leftW = Math.min(62, w * 0.36);
-  const rightW = Math.min(48, w * 0.28);
+  const leftW = Math.min(46, w * 0.3);
+  const rightW = Math.min(34, w * 0.24);
   const midW = w - leftW - rightW;
-  const rowH = h / 7;
+  const midRowY = y + h * 0.5;
 
   return (
     <g>
-      <rect x={x} y={y} width={w} height={h} fill="#ffffff" stroke="#0f172a" strokeWidth={0.6} />
+      <rect x={x} y={y} width={w} height={h} fill="#ffffff" stroke="#0f172a" strokeWidth={0.55} />
+      <line x1={x + leftW} y1={y} x2={x + leftW} y2={y + h} stroke="#0f172a" strokeWidth={0.4} />
+      <line x1={x + leftW + midW} y1={y} x2={x + leftW + midW} y2={y + h} stroke="#0f172a" strokeWidth={0.4} />
+      <line x1={x} y1={midRowY} x2={x + w} y2={midRowY} stroke="#0f172a" strokeWidth={0.3} />
 
-      {/* Left 7 rows (Изм / Лист / № докум / Подп / Дата + Разраб / Пров / Н.контр / Утв) */}
-      <line x1={x + leftW} y1={y} x2={x + leftW} y2={y + h} stroke="#0f172a" strokeWidth={0.45} />
-      {[1, 2, 3, 4, 5, 6].map((r) => (
-        <line
-          key={`lr-${r}`}
-          x1={x}
-          y1={y + rowH * r}
-          x2={x + leftW}
-          y2={y + rowH * r}
-          stroke="#0f172a"
-          strokeWidth={r === 2 ? 0.45 : 0.25}
-        />
-      ))}
-      {[10, 20, 38, 50].map((cx, idx) => {
-        const px = x + Math.min(leftW - 4, (cx / 62) * leftW);
-        return (
-          <line
-            key={`lc-${idx}`}
-            x1={px}
-            y1={y}
-            x2={px}
-            y2={y + h}
-            stroke="#0f172a"
-            strokeWidth={idx === 1 ? 0.4 : 0.25}
-          />
-        );
-      })}
+      {/* Left: Author & Checker */}
+      <text x={x + 2} y={y + h * 0.34} fontSize={2.2} fill="#334155">
+        Разраб.: <tspan fill="#1e3a8a" fontStyle="italic">{config.stamp.author || '—'}</tspan>
+      </text>
+      <text x={x + 2} y={y + h * 0.82} fontSize={2.2} fill="#334155">
+        Пров.: <tspan fill="#1e3a8a" fontStyle="italic">{config.stamp.checker || '—'}</tspan>
+      </text>
 
-      {/* Column headers at row 2 */}
-      <text x={x + 1.5} y={y + rowH * 1.72} fontSize={1.75} fill="#334155">Изм.</text>
-      <text x={x + leftW * 0.18} y={y + rowH * 1.72} fontSize={1.75} fill="#334155">Лист</text>
-      <text x={x + leftW * 0.36} y={y + rowH * 1.72} fontSize={1.75} fill="#334155">№ докум.</text>
-      <text x={x + leftW * 0.65} y={y + rowH * 1.72} fontSize={1.75} fill="#334155">Подп.</text>
-      <text x={x + leftW * 0.84} y={y + rowH * 1.72} fontSize={1.75} fill="#334155">Дата</text>
-
-      {[
-        { r: 3, label: 'Разраб.', val: config.stamp.author },
-        { r: 4, label: 'Пров.', val: config.stamp.checker },
-        { r: 6, label: 'Н.контр.', val: config.stamp.normControl },
-        { r: 7, label: 'Утв.', val: config.stamp.approver },
-      ].map((item) => (
-        <g key={item.label}>
-          <text x={x + 1.5} y={y + rowH * (item.r - 0.25)} fontSize={1.9} fill="#1e293b">
-            {item.label}
-          </text>
-          <text x={x + leftW * 0.35} y={y + rowH * (item.r - 0.25)} fontSize={2.0} fontStyle="italic" fill="#1e3a8a">
-            {item.val}
-          </text>
-        </g>
-      ))}
-
-      {/* Center Section: Room / Designation (top), Order (mid), Subtitle (bottom) */}
-      <line x1={x + leftW + midW} y1={y} x2={x + leftW + midW} y2={y + h} stroke="#0f172a" strokeWidth={0.45} />
-      <line x1={x + leftW} y1={y + rowH * 2.5} x2={x + w} y2={y + rowH * 2.5} stroke="#0f172a" strokeWidth={0.4} />
-      <line x1={x + leftW} y1={y + rowH * 5.2} x2={x + w} y2={y + rowH * 5.2} stroke="#0f172a" strokeWidth={0.35} />
-
+      {/* Center: Room / Project + Order & Subtitle */}
       <text
         x={x + leftW + midW * 0.5}
-        y={y + rowH * 1.7}
+        y={y + h * 0.36}
         textAnchor="middle"
-        fontSize={4.4}
-        fontFamily="serif"
-        fontStyle="italic"
-        fontWeight={600}
+        fontSize={3.2}
+        fontWeight={700}
         fill="#1e3a8a"
       >
-        {roomLabel}
+        {roomLabel}{orderNumber ? ` · ${orderNumber}` : ''}
       </text>
       <text
         x={x + leftW + midW * 0.5}
-        y={y + rowH * 4.25}
+        y={y + h * 0.82}
         textAnchor="middle"
-        fontSize={3.6}
-        fontFamily="serif"
+        fontSize={2.5}
         fontStyle="italic"
-        fontWeight={600}
-        fill="#1e3a8a"
-      >
-        {orderNumber}
-      </text>
-      <text
-        x={x + leftW + midW * 0.5}
-        y={y + rowH * 6.45}
-        textAnchor="middle"
-        fontSize={2.7}
-        fontFamily="serif"
-        fontStyle="italic"
-        fill="#1e3a8a"
+        fill="#0f172a"
       >
         {subtitle}
       </text>
 
-      {/* Right Box: Лит., Масса, Масштаб, Лист, Листов, Компания */}
-      <line x1={x + leftW + midW} y1={y + rowH * 3.5} x2={x + w} y2={y + rowH * 3.5} stroke="#0f172a" strokeWidth={0.25} />
-      <line x1={x + leftW + midW + rightW * 0.34} y1={y + rowH * 2.5} x2={x + leftW + midW + rightW * 0.34} y2={y + rowH * 5.2} stroke="#0f172a" strokeWidth={0.25} />
-      <line x1={x + leftW + midW + rightW * 0.67} y1={y + rowH * 2.5} x2={x + leftW + midW + rightW * 0.67} y2={y + rowH * 5.2} stroke="#0f172a" strokeWidth={0.25} />
-
-      <text x={x + leftW + midW + 1.5} y={y + rowH * 3.2} fontSize={1.75} fill="#334155">Лит.</text>
-      <text x={x + leftW + midW + rightW * 0.36} y={y + rowH * 3.2} fontSize={1.75} fill="#334155">Масса</text>
-      <text x={x + leftW + midW + rightW * 0.69} y={y + rowH * 3.2} fontSize={1.75} fill="#334155">Масштаб</text>
+      {/* Right: Scale & Sheet */}
       <text
-        x={x + leftW + midW + rightW * 0.83}
-        y={y + rowH * 4.6}
+        x={x + leftW + midW + rightW * 0.5}
+        y={y + h * 0.34}
         textAnchor="middle"
-        fontSize={2.0}
+        fontSize={2.25}
         fontFamily="JetBrains Mono, monospace"
-        fill="#1e3a8a"
+        fill="#0f172a"
       >
-        {scaleLabel}
-      </text>
-
-      <text x={x + leftW + midW + 2} y={y + rowH * 4.8} fontSize={1.9} fill="#1e293b">
-        Лист {config.stamp.sheetNumber}
-      </text>
-      <text x={x + leftW + midW + rightW * 0.52} y={y + rowH * 4.8} fontSize={1.9} fill="#1e293b">
-        Листов {config.stamp.sheetsTotal}
+        М {scaleLabel}
       </text>
       <text
         x={x + leftW + midW + rightW * 0.5}
-        y={y + rowH * 6.45}
+        y={y + h * 0.82}
         textAnchor="middle"
-        fontSize={2.1}
-        fontStyle="italic"
+        fontSize={2.25}
+        fontFamily="JetBrains Mono, monospace"
         fill="#1e3a8a"
       >
-        {config.stamp.company || `Формат ${config.paperFormat}`}
+        Л. {config.stamp.sheetNumber}/{config.stamp.sheetsTotal}
       </text>
     </g>
   );

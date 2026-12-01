@@ -124,6 +124,7 @@ export const sharedSectionClipPlanes: THREE.Plane[] = [
 ];
 
 export const sectionShaderUniforms = {
+  uSectionAnyEnabled: { value: 0 },
   uLocalCutEnabled: { value: 0 },
   uLocalCutShape: { value: 0 }, // 0: sphere, 1: box, 2: cylinder
   uLocalCutCenter: { value: new THREE.Vector3(0, 0, 0) },
@@ -133,8 +134,12 @@ export const sectionShaderUniforms = {
 export function patchMaterialForSection<T extends THREE.Material>(mat: T): T {
   mat.clippingPlanes = sharedSectionClipPlanes;
   mat.clipShadows = true;
-  mat.customProgramCacheKey = () => 'pro100_section_v1';
+  if (!mat.transparent && !(mat instanceof THREE.LineBasicMaterial)) {
+    mat.side = THREE.DoubleSide;
+  }
+  mat.customProgramCacheKey = () => 'pro100_section_v2';
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSectionAnyEnabled = sectionShaderUniforms.uSectionAnyEnabled;
     shader.uniforms.uLocalCutEnabled = sectionShaderUniforms.uLocalCutEnabled;
     shader.uniforms.uLocalCutShape = sectionShaderUniforms.uLocalCutShape;
     shader.uniforms.uLocalCutCenter = sectionShaderUniforms.uLocalCutCenter;
@@ -148,14 +153,16 @@ export function patchMaterialForSection<T extends THREE.Material>(mat: T): T {
       );
 
     shader.fragmentShader =
+      'uniform float uSectionAnyEnabled;\n' +
       'uniform float uLocalCutEnabled;\n' +
       'uniform float uLocalCutShape;\n' +
       'uniform vec3 uLocalCutCenter;\n' +
       'uniform float uLocalCutRadius;\n' +
       'varying vec3 vProWorldPos;\n' +
-      shader.fragmentShader.replace(
-        '#include <clipping_planes_fragment>',
-        `#include <clipping_planes_fragment>
+      shader.fragmentShader
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
         if (uLocalCutEnabled > 0.5) {
           vec3 dCut = vProWorldPos - uLocalCutCenter;
           bool insideCut = false;
@@ -168,7 +175,14 @@ export function patchMaterialForSection<T extends THREE.Material>(mat: T): T {
           }
           if (insideCut) discard;
         }`,
-      );
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+        if (uSectionAnyEnabled > 0.5 && !gl_FrontFacing) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82, 0.78, 0.72), 0.36);
+        }`,
+        );
   };
   return mat;
 }

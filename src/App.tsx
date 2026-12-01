@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BottomBar } from './components/BottomBar';
 import { CostModal } from './components/CostModal';
 import { DrawingSheetModal } from './components/DrawingSheetModal';
+import { FacadeShowroomModal } from './components/FacadeShowroomModal';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MoveDialog } from './components/MoveDialog';
 import { RightSidebar } from './components/RightSidebar';
@@ -14,11 +15,14 @@ import { PROJECT_PRESETS } from './data/presets';
 import {
   CameraViewMode,
   CustomDimension,
+  DimToolMode,
   DrawingCallout,
   DrawingConfig,
   DrawingConfigsByDoc,
   DrawingDimension,
   DrawingDocType,
+  DrawingLineSettings,
+  FrontStyle,
   GridStepMm,
   PriceConfig,
   ProjectData,
@@ -28,8 +32,10 @@ import {
   SavedSection,
   SceneModule,
   SectionConfig,
+  SheetNodeState,
 } from './types/furniture';
 import { calculateBOM, exportBOMtoCSV } from './utils/costCalculator';
+import { mergeLineSettings } from './utils/drawingDefaults';
 import { getRoomBounds, snapToNearestWall } from './utils/roomGeometry';
 import { createDefaultSectionConfig } from './utils/sectionMath';
 import { findAllCollidingIds, getEffectiveFootprint, snapPosition } from './utils/snapEngine';
@@ -114,7 +120,10 @@ function createDefaultDrawingConfig(
       paperFormat: 'A4',
       orientation: 'landscape',
       scaleMode: 'auto',
-      enabledViews: ['iso'],
+      enabledViews: ['iso', 'front'],
+      axonDisplayMode: 'hidden-thin',
+      calloutBoxPadMm: 11,
+      showCalloutBounds: false,
       specPosition: 'bottom',
       stampPosition: 'bottom-right',
       showModuleDims: true,
@@ -142,6 +151,9 @@ function createDefaultDrawingConfig(
       orientation: 'portrait',
       scaleMode: 'auto',
       enabledViews: ['top'],
+      axonDisplayMode: 'hidden-thin',
+      calloutBoxPadMm: 11,
+      showCalloutBounds: false,
       specPosition: 'bottom',
       stampPosition: 'bottom-right',
       showModuleDims: false,
@@ -169,6 +181,9 @@ function createDefaultDrawingConfig(
     orientation: 'landscape',
     scaleMode: 'auto',
     enabledViews: ['top', 'front', 'right', 'iso'],
+    axonDisplayMode: 'hidden-thin',
+    calloutBoxPadMm: 11,
+    showCalloutBounds: false,
     specPosition: 'hidden',
     stampPosition: 'bottom-right',
     showModuleDims: true,
@@ -284,6 +299,14 @@ function createInitialProject(): ProjectData {
             ? parsed.drawingCallouts.filter((c) => c && c.id && typeof c.text === 'string')
             : [],
           drawingConfigs: parsed.drawingConfigs,
+          drawingLineSettings: mergeLineSettings(parsed.drawingLineSettings),
+          sheetNodeStates:
+            parsed.sheetNodeStates && typeof parsed.sheetNodeStates === 'object'
+              ? parsed.sheetNodeStates
+              : {},
+          deletedSheetKeys: Array.isArray(parsed.deletedSheetKeys)
+            ? parsed.deletedSheetKeys.filter((k): k is string => typeof k === 'string')
+            : [],
           savedSections: Array.isArray(parsed.savedSections)
             ? parsed.savedSections.filter((s) => s && s.id && s.section)
             : [],
@@ -350,8 +373,10 @@ export default function App() {
   const [showGrid, setShowGrid] = useState(true);
   const [showDimensions, setShowDimensions] = useState(true);
   const [dimensionToolActive, setDimensionToolActive] = useState(false);
+  const [dimToolMode, setDimToolMode] = useState<DimToolMode>('linear');
 
   const [costModalOpen, setCostModalOpen] = useState(false);
+  const [showroomModalOpen, setShowroomModalOpen] = useState(false);
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [drawingModalOpen, setDrawingModalOpen] = useState(false);
@@ -364,11 +389,20 @@ export default function App() {
       initial.room.name ?? '',
     ),
   );
+  const [drawingLineSettings, setDrawingLineSettings] = useState<DrawingLineSettings>(() =>
+    mergeLineSettings(initial.drawingLineSettings),
+  );
   const [drawingDimensions, setDrawingDimensions] = useState<DrawingDimension[]>(
     () => initial.drawingDimensions ?? [],
   );
   const [drawingCallouts, setDrawingCallouts] = useState<DrawingCallout[]>(
     () => initial.drawingCallouts ?? [],
+  );
+  const [sheetNodeStates, setSheetNodeStates] = useState<Record<string, SheetNodeState>>(
+    () => initial.sheetNodeStates ?? {},
+  );
+  const [deletedSheetKeys, setDeletedSheetKeys] = useState<string[]>(
+    () => initial.deletedSheetKeys ?? [],
   );
   const [section, setSection] = useState<SectionConfig>(
     () => initial.activeSection ?? createDefaultSectionConfig(initial.room),
@@ -416,6 +450,9 @@ export default function App() {
           drawingDimensions,
           drawingCallouts,
           drawingConfigs,
+          drawingLineSettings,
+          sheetNodeStates,
+          deletedSheetKeys,
           savedSections,
           activeSection: section,
           priceConfig,
@@ -436,6 +473,9 @@ export default function App() {
     drawingDimensions,
     drawingCallouts,
     drawingConfigs,
+    drawingLineSettings,
+    sheetNodeStates,
+    deletedSheetKeys,
     savedSections,
     section,
     priceConfig,
@@ -713,6 +753,7 @@ export default function App() {
         d: tpl.defaultDims.d,
         rotationY: 0,
         thickness: 16,
+        frontStyle: tpl.defaultFrontStyle ?? 'profile-classic',
         bodyMaterialId: tpl.defaultBodyMaterialId,
         frontMaterialId: tpl.defaultFrontMaterialId,
         topMaterialId: tpl.defaultTopMaterialId,
@@ -944,19 +985,49 @@ export default function App() {
   }, [selectedType, selectedId, handleDeleteModule, handleDeleteFeature]);
 
   const handleAddCustomDimension = useCallback(
-    (p1: { x: number; y: number; z: number }, p2: { x: number; y: number; z: number }) => {
+    (
+      p1: { x: number; y: number; z: number },
+      p2: { x: number; y: number; z: number },
+      extra?: Partial<Omit<CustomDimension, 'id' | 'p1' | 'p2'>>,
+    ) => {
       const dim: CustomDimension = {
         id: makeUniqueId('dim'),
         p1,
         p2,
+        ...extra,
       };
       const nextDims = [...customDimensions, dim];
       setCustomDimensions(nextDims);
       pushHistory(room, modules, roomFeatures, nextDims);
       const len = Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z));
-      notify(`Размер добавлен: ${len} мм`);
+      notify(`Размер добавлен: ${extra?.customText || `${len} мм`}`);
     },
     [customDimensions, room, modules, roomFeatures, pushHistory, notify],
+  );
+
+  const handleAddCustomDimensionsBatch = useCallback(
+    (dims: Array<Omit<CustomDimension, 'id'>>) => {
+      if (dims.length === 0) return [];
+      const created = dims.map((d) => ({
+        ...d,
+        id: makeUniqueId('dim'),
+      }));
+      const nextDims = [...customDimensions, ...created];
+      setCustomDimensions(nextDims);
+      pushHistory(room, modules, roomFeatures, nextDims);
+      notify(`Добавлено размеров: ${created.length}`);
+      return created.map((c) => c.id);
+    },
+    [customDimensions, room, modules, roomFeatures, pushHistory, notify],
+  );
+
+  const handleUpdateCustomDimension = useCallback(
+    (id: string, patch: Partial<CustomDimension>) => {
+      setCustomDimensions((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+      );
+    },
+    [],
   );
 
   const handleDeleteCustomDimension = useCallback(
@@ -967,6 +1038,23 @@ export default function App() {
     },
     [customDimensions, room, modules, roomFeatures, pushHistory],
   );
+
+  const handleUpdateDrawingDimension = useCallback(
+    (id: string, patch: Partial<DrawingDimension>) => {
+      setDrawingDimensions((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+      );
+    },
+    [],
+  );
+
+  const handleToggleRadialMenu = useCallback(() => {
+    setDrawingLineSettings((prev) => {
+      const nextVal = !prev.useRadialMenu;
+      notify(nextVal ? 'Круговое меню включено' : 'Круговое меню отключено');
+      return { ...prev, useRadialMenu: nextVal };
+    });
+  }, [notify]);
 
   const handleMoveDialogAction = useCallback(
     (dx: number, dy: number, dz: number, duplicate: boolean) => {
@@ -1073,6 +1161,20 @@ export default function App() {
     [modules, room, pushHistory, notify],
   );
 
+  const handleApplyFrontStyleAll = useCallback(
+    (style: FrontStyle) => {
+      const next = modules.map((m) => ({ ...m, frontStyle: style }));
+      setModules(next);
+      pushHistory(room, next);
+      notify(
+        style === 'profile-classic'
+          ? 'Фрезеровка Fiesta 22 мм применена ко всем модулям'
+          : 'Гладкий фасад 18 мм применен ко всем модулям',
+      );
+    },
+    [modules, room, pushHistory, notify],
+  );
+
   const handleDropMaterial = useCallback(
     (
       materialId: string,
@@ -1126,12 +1228,20 @@ export default function App() {
       setModules(cloned);
       setRoomFeatures([]);
       setCustomDimensions([]);
+      setDrawingDimensions([]);
+      setDrawingCallouts([]);
+      setSheetNodeStates({});
+      setDeletedSheetKeys([]);
+      setSavedSections([]);
+      setSelectedDrawingSectionId(null);
+      setSection(createDefaultSectionConfig(p.room));
+      setDrawingConfigs(createDefaultDrawingConfigs(p.name, orderName, p.room.name ?? ''));
       setSelectedId(cloned[0]?.id ?? null);
       setSelectedType(cloned[0] ? 'module' : null);
       pushHistory(p.room, cloned, [], []);
       notify(`Загружен шаблон «${p.name}»`);
     },
-    [pushHistory, notify],
+    [orderName, pushHistory, notify],
   );
 
   const handleExportJson = useCallback(() => {
@@ -1145,6 +1255,9 @@ export default function App() {
       drawingDimensions,
       drawingCallouts,
       drawingConfigs,
+      drawingLineSettings,
+      sheetNodeStates,
+      deletedSheetKeys,
       savedSections,
       activeSection: section,
       priceConfig,
@@ -1170,6 +1283,9 @@ export default function App() {
     drawingDimensions,
     drawingCallouts,
     drawingConfigs,
+    drawingLineSettings,
+    sheetNodeStates,
+    deletedSheetKeys,
     savedSections,
     section,
     priceConfig,
@@ -1216,6 +1332,15 @@ export default function App() {
               importedOrder,
               parsed.room.name ?? '',
             ),
+          );
+          setDrawingLineSettings(mergeLineSettings(parsed.drawingLineSettings));
+          setSheetNodeStates(
+            parsed.sheetNodeStates && typeof parsed.sheetNodeStates === 'object'
+              ? parsed.sheetNodeStates
+              : {},
+          );
+          setDeletedSheetKeys(
+            Array.isArray(parsed.deletedSheetKeys) ? parsed.deletedSheetKeys : [],
           );
           setSavedSections(Array.isArray(parsed.savedSections) ? parsed.savedSections : []);
           const loadedSec = sanitizeLoadedSection(parsed.activeSection, parsed.room);
@@ -1449,6 +1574,8 @@ export default function App() {
           onUpdateModule={handleUpdateModule}
           onUpdateFeature={handleUpdateFeature}
           onApplyMaterialAll={handleApplyMaterialAll}
+          onApplyFrontStyleAll={handleApplyFrontStyleAll}
+          onOpenShowroom={() => setShowroomModalOpen(true)}
           onDeleteModule={handleDeleteModule}
           onDeleteFeature={handleDeleteFeature}
           onDeleteCustomDimension={handleDeleteCustomDimension}
@@ -1473,8 +1600,17 @@ export default function App() {
             showDimensions={showDimensions}
             verticalDragMode={verticalDragMode}
             dimensionToolActive={dimensionToolActive}
+            dimToolMode={dimToolMode}
+            onChangeDimToolMode={setDimToolMode}
+            onToggleDimensionTool={(active) =>
+              setDimensionToolActive((prev) => (active === undefined ? !prev : active))
+            }
+            useRadialMenu={drawingLineSettings.useRadialMenu}
+            onToggleRadialMenu={handleToggleRadialMenu}
             section={section}
+            savedSectionCount={savedSections.length}
             onUpdateSection={handleUpdateSection}
+            onCaptureSectionSnapshot={handleCaptureSectionSnapshot}
             onSelectEntity={handleSelectEntity}
             onMoveModuleLive={handleMoveModuleLive}
             onMoveFeatureLive={handleMoveFeatureLive}
@@ -1485,6 +1621,41 @@ export default function App() {
             }
             onDropMaterial={handleDropMaterial}
             onAddCustomDimension={handleAddCustomDimension}
+            onAddCustomDimensionsBatch={handleAddCustomDimensionsBatch}
+            onUpdateCustomDimension={handleUpdateCustomDimension}
+            onDeleteCustomDimension={handleDeleteCustomDimension}
+            onDeleteModule={handleDeleteModule}
+            onDeleteFeature={handleDeleteFeature}
+            onDuplicateModule={(id) => {
+              const target = modules.find((m) => m.id === id);
+              if (!target) return;
+              const { effW } = getEffectiveFootprint(target.w, target.d, target.rotationY);
+              const copy: SceneModule = {
+                ...target,
+                id: makeUniqueId('mod'),
+                x: target.x + effW,
+                locked: false,
+              };
+              const snapped = snapPosition(copy, modules, room, {
+                gridStepMm,
+                magneticSnap,
+                clampToRoom: true,
+              });
+              copy.x = snapped.x;
+              copy.y = snapped.y;
+              copy.z = snapped.z;
+              const next = [...modules, copy];
+              setModules(next);
+              setSelectedId(copy.id);
+              setSelectedType('module');
+              pushHistory(room, next);
+            }}
+            onRotateModule={(id, deltaDeg) => {
+              const target = modules.find((m) => m.id === id);
+              if (!target) return;
+              const nextRot = (((target.rotationY + deltaDeg) % 360) + 360) % 360;
+              handleUpdateModule(id, { rotationY: nextRot }, true);
+            }}
           />
 
           {/* Subtle Toast Notification */}
@@ -1519,6 +1690,8 @@ export default function App() {
         collidingCount={collidingIds.size}
         section={section}
         savedSectionCount={savedSections.length}
+        showDimensions={showDimensions}
+        onToggleShowDimensions={() => setShowDimensions((v) => !v)}
         onToggleSectionEnabled={handleToggleSectionEnabled}
         onUpdateSection={handleUpdateSection}
         onAlignSectionToCamera={() => handleAlignSectionToCamera()}
@@ -1579,8 +1752,14 @@ export default function App() {
             [doc]: next,
           }))
         }
+        lineSettings={drawingLineSettings}
+        onChangeLineSettings={setDrawingLineSettings}
         drawingDimensions={drawingDimensions}
         onAddDrawingDimension={(dim) => setDrawingDimensions((prev) => [...prev, dim])}
+        onAddDrawingDimensionsBatch={(dims) =>
+          setDrawingDimensions((prev) => [...prev, ...dims])
+        }
+        onUpdateDrawingDimension={handleUpdateDrawingDimension}
         onDeleteDrawingDimension={(id) =>
           setDrawingDimensions((prev) => prev.filter((d) => d.id !== id))
         }
@@ -1594,10 +1773,48 @@ export default function App() {
         selectedSectionId={selectedDrawingSectionId}
         onSelectSectionId={setSelectedDrawingSectionId}
         onDeleteSavedSection={handleDeleteSavedSection}
+        sheetNodeStates={sheetNodeStates}
+        onUpdateSheetNodeState={(sheetKey, next) =>
+          setSheetNodeStates((prev) => ({ ...prev, [sheetKey]: next }))
+        }
+        deletedSheetKeys={deletedSheetKeys}
+        onToggleDeleteSheet={(sheetKey) =>
+          setDeletedSheetKeys((prev) =>
+            prev.includes(sheetKey)
+              ? prev.filter((k) => k !== sheetKey)
+              : [...prev, sheetKey],
+          )
+        }
+        onRestoreDeletedSheets={() => setDeletedSheetKeys([])}
         onUpdateModule={handleUpdateModule}
         onAddCustomDimension={handleAddCustomDimension}
         onDeleteCustomDimension={handleDeleteCustomDimension}
         onClose={() => setDrawingModalOpen(false)}
+      />
+
+      <FacadeShowroomModal
+        open={showroomModalOpen}
+        currentProfileId={selectedModule?.frontProfileId ?? 'fiesta-classic'}
+        onSelectProfile={(profileId) => {
+          if (selectedModule) {
+            handleUpdateModule(
+              selectedModule.id,
+              { frontStyle: 'profile-classic', frontProfileId: profileId },
+              true,
+            );
+            notify('Выбранный профиль фрезеровки применен к модулю');
+          } else if (modules.length > 0) {
+            const next = modules.map((m) => ({
+              ...m,
+              frontStyle: 'profile-classic' as const,
+              frontProfileId: profileId,
+            }));
+            setModules(next);
+            pushHistory(room, next);
+            notify('Профиль фрезеровки применен ко всем модулям проекта');
+          }
+        }}
+        onClose={() => setShowroomModalOpen(false)}
       />
 
       <CostModal

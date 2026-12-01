@@ -453,12 +453,21 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={onToggleShowDimensions}
-          title="Габаритные размеры выбранного объекта"
-          className={`rounded-md p-1.5 transition-colors ${
-            showDimensions ? 'bg-slate-100 text-slate-900' : 'text-slate-400 hover:bg-slate-100'
+          title={
+            showDimensions
+              ? 'Скрыть размеры в 3D-режиме и проекциях'
+              : 'Показать размеры в 3D-режиме и проекциях'
+          }
+          className={`flex items-center gap-1 rounded-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
+            showDimensions
+              ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
+              : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
           }`}
         >
-          <Ruler className="h-4 w-4" />
+          <Ruler className="h-3.5 w-3.5" />
+          <span className="hidden xl:inline">
+            {showDimensions ? 'Скрыть размеры' : 'Показать размеры'}
+          </span>
         </button>
 
         <button

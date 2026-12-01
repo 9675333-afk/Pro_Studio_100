@@ -1,13 +1,22 @@
 import React from 'react';
+import { MATERIAL_MAP } from '../../data/materials';
 import {
+  AxonDisplayMode,
   DrawingConfig,
+  DrawingLineSettings,
   RoomConfig,
   SceneModule,
   SectionConfig,
+  SheetNodeState,
 } from '../../types/furniture';
+import { DEFAULT_DRAWING_LINE_SETTINGS, pxToPaperMm } from '../../utils/drawingDefaults';
 import { getRoomBounds, getRoomPolygon } from '../../utils/roomGeometry';
 import { AssemblyPartSpecRow, ModuleAssemblySpec } from '../../utils/partSpecBuilder';
-import { GostAssemblyStampSvg, GostLinearDimSvg } from '../GostSvgPrimitives';
+import {
+  GostAssemblyStampSvg,
+  GostLinearDimSvg,
+  PlanarTargetSquareSvg,
+} from '../GostSvgPrimitives';
 
 export interface PartHitBox {
   id: string;
@@ -18,6 +27,26 @@ export interface PartHitBox {
   partPosition: string;
   partName: string;
   materialName: string;
+  planeAxes?: { ux: number; uy: number; vx: number; vy: number };
+  isOccluded?: boolean;
+}
+
+export interface AssemblySnapPoint {
+  sx: number;
+  sy: number;
+  kind: 'corner' | 'mid' | 'center';
+  label: string;
+  p3?: { x: number; y: number; z: number };
+  paperPerRealMm?: number;
+  viewPart?: 'carcass' | 'facades' | 'overview';
+}
+
+export interface ModuleFocusSnapPoint {
+  sx: number;
+  sy: number;
+  local: { x: number; y: number; z: number };
+  kind: 'corner' | 'mid' | 'center';
+  label: string;
 }
 
 interface AssemblySheetContentProps {
@@ -30,11 +59,89 @@ interface AssemblySheetContentProps {
   moduleSpecs: ModuleAssemblySpec[];
   selectedModuleId: string; // '__overview__' or module.id
   config: DrawingConfig;
+  lineSettings?: DrawingLineSettings;
   resolvedSection: SectionConfig | null;
-  customLocalFocus?: { x: number; y: number; z: number } | null;
-  onSelectLocalFocus?: (localPt: { x: number; y: number; z: number }) => void;
+  nodeState: SheetNodeState;
   hitBoxesRef: React.MutableRefObject<PartHitBox[]>;
+  snapPointsRef?: React.MutableRefObject<AssemblySnapPoint[]>;
+  focusSnapPointsRef?: React.MutableRefObject<ModuleFocusSnapPoint[]>;
+  isPickingNodeFocus?: boolean;
+  hoverFocusSnap?: ModuleFocusSnapPoint | null;
+  onStartDragInset?: (e: React.PointerEvent, currentCenter: { x: number; y: number }) => void;
+  onStartDragFocus?: (e: React.PointerEvent) => void;
+  onStartDragViewPart?: (
+    part: 'carcass' | 'facades' | 'overview',
+    e: React.PointerEvent,
+  ) => void;
+  viewZoom?: number;
+  activeContourDragKey?: string | null;
+  onStartDragContourCallout?: (
+    contourKey: string,
+    rect: { x: number; y: number; w: number; h: number },
+    e: React.PointerEvent,
+  ) => void;
   clipIdSuffix?: string;
+}
+
+export interface ContourRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function pointOnRectPerimeter(
+  rect: ContourRect,
+  s: number,
+): { sx: number; sy: number; s: number; shelfDir: 1 | -1 } {
+  const normS = ((s % 1) + 1) % 1;
+  const w = Math.max(1, rect.w);
+  const h = Math.max(1, rect.h);
+  const perim = 2 * (w + h);
+  const d = normS * perim;
+  const midX = rect.x + w * 0.5;
+  if (d < w) {
+    const sx = rect.x + d;
+    return { sx, sy: rect.y, s: normS, shelfDir: sx >= midX ? 1 : -1 };
+  }
+  if (d < w + h) {
+    return { sx: rect.x + w, sy: rect.y + (d - w), s: normS, shelfDir: 1 };
+  }
+  if (d < 2 * w + h) {
+    const sx = rect.x + w - (d - w - h);
+    return { sx, sy: rect.y + h, s: normS, shelfDir: sx >= midX ? 1 : -1 };
+  }
+  return { sx: rect.x, sy: rect.y + h - (d - 2 * w - h), s: normS, shelfDir: -1 };
+}
+
+export function projectPointOntoRectPerimeter(
+  rect: ContourRect,
+  px: number,
+  py: number,
+): { sx: number; sy: number; s: number; shelfDir: 1 | -1 } {
+  const w = Math.max(1, rect.w);
+  const h = Math.max(1, rect.h);
+  const perim = 2 * (w + h);
+  const clampedX = Math.max(rect.x, Math.min(rect.x + w, px));
+  const clampedY = Math.max(rect.y, Math.min(rect.y + h, py));
+  const candidates = [
+    { sx: clampedX, sy: rect.y, dist: clampedX - rect.x, d2: Math.hypot(px - clampedX, py - rect.y) },
+    { sx: rect.x + w, sy: clampedY, dist: w + (clampedY - rect.y), d2: Math.hypot(px - (rect.x + w), py - clampedY) },
+    { sx: clampedX, sy: rect.y + h, dist: w + h + (rect.x + w - clampedX), d2: Math.hypot(px - clampedX, py - (rect.y + h)) },
+    { sx: rect.x, sy: clampedY, dist: 2 * w + h + (rect.y + h - clampedY), d2: Math.hypot(px - rect.x, py - clampedY) },
+  ];
+  candidates.sort((a, b) => a.d2 - b.d2);
+  const best = candidates[0];
+  const normS = ((best.dist / perim) % 1 + 1) % 1;
+  const shelfDir: 1 | -1 =
+    best.sx <= rect.x + 0.01
+      ? -1
+      : best.sx >= rect.x + w - 0.01
+        ? 1
+        : best.sx >= rect.x + w * 0.5
+          ? 1
+          : -1;
+  return { sx: best.sx, sy: best.sy, s: normS, shelfDir };
 }
 
 function isoProj(
@@ -51,15 +158,113 @@ function isoProj(
   };
 }
 
+/**
+ * Topologically sorts axis-aligned boxes back-to-front for isometric view (+X,+Y,+Z camera).
+ */
+function sortBoxesBackToFront<T extends { cx: number; cy: number; cz: number; w: number; h: number; d: number }>(
+  boxes: T[],
+): T[] {
+  const n = boxes.length;
+  if (n <= 1) return boxes;
+  const eps = 0.6;
+  const behind = (a: T, b: T) => {
+    const aMaxX = a.cx + a.w * 0.5;
+    const aMinX = a.cx - a.w * 0.5;
+    const aMaxY = a.cy + a.h * 0.5;
+    const aMinY = a.cy - a.h * 0.5;
+    const aMaxZ = a.cz + a.d * 0.5;
+    const aMinZ = a.cz - a.d * 0.5;
+
+    const bMaxX = b.cx + b.w * 0.5;
+    const bMinX = b.cx - b.w * 0.5;
+    const bMaxY = b.cy + b.h * 0.5;
+    const bMinY = b.cy - b.h * 0.5;
+    const bMaxZ = b.cz + b.d * 0.5;
+    const bMinZ = b.cz - b.d * 0.5;
+
+    const aBehindB = aMaxX <= bMinX + eps || aMaxY <= bMinY + eps || aMaxZ <= bMinZ + eps;
+    const bBehindA = bMaxX <= aMinX + eps || bMaxY <= aMinY + eps || bMaxZ <= aMinZ + eps;
+    return aBehindB && !bBehindA;
+  };
+
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  const indeg = new Array<number>(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i !== j && behind(boxes[i], boxes[j])) {
+        adj[i].push(j);
+        indeg[j]++;
+      }
+    }
+  }
+
+  const depthScore = (b: T) => b.cx + b.cy + b.cz;
+  const ready: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (indeg[i] === 0) ready.push(i);
+  }
+  const result: T[] = [];
+  const used = new Array<boolean>(n).fill(false);
+
+  while (ready.length > 0) {
+    ready.sort((ia, ib) => depthScore(boxes[ia]) - depthScore(boxes[ib]));
+    const cur = ready.shift()!;
+    used[cur] = true;
+    result.push(boxes[cur]);
+    for (const nxt of adj[cur]) {
+      indeg[nxt]--;
+      if (indeg[nxt] === 0) ready.push(nxt);
+    }
+  }
+
+  if (result.length < n) {
+    const rest = boxes
+      .map((b, i) => ({ b, i }))
+      .filter((x) => !used[x.i])
+      .sort((a, b) => depthScore(a.b) - depthScore(b.b))
+      .map((x) => x.b);
+    result.push(...rest);
+  }
+  return result;
+}
+
+/**
+ * Checks if a 3D local point is occluded from isometric camera (+X,+Y,+Z) by another box.
+ */
+function isPointOccludedByOtherBoxes(
+  pt: { x: number; y: number; z: number },
+  ownerIdx: number,
+  allBoxes: Array<{ cx: number; cy: number; cz: number; w: number; h: number; d: number }>,
+): boolean {
+  // Ray along (1, 1, 1) from pt toward camera
+  for (let i = 0; i < allBoxes.length; i++) {
+    if (i === ownerIdx) continue;
+    const b = allBoxes[i];
+    const minX = b.cx - b.w * 0.5;
+    const maxX = b.cx + b.w * 0.5;
+    const minY = b.cy - b.h * 0.5;
+    const maxY = b.cy + b.h * 0.5;
+    const minZ = b.cz - b.d * 0.5;
+    const maxZ = b.cz + b.d * 0.5;
+    const t0 = Math.max(minX - pt.x, minY - pt.y, minZ - pt.z, 6);
+    const t1 = Math.min(maxX - pt.x, maxY - pt.y, maxZ - pt.z);
+    if (t1 > t0 + 1.5) return true;
+  }
+  return false;
+}
+
 function renderWireframeBoxSvg(
   key: string,
   box: { cx: number; cy: number; cz: number; w: number; h: number; d: number },
   cx: number,
   cy: number,
   s: number,
-  stroke = '#0f172a',
-  fill = '#ffffff',
-  fillOpacity = 0.68,
+  axonMode: AxonDisplayMode,
+  mainStrokeMm: number,
+  thinStrokeMm: number,
+  baseColor = '#ffffff',
+  strokeColor = '#0f172a',
+  includeHiddenOverlay = true,
 ) {
   const hx = box.w * 0.5;
   const hy = box.h * 0.5;
@@ -75,34 +280,77 @@ function renderWireframeBoxSvg(
   const c6 = pt(hx, hy, hz);
   const c7 = pt(-hx, hy, hz);
 
+  const isTextured = axonMode === 'textured-lines' || axonMode === 'textured-translucent';
+  const isTranslucent = axonMode === 'textured-translucent';
+  const showHiddenThin =
+    includeHiddenOverlay && (axonMode === 'hidden-thin' || axonMode === 'textured-translucent');
+  const faceFillTop = isTextured ? baseColor : '#ffffff';
+  const faceFillFront = isTextured ? baseColor : '#ffffff';
+  const faceFillRight = isTextured ? baseColor : '#f1f5f9';
+  const faceOp = isTranslucent ? 0.42 : 0.98;
+
+  const hiddenEl = showHiddenThin ? (
+    <g key={`${key}-hid`} opacity={isTranslucent ? 0.5 : 0.36} className="pointer-events-none">
+      <line
+        x1={c0.sx}
+        y1={c0.sy}
+        x2={c1.sx}
+        y2={c1.sy}
+        stroke="#64748b"
+        strokeWidth={thinStrokeMm * 0.72}
+        strokeDasharray="1.1 0.8"
+      />
+      <line
+        x1={c0.sx}
+        y1={c0.sy}
+        x2={c3.sx}
+        y2={c3.sy}
+        stroke="#64748b"
+        strokeWidth={thinStrokeMm * 0.72}
+        strokeDasharray="1.1 0.8"
+      />
+      <line
+        x1={c0.sx}
+        y1={c0.sy}
+        x2={c4.sx}
+        y2={c4.sy}
+        stroke="#64748b"
+        strokeWidth={thinStrokeMm * 0.72}
+        strokeDasharray="1.1 0.8"
+      />
+    </g>
+  ) : null;
+
   return {
+    hiddenEl,
     el: (
       <g key={key}>
-        {/* Back dashed hidden edges */}
-        <line x1={c0.sx} y1={c0.sy} x2={c1.sx} y2={c1.sy} stroke="#64748b" strokeWidth={0.16} strokeDasharray="0.8 0.7" />
-        <line x1={c0.sx} y1={c0.sy} x2={c3.sx} y2={c3.sy} stroke="#64748b" strokeWidth={0.16} strokeDasharray="0.8 0.7" />
-        <line x1={c0.sx} y1={c0.sy} x2={c4.sx} y2={c4.sy} stroke="#64748b" strokeWidth={0.16} strokeDasharray="0.8 0.7" />
-        {/* Top, front, right faces */}
+        {/* Translucent mode shows rear lines behind faces; opaque hidden-thin draws them in a subtle post-pass */}
+        {isTranslucent && hiddenEl}
+        {/* Visible Top, Front, Right faces */}
         <polygon
           points={`${c4.sx},${c4.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-          fill={fill}
-          fillOpacity={fillOpacity}
-          stroke={stroke}
-          strokeWidth={0.24}
+          fill={faceFillTop}
+          fillOpacity={faceOp}
+          stroke={strokeColor}
+          strokeWidth={mainStrokeMm * 0.85}
+          strokeLinejoin="round"
         />
         <polygon
           points={`${c3.sx},${c3.sy} ${c2.sx},${c2.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-          fill={fill}
-          fillOpacity={fillOpacity}
-          stroke={stroke}
-          strokeWidth={0.26}
+          fill={faceFillFront}
+          fillOpacity={isTranslucent ? 0.36 : faceOp}
+          stroke={strokeColor}
+          strokeWidth={mainStrokeMm * 0.92}
+          strokeLinejoin="round"
         />
         <polygon
           points={`${c2.sx},${c2.sy} ${c1.sx},${c1.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy}`}
-          fill={fill}
-          fillOpacity={fillOpacity * 0.9}
-          stroke={stroke}
-          strokeWidth={0.24}
+          fill={faceFillRight}
+          fillOpacity={isTranslucent ? 0.45 : faceOp}
+          stroke={strokeColor}
+          strokeWidth={mainStrokeMm * 0.85}
+          strokeLinejoin="round"
         />
       </g>
     ),
@@ -126,159 +374,341 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
   moduleSpecs,
   selectedModuleId,
   config,
+  lineSettings = DEFAULT_DRAWING_LINE_SETTINGS,
   resolvedSection,
-  customLocalFocus,
-  onSelectLocalFocus,
+  nodeState,
   hitBoxesRef,
+  snapPointsRef,
+  focusSnapPointsRef,
+  isPickingNodeFocus = false,
+  hoverFocusSnap = null,
+  onStartDragInset,
+  onStartDragFocus,
+  onStartDragViewPart,
+  viewZoom = 1,
+  activeContourDragKey = null,
+  onStartDragContourCallout,
   clipIdSuffix = 'main',
 }) => {
   const roomCode = `${(room.name || 'Кухня').trim()}.000СБ`;
+  const axonMode: AxonDisplayMode = config.axonDisplayMode ?? 'hidden-thin';
+  const thinMm = pxToPaperMm(lineSettings.thinLinePx);
+  const mainMm = pxToPaperMm(lineSettings.mainLinePx);
+  const specFontMm = Math.max(2.0, Math.min(5.5, lineSettings.specFontSizeMm ?? 3.0));
 
-  // Overview Sheet: All modules in isometric with numbered circle callouts (PDF page 4)
+  if (snapPointsRef) snapPointsRef.current = [];
+  if (focusSnapPointsRef) focusSnapPointsRef.current = [];
+
+  // Overview Sheet: All modules in isometric with numbered circle callouts
   if (selectedModuleId === '__overview__' || moduleSpecs.length === 0) {
     const bounds = getRoomBounds(room);
     const poly = getRoomPolygon(room);
     const midX = (bounds.minX + bounds.maxX) * 0.5;
     const midY = room.height * 0.45;
     const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
-    const drawW = frameW - 28;
-    const drawH = frameH - 36;
-    const span = Math.max(bounds.width, bounds.depth, room.height, 1200);
-    const s = Math.min(drawW / (span * 1.45), drawH / (span * 1.25));
-    const cx = frameX + frameW * 0.5;
-    const cy = frameY + frameH * 0.54;
+
+    const rawPts: Array<{ x: number; y: number; z: number }> = [];
+    poly.forEach((p) => {
+      rawPts.push({ x: p.x, y: 0, z: p.z });
+      rawPts.push({ x: p.x, y: room.height * 0.3, z: p.z });
+    });
+    modules.forEach((m) => {
+      if (!m.visible) return;
+      const rad = (m.rotationY * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      for (const lx of [-m.w * 0.5, m.w * 0.5]) {
+        for (const ly of [0, m.h]) {
+          for (const lz of [-m.d * 0.5, m.d * 0.5]) {
+            rawPts.push({
+              x: m.x + lx * cos + lz * sin,
+              y: m.y + ly,
+              z: m.z - lx * sin + lz * cos,
+            });
+          }
+        }
+      }
+    });
+
+    let uMinX = Infinity;
+    let uMaxX = -Infinity;
+    let uMinY = Infinity;
+    let uMaxY = -Infinity;
+    rawPts.forEach((p) => {
+      const u = isoProj({ x: p.x - midX, y: p.y - midY, z: p.z - midZ }, 0, 0, 1);
+      uMinX = Math.min(uMinX, u.sx);
+      uMaxX = Math.max(uMaxX, u.sx);
+      uMinY = Math.min(uMinY, u.sy);
+      uMaxY = Math.max(uMaxY, u.sy);
+    });
+    if (!Number.isFinite(uMinX)) {
+      uMinX = -1000;
+      uMaxX = 1000;
+      uMinY = -800;
+      uMaxY = 800;
+    }
+
+    const padX = 24;
+    const padTop = 20;
+    const padBot = 24;
+    const availW = Math.max(40, frameW - padX * 2);
+    const availH = Math.max(40, frameH - padTop - padBot);
+    const spanX = Math.max(100, uMaxX - uMinX);
+    const spanY = Math.max(100, uMaxY - uMinY);
+    const s = Math.min(availW / spanX, availH / spanY);
+    const cx =
+      frameX +
+      frameW * 0.5 -
+      (uMinX + uMaxX) * 0.5 * s +
+      (nodeState.overviewOffset?.dx ?? 0);
+    const cy =
+      frameY +
+      padTop +
+      availH * 0.52 -
+      (uMinY + uMaxY) * 0.5 * s +
+      (nodeState.overviewOffset?.dy ?? 0);
 
     const proj = (p: { x: number; y: number; z: number }) =>
       isoProj({ x: p.x - midX, y: p.y - midY, z: p.z - midZ }, cx, cy, s);
 
     return (
       <g>
-        {/* Subtle room floor contour */}
-        <polygon
-          points={poly
-            .map((p) => {
-              const pt = proj({ x: p.x, y: 0, z: p.z });
-              return `${pt.sx},${pt.sy}`;
-            })
-            .join(' ')}
-          fill="#f8fafc"
-          stroke="#cbd5e1"
-          strokeWidth={0.3}
-          strokeDasharray="1.8 1.2"
-        />
+        <g
+          className={onStartDragViewPart ? 'cursor-move' : undefined}
+          onPointerDown={(e) => {
+            if (!onStartDragViewPart || e.button !== 0) return;
+            e.stopPropagation();
+            onStartDragViewPart('overview', e);
+          }}
+        >
+          <polygon
+            points={poly
+              .map((p) => {
+                const pt = proj({ x: p.x, y: 0, z: p.z });
+                if (snapPointsRef) {
+                  snapPointsRef.current.push({
+                    sx: pt.sx,
+                    sy: pt.sy,
+                    kind: 'corner',
+                    label: 'Угол стены',
+                    p3: { x: p.x, y: 0, z: p.z },
+                    paperPerRealMm: s,
+                    viewPart: 'overview',
+                  });
+                }
+                return `${pt.sx},${pt.sy}`;
+              })
+              .join(' ')}
+            fill="#f8fafc"
+            stroke="#cbd5e1"
+            strokeWidth={thinMm}
+            strokeDasharray="1.8 1.2"
+          />
 
-        {/* Modules + Numbered Balloon Callouts (1), (2)... */}
-        {moduleSpecs.map((spec) => {
-          const m = spec.module;
-          if (!m.visible) return null;
-          const rad = (m.rotationY * Math.PI) / 180;
-          const cos = Math.cos(rad);
-          const sin = Math.sin(rad);
-          const hx = m.w * 0.5;
-          const hz = m.d * 0.5;
-          const corner = (lx: number, ly: number, lz: number) =>
-            proj({
+          {[...moduleSpecs]
+            .sort(
+              (a, b) =>
+                a.module.x + a.module.y + a.module.z - (b.module.x + b.module.y + b.module.z),
+            )
+            .map((spec) => {
+            const m = spec.module;
+            if (!m.visible) return null;
+            const rad = (m.rotationY * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            const hx = m.w * 0.5;
+            const hz = m.d * 0.5;
+            const toWorld = (lx: number, ly: number, lz: number) => ({
               x: m.x + lx * cos + lz * sin,
               y: m.y + ly,
               z: m.z - lx * sin + lz * cos,
             });
-          const c0 = corner(-hx, 0, -hz);
-          const c1 = corner(hx, 0, -hz);
-          const c2 = corner(hx, 0, hz);
-          const c3 = corner(-hx, 0, hz);
-          const c4 = corner(-hx, m.h, -hz);
-          const c5 = corner(hx, m.h, -hz);
-          const c6 = corner(hx, m.h, hz);
-          const c7 = corner(-hx, m.h, hz);
+            const corner = (lx: number, ly: number, lz: number) => {
+              const p3 = toWorld(lx, ly, lz);
+              const sp = proj(p3);
+              if (snapPointsRef) {
+                snapPointsRef.current.push({
+                  sx: sp.sx,
+                  sy: sp.sy,
+                  kind: 'corner',
+                  label: 'Угол модуля',
+                  p3,
+                  paperPerRealMm: s,
+                  viewPart: 'overview',
+                });
+              }
+              return sp;
+            };
+            const c0 = corner(-hx, 0, -hz);
+            const c1 = corner(hx, 0, -hz);
+            const c2 = corner(hx, 0, hz);
+            const c3 = corner(-hx, 0, hz);
+            const c4 = corner(-hx, m.h, -hz);
+            const c5 = corner(hx, m.h, -hz);
+            const c6 = corner(hx, m.h, hz);
+            const c7 = corner(-hx, m.h, hz);
 
-          const minSx = Math.min(c0.sx, c1.sx, c2.sx, c3.sx, c4.sx, c5.sx, c6.sx, c7.sx);
-          const maxSx = Math.max(c0.sx, c1.sx, c2.sx, c3.sx, c4.sx, c5.sx, c6.sx, c7.sx);
-          const minSy = Math.min(c0.sy, c1.sy, c2.sy, c3.sy, c4.sy, c5.sy, c6.sy, c7.sy);
-          const maxSy = Math.max(c0.sy, c1.sy, c2.sy, c3.sy, c4.sy, c5.sy, c6.sy, c7.sy);
+            if (snapPointsRef) {
+              const midPairs: Array<[number, number, number]> = [
+                [0, 0, hz],
+                [0, m.h, hz],
+                [-hx, m.h * 0.5, hz],
+                [hx, m.h * 0.5, hz],
+              ];
+              midPairs.forEach(([lx, ly, lz]) => {
+                const p3 = toWorld(lx, ly, lz);
+                const sp = proj(p3);
+                snapPointsRef.current?.push({
+                  sx: sp.sx,
+                  sy: sp.sy,
+                  kind: 'mid',
+                  label: 'Середина',
+                  p3,
+                  paperPerRealMm: s,
+                  viewPart: 'overview',
+                });
+              });
+            }
 
-          hitBoxesRef.current.push({
-            id: `ov-${m.id}`,
-            sx: minSx,
-            sy: minSy,
-            sw: Math.max(2, maxSx - minSx),
-            sh: Math.max(2, maxSy - minSy),
-            partPosition: `${spec.moduleIndex}`,
-            partName: m.name,
-            materialName: spec.facadeRows[0]?.materialName || spec.carcassRows[0]?.materialName || 'ЛДСП 16 мм',
-          });
+            const minSx = Math.min(c0.sx, c1.sx, c2.sx, c3.sx, c4.sx, c5.sx, c6.sx, c7.sx);
+            const maxSx = Math.max(c0.sx, c1.sx, c2.sx, c3.sx, c4.sx, c5.sx, c6.sx, c7.sx);
+            const minSy = Math.min(c0.sy, c1.sy, c2.sy, c3.sy, c4.sy, c5.sy, c6.sy, c7.sy);
+            const maxSy = Math.max(c0.sy, c1.sy, c2.sy, c3.sy, c4.sy, c5.sy, c6.sy, c7.sy);
 
-          const anchor = proj({ x: m.x, y: m.y + m.h * 0.52, z: m.z });
-          const isUpper = m.y > 900;
-          const balloonY = isUpper ? minSy - 10 - (spec.moduleIndex % 2) * 4 : maxSy + 10 + (spec.moduleIndex % 2) * 4;
-          const balloonX = anchor.sx + (isUpper ? -2 : 2);
-          const dx = anchor.sx - balloonX;
-          const dy = anchor.sy - balloonY;
-          const dl = Math.hypot(dx, dy) || 1;
-          const ux = dx / dl;
-          const uy = dy / dl;
+            const bodyCol = MATERIAL_MAP[m.bodyMaterialId]?.color ?? '#ffffff';
+            const frontCol = MATERIAL_MAP[m.frontMaterialId]?.color ?? '#ffffff';
+            const isTextured =
+              axonMode === 'textured-lines' || axonMode === 'textured-translucent';
+            const fillOp = axonMode === 'textured-translucent' ? 0.44 : 0.98;
 
-          return (
-            <g key={`ov-mod-${m.id}`}>
-              <polygon
-                points={`${c4.sx},${c4.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-                fill="#ffffff"
-                stroke="#0f172a"
-                strokeWidth={0.28}
-              />
-              <polygon
-                points={`${c3.sx},${c3.sy} ${c2.sx},${c2.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-                fill="#ffffff"
-                stroke="#0f172a"
-                strokeWidth={0.32}
-              />
-              <polygon
-                points={`${c2.sx},${c2.sy} ${c1.sx},${c1.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy}`}
-                fill="#f1f5f9"
-                stroke="#0f172a"
-                strokeWidth={0.28}
-              />
-              {config.showPositionNumbers && (
-                <g>
-                  <line
-                    x1={balloonX + ux * 3.1}
-                    y1={balloonY + uy * 3.1}
-                    x2={anchor.sx}
-                    y2={anchor.sy}
-                    stroke="#1d4ed8"
-                    strokeWidth={0.26}
-                  />
-                  <circle cx={anchor.sx} cy={anchor.sy} r={0.55} fill="#1d4ed8" />
+            hitBoxesRef.current.push({
+              id: `ov-${m.id}`,
+              sx: minSx,
+              sy: minSy,
+              sw: Math.max(2, maxSx - minSx),
+              sh: Math.max(2, maxSy - minSy),
+              partPosition: `${spec.moduleIndex}`,
+              partName: m.name,
+              materialName:
+                spec.facadeRows[0]?.materialName ||
+                spec.carcassRows[0]?.materialName ||
+                'ЛДСП 16 мм',
+            });
+
+            const anchor = proj({ x: m.x, y: m.y + m.h * 0.52, z: m.z });
+            const isUpper = m.y > 900;
+            const balloonY = isUpper
+              ? Math.max(frameY + 8, minSy - 9 - (spec.moduleIndex % 2) * 4)
+              : Math.min(frameY + frameH - 8, maxSy + 9 + (spec.moduleIndex % 2) * 4);
+            const balloonX = anchor.sx + (isUpper ? -2 : 2);
+            const dx = anchor.sx - balloonX;
+            const dy = anchor.sy - balloonY;
+            const dl = Math.hypot(dx, dy) || 1;
+            const ux = dx / dl;
+            const uy = dy / dl;
+
+            return (
+              <g key={`ov-mod-${m.id}`}>
+                {axonMode === 'textured-translucent' && (
+                  <g opacity={0.55}>
+                    <line x1={c0.sx} y1={c0.sy} x2={c1.sx} y2={c1.sy} stroke="#64748b" strokeWidth={thinMm * 0.8} strokeDasharray="1.1 0.8" />
+                    <line x1={c0.sx} y1={c0.sy} x2={c3.sx} y2={c3.sy} stroke="#64748b" strokeWidth={thinMm * 0.8} strokeDasharray="1.1 0.8" />
+                    <line x1={c0.sx} y1={c0.sy} x2={c4.sx} y2={c4.sy} stroke="#64748b" strokeWidth={thinMm * 0.8} strokeDasharray="1.1 0.8" />
+                  </g>
+                )}
+                <polygon
+                  points={`${c4.sx},${c4.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
+                  fill={isTextured ? bodyCol : '#ffffff'}
+                  fillOpacity={fillOp}
+                  stroke="#0f172a"
+                  strokeWidth={mainMm * 0.85}
+                />
+                <polygon
+                  points={`${c3.sx},${c3.sy} ${c2.sx},${c2.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
+                  fill={isTextured ? frontCol : '#ffffff'}
+                  fillOpacity={fillOp}
+                  stroke="#0f172a"
+                  strokeWidth={mainMm * 0.92}
+                />
+                <polygon
+                  points={`${c2.sx},${c2.sy} ${c1.sx},${c1.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy}`}
+                  fill={isTextured ? bodyCol : '#f1f5f9'}
+                  fillOpacity={fillOp}
+                  stroke="#0f172a"
+                  strokeWidth={mainMm * 0.85}
+                />
+                {axonMode === 'hidden-thin' && (
+                  <g opacity={0.34} className="pointer-events-none">
+                    <line x1={c0.sx} y1={c0.sy} x2={c1.sx} y2={c1.sy} stroke="#64748b" strokeWidth={thinMm * 0.72} strokeDasharray="1.1 0.8" />
+                    <line x1={c0.sx} y1={c0.sy} x2={c3.sx} y2={c3.sy} stroke="#64748b" strokeWidth={thinMm * 0.72} strokeDasharray="1.1 0.8" />
+                    <line x1={c0.sx} y1={c0.sy} x2={c4.sx} y2={c4.sy} stroke="#64748b" strokeWidth={thinMm * 0.72} strokeDasharray="1.1 0.8" />
+                  </g>
+                )}
+                {config.showPositionNumbers && (
+                  <g>
+                    <line
+                      x1={balloonX + ux * 3.0}
+                      y1={balloonY + uy * 3.0}
+                      x2={anchor.sx}
+                      y2={anchor.sy}
+                      stroke="#1d4ed8"
+                      strokeWidth={thinMm * 1.15}
+                    />
+                    <PlanarTargetSquareSvg cx={anchor.sx} cy={anchor.sy} halfSize={0.95} color="#1d4ed8" />
+                    <circle
+                      cx={balloonX}
+                      cy={balloonY}
+                      r={3.0}
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth={thinMm * 1.25}
+                    />
+                    <text
+                      x={balloonX}
+                      y={balloonY + 0.95}
+                      textAnchor="middle"
+                      fontSize={2.5}
+                      fontFamily="serif"
+                      fontStyle="italic"
+                      fontWeight={700}
+                      fill="#1e3a8a"
+                    >
+                      {spec.moduleIndex}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+          {resolvedSection?.enabled &&
+            resolvedSection.mode === 'local' &&
+            (() => {
+              const lc = proj(resolvedSection.localCenter);
+              const lr = Math.max(3, resolvedSection.localDiameterMm * 0.5 * s);
+              return (
+                <g className="pointer-events-none">
                   <circle
-                    cx={balloonX}
-                    cy={balloonY}
-                    r={3.1}
-                    fill="#ffffff"
-                    stroke="#0f172a"
-                    strokeWidth={0.3}
+                    cx={lc.sx}
+                    cy={lc.sy}
+                    r={lr}
+                    fill="rgba(14, 165, 233, 0.08)"
+                    stroke="#0284c7"
+                    strokeWidth={thinMm * 1.4}
+                    strokeDasharray="1.4 0.9"
                   />
-                  <text
-                    x={balloonX}
-                    y={balloonY + 0.95}
-                    textAnchor="middle"
-                    fontSize={2.6}
-                    fontFamily="serif"
-                    fontStyle="italic"
-                    fontWeight={700}
-                    fill="#1e3a8a"
-                  >
-                    {spec.moduleIndex}
+                  <text x={lc.sx + lr + 1} y={lc.sy - lr * 0.4} fontSize={2.4} fontWeight={700} fill="#0284c7">
+                    А
                   </text>
                 </g>
-              )}
-            </g>
-          );
-        })}
+              );
+            })()}
+        </g>
 
         <GostAssemblyStampSvg
-          x={frameX + frameW - 56}
-          y={frameY + 6}
+          x={frameX + frameW - 54}
+          y={frameY + 4}
           w={50}
-          h={28}
+          h={26}
           code={roomCode}
           corpusLabel="Общая схема"
           moduleName={`Всего модулей: ${modules.length}`}
@@ -288,48 +718,219 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
     );
   }
 
-  // Per-Module Assembly Sheet (PDF Pages 5-25)
+  // Per-Module Assembly Sheet
   const spec = moduleSpecs.find((s) => s.module.id === selectedModuleId) ?? moduleSpecs[0];
   const mod = spec.module;
   const localMidY = mod.h * 0.5;
-  const hasFacades = spec.facadeRows.length > 0;
-  const showDetail =
-    config.showSectionDetail || (resolvedSection?.enabled && resolvedSection.mode === 'local');
+  const hasFacades = spec.facadeRows.length > 0 && config.enabledViews.includes('front');
+  const showCarcass = config.enabledViews.includes('iso') || !hasFacades;
+  const showDetail = nodeState.enabled;
 
-  // Allocate top visual zones neatly inside frame
-  const topZoneH = Math.min(88, frameH * 0.44);
+  const bodyMatColor = MATERIAL_MAP[mod.bodyMaterialId]?.color ?? '#f1e5d1';
+  const frontMatColor = MATERIAL_MAP[mod.frontMaterialId]?.color ?? '#e8edf2';
+  const topMatColor = MATERIAL_MAP[mod.topMaterialId]?.color ?? '#e5e7eb';
+
+  // Responsive Fit-to-Sheet Zone Allocation
   const stampW = 48;
   const stampH = 26;
   const stampX = frameX + frameW - stampW - 4;
-  const stampY = frameY + 5;
+  const stampY = frameY + 4;
 
-  const spanMod = Math.max(mod.w, mod.h, mod.d, 350);
-  const modScale = Math.min(34 / (spanMod * 0.85), (topZoneH - 18) / (spanMod * 1.12));
-  const carcassCx = frameX + 42;
-  const carcassCy = frameY + topZoneH * 0.53;
-  const facadeCx = frameX + (showDetail ? 104 : 114);
-  const facadeCy = carcassCy;
+  const totalRowsCount =
+    spec.carcassRows.length +
+    spec.facadeRows.length +
+    spec.countertopRows.length +
+    spec.hardwareRows.length;
+  const estTablesH = Math.min(frameH * 0.55, Math.max(48, totalRowsCount * 5.6 + 26));
+  const topZoneH = Math.max(68, Math.min(98, frameH - estTablesH - 8));
 
-  // Compute callout label offsets around carcass or facade wireframe
-  const buildCalloutLabels = (
+  const unitSpan = (() => {
+    const hx = mod.w * 0.5;
+    const hy = mod.h * 0.5;
+    const hz = mod.d * 0.5;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const lx of [-hx, hx]) {
+      for (const ly of [-hy, hy]) {
+        for (const lz of [-hz, hz]) {
+          const u = isoProj({ x: lx, y: ly, z: lz }, 0, 0, 1);
+          minX = Math.min(minX, u.sx);
+          maxX = Math.max(maxX, u.sx);
+          minY = Math.min(minY, u.sy);
+          maxY = Math.max(maxY, u.sy);
+        }
+      }
+    }
+    return { w: Math.max(100, maxX - minX), h: Math.max(100, maxY - minY) };
+  })();
+
+  const leftAreaW = frameW - stampW - (showDetail ? 62 : 18);
+  const perViewBudgetW = hasFacades ? leftAreaW * 0.42 : leftAreaW * 0.72;
+  const modScale = Math.min(
+    Math.max(20, perViewBudgetW) / unitSpan.w,
+    Math.max(30, topZoneH - 22) / unitSpan.h,
+  );
+  const baseFacadeCx = frameX + Math.max(32, leftAreaW * 0.26);
+  const baseFacadeCy = frameY + 10 + (topZoneH - 12) * 0.52;
+  const facadeCx = baseFacadeCx + (nodeState.facadesOffset?.dx ?? 0);
+  const facadeCy = baseFacadeCy + (nodeState.facadesOffset?.dy ?? 0);
+
+  // Default layout: Left = Facades (when present), Right = Module/Carcass
+  const baseCarcassCx =
+    hasFacades
+      ? frameX + Math.max(baseFacadeCx - frameX + 44, leftAreaW * 0.7)
+      : frameX + Math.max(36, leftAreaW * 0.45);
+  const baseCarcassCy = baseFacadeCy;
+  const carcassCx = baseCarcassCx + (nodeState.carcassOffset?.dx ?? 0);
+  const carcassCy = baseCarcassCy + (nodeState.carcassOffset?.dy ?? 0);
+
+  // Planar axes in isometric projection for target squares
+  const isoXVec = {
+    ux: 0.8660254,
+    uy: 0.5,
+  };
+  const isoZVec = {
+    ux: -0.8660254,
+    uy: 0.5,
+  };
+  const isoYVec = { ux: 0, uy: -1 };
+
+  const registerBoxSnaps = (
+    box: { cx: number; cy: number; cz: number; w: number; h: number; d: number },
+    cx: number,
+    cy: number,
+    s: number,
+    includeFocusSnaps: boolean,
+    viewPart: 'carcass' | 'facades',
+  ) => {
+    const hx = box.w * 0.5;
+    const hy = box.h * 0.5;
+    const hz = box.d * 0.5;
+    for (const lx of [-hx, hx]) {
+      for (const ly of [-hy, hy]) {
+        for (const lz of [-hz, hz]) {
+          const localPt = { x: box.cx + lx, y: box.cy + ly, z: box.cz + lz };
+          const sp = isoProj({ x: localPt.x, y: localPt.y - localMidY, z: localPt.z }, cx, cy, s);
+          snapPointsRef?.current.push({
+            sx: sp.sx,
+            sy: sp.sy,
+            kind: 'corner',
+            label: 'Угол детали',
+            p3: localPt,
+            paperPerRealMm: s,
+            viewPart,
+          });
+          if (includeFocusSnaps) {
+            focusSnapPointsRef?.current.push({
+              sx: sp.sx,
+              sy: sp.sy,
+              local: localPt,
+              kind: 'corner',
+              label: 'Угол панели',
+            });
+          }
+        }
+      }
+    }
+    const mids: Array<{ dx: number; dy: number; dz: number; kind: 'mid' | 'center'; label: string }> = [
+      { dx: 0, dy: 0, dz: 0, kind: 'center', label: 'Центр детали' },
+      { dx: 0, dy: hy, dz: hz, kind: 'mid', label: 'Середина кромки' },
+      { dx: 0, dy: -hy, dz: hz, kind: 'mid', label: 'Середина кромки' },
+      { dx: -hx, dy: 0, dz: hz, kind: 'mid', label: 'Середина кромки' },
+      { dx: hx, dy: 0, dz: hz, kind: 'mid', label: 'Середина кромки' },
+      { dx: 0, dy: 0, dz: hz, kind: 'mid', label: 'Передняя грань' },
+    ];
+    mids.forEach((mp) => {
+      const localPt = { x: box.cx + mp.dx, y: box.cy + mp.dy, z: box.cz + mp.dz };
+      const sp = isoProj({ x: localPt.x, y: localPt.y - localMidY, z: localPt.z }, cx, cy, s);
+      snapPointsRef?.current.push({
+        sx: sp.sx,
+        sy: sp.sy,
+        kind: mp.kind,
+        label: mp.label,
+        p3: localPt,
+        paperPerRealMm: s,
+        viewPart,
+      });
+      if (includeFocusSnaps) {
+        focusSnapPointsRef?.current.push({
+          sx: sp.sx,
+          sy: sp.sy,
+          local: localPt,
+          kind: mp.kind,
+          label: mp.label,
+        });
+      }
+    });
+  };
+
+  // Uniform Perimeter Callout Layout inside Adjustable Bounding Rectangle
+  const calloutPadMm = Math.max(4, Math.min(40, config.calloutBoxPadMm ?? 11));
+  const baseCalloutFontMm = lineSettings.calloutFontSizeMm ?? 4.3;
+  const zoomOutCoeff = lineSettings.calloutZoomCoeff ?? 0.35;
+  const zoomOutFactor = viewZoom < 1 ? 1 / Math.max(0.35, viewZoom) - 1 : 0;
+  const distScaleFactor = Math.max(0, 0.11 - modScale) * 5.5;
+  const calloutFontMm = Math.min(
+    9.5,
+    baseCalloutFontMm * (1 + (zoomOutFactor + distScaleFactor) * zoomOutCoeff),
+  );
+
+  const buildUniformPerimeterCallouts = (
     rows: AssemblyPartSpecRow[],
     cx: number,
     cy: number,
     s: number,
     hitPrefix: string,
+    includeFocusSnaps: boolean,
+    viewPart: 'carcass' | 'facades',
   ) => {
-    const items = rows.map((r) => {
-      const firstBox = r.localBoxes[0];
-      const anchor = firstBox
-        ? isoProj(
-            { x: firstBox.cx, y: firstBox.cy - localMidY, z: firstBox.cz },
-            cx,
-            cy,
-            s,
-          )
-        : { sx: cx, sy: cy };
+    const allGroupBoxes = rows.flatMap((r) => r.localBoxes);
+    let viewMinX = Infinity;
+    let viewMaxX = -Infinity;
+    let viewMinY = Infinity;
+    let viewMaxY = -Infinity;
 
-      // Collect hitBoxes for every box of this row
+    const anchors = rows.map((r) => {
+      const firstBox = r.localBoxes[0];
+      // Pick visible face center away from middle shelf intersection seam
+      const anchor3 = firstBox
+        ? firstBox.w <= firstBox.d && firstBox.w <= firstBox.h
+          ? {
+              x: firstBox.cx + firstBox.w * 0.5,
+              y: firstBox.cy + (firstBox.h > 200 ? firstBox.h * 0.14 : 0),
+              z: firstBox.cz,
+            }
+          : firstBox.h <= firstBox.w && firstBox.h <= firstBox.d
+            ? { x: firstBox.cx, y: firstBox.cy + firstBox.h * 0.5, z: firstBox.cz }
+            : {
+                x: firstBox.cx,
+                y: firstBox.cy + (firstBox.h > 200 ? firstBox.h * 0.16 : 0),
+                z: firstBox.cz + firstBox.d * 0.5,
+              }
+        : { x: 0, y: localMidY, z: 0 };
+
+      const planeAxes = firstBox
+        ? firstBox.w <= firstBox.d && firstBox.w <= firstBox.h
+          ? { ux: isoZVec.ux, uy: isoZVec.uy, vx: isoYVec.ux, vy: isoYVec.uy }
+          : firstBox.h <= firstBox.w && firstBox.h <= firstBox.d
+            ? { ux: isoXVec.ux, uy: isoXVec.uy, vx: isoZVec.ux, vy: isoZVec.uy }
+            : { ux: isoXVec.ux, uy: isoXVec.uy, vx: isoYVec.ux, vy: isoYVec.uy }
+        : { ux: isoXVec.ux, uy: isoXVec.uy, vx: isoYVec.ux, vy: isoYVec.uy };
+
+      const boxIdx = firstBox ? allGroupBoxes.indexOf(firstBox) : -1;
+      const isOccluded = firstBox
+        ? isPointOccludedByOtherBoxes(anchor3, boxIdx, allGroupBoxes)
+        : false;
+
+      const anchor = isoProj(
+        { x: anchor3.x, y: anchor3.y - localMidY, z: anchor3.z },
+        cx,
+        cy,
+        s,
+      );
+
       r.localBoxes.forEach((b, bi) => {
         const res = renderWireframeBoxSvg(
           'tmp',
@@ -337,7 +938,15 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
           cx,
           cy,
           s,
+          axonMode,
+          mainMm,
+          thinMm,
         );
+        viewMinX = Math.min(viewMinX, res.bounds.minX);
+        viewMaxX = Math.max(viewMaxX, res.bounds.maxX);
+        viewMinY = Math.min(viewMinY, res.bounds.minY);
+        viewMaxY = Math.max(viewMaxY, res.bounds.maxY);
+        registerBoxSnaps(b, cx, cy, s, includeFocusSnaps, viewPart);
         hitBoxesRef.current.push({
           id: `${hitPrefix}-${r.position}-${bi}`,
           sx: res.bounds.minX,
@@ -347,39 +956,127 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
           partPosition: `${r.position}`,
           partName: r.partName,
           materialName: r.materialName,
+          planeAxes,
+          isOccluded,
         });
       });
 
-      return { row: r, anchor };
+      return { row: r, anchor, planeAxes, isOccluded };
     });
 
-    // Distribute callout shelves neatly left / right / top / bottom around center
-    return items.map((item, idx) => {
-      const dx = item.anchor.sx - cx;
-      const dy = item.anchor.sy - cy;
-      const angle = Math.atan2(dy, dx);
-      const dist = 23 + (idx % 2) * 3.5;
-      const labelX = cx + Math.cos(angle) * dist + (dx >= 0 ? 4 : -4);
-      const labelY = cy + Math.sin(angle) * dist + (idx % 3 === 0 ? -2 : 2);
-      const shelfDir = labelX >= cx ? 1 : -1;
-      return {
-        row: item.row,
-        anchor: item.anchor,
-        elbowX: labelX,
-        elbowY: labelY,
-        shelfEndX: labelX + shelfDir * 6.5,
-      };
-    });
+    if (!Number.isFinite(viewMinX)) {
+      viewMinX = cx - 16;
+      viewMaxX = cx + 16;
+      viewMinY = cy - 16;
+      viewMaxY = cy + 16;
+    }
+
+    const rect = {
+      x: viewMinX - calloutPadMm,
+      y: viewMinY - calloutPadMm * 0.72,
+      w: viewMaxX - viewMinX + calloutPadMm * 2,
+      h: viewMaxY - viewMinY + calloutPadMm * 1.44,
+    };
+
+    const leftGroup = anchors
+      .filter((a) => a.anchor.sx < cx)
+      .sort((a, b) => a.anchor.sy - b.anchor.sy);
+    const rightGroup = anchors
+      .filter((a) => a.anchor.sx >= cx)
+      .sort((a, b) => a.anchor.sy - b.anchor.sy);
+
+    const perim = 2 * (rect.w + rect.h);
+    const shelfLen = Math.max(7.2, calloutFontMm * 1.85 + 2.4);
+
+    const placeOnEdge = (
+      group: typeof anchors,
+      edgeX: number,
+      shelfDir: 1 | -1,
+    ) => {
+      const n = group.length;
+      return group.map((item, i) => {
+        const t = n === 1 ? 0.5 : (i + 0.5) / n;
+        const defaultY = rect.y + 3 + t * Math.max(6, rect.h - 6);
+        const contourKey = `${viewPart}_${item.row.position}`;
+        const savedS = nodeState.calloutContourPos?.[contourKey];
+        if (typeof savedS === 'number') {
+          const onPerim = pointOnRectPerimeter(rect, savedS);
+          return {
+            ...item,
+            contourKey,
+            elbowX: onPerim.sx,
+            elbowY: onPerim.sy,
+            shelfEndX: onPerim.sx + onPerim.shelfDir * shelfLen,
+            shelfDir: onPerim.shelfDir,
+          };
+        }
+        const defaultDist =
+          shelfDir === 1 ? rect.w + (defaultY - rect.y) : 2 * rect.w + rect.h + (rect.y + rect.h - defaultY);
+        void defaultDist;
+        void perim;
+        return {
+          ...item,
+          contourKey,
+          elbowX: edgeX,
+          elbowY: defaultY,
+          shelfEndX: edgeX + shelfDir * shelfLen,
+          shelfDir,
+        };
+      });
+    };
+
+    return {
+      rect,
+      callouts: [
+        ...placeOnEdge(leftGroup, rect.x, -1),
+        ...placeOnEdge(rightGroup, rect.x + rect.w, 1),
+      ],
+    };
   };
 
-  const carcassCallouts = buildCalloutLabels(spec.carcassRows, carcassCx, carcassCy, modScale, 'carc');
-  const facadeCallouts = hasFacades
-    ? buildCalloutLabels(spec.facadeRows, facadeCx, facadeCy, modScale, 'fac')
-    : [];
+  const carcassBuilt = showCarcass
+    ? buildUniformPerimeterCallouts(
+        spec.carcassRows,
+        carcassCx,
+        carcassCy,
+        modScale,
+        'carc',
+        true,
+        'carcass',
+      )
+    : { rect: null, callouts: [] };
+  const facadeBuilt = hasFacades
+    ? buildUniformPerimeterCallouts(
+        spec.facadeRows,
+        facadeCx,
+        facadeCy,
+        modScale,
+        'fac',
+        false,
+        'facades',
+      )
+    : { rect: null, callouts: [] };
 
-  // Determine Local Cutaway Focus in Module-Local coordinates
+  if (focusSnapPointsRef) {
+    for (const lx of [-mod.w * 0.5, 0, mod.w * 0.5]) {
+      for (const ly of [0, mod.h * 0.5, mod.h]) {
+        for (const lz of [-mod.d * 0.5, 0, mod.d * 0.5]) {
+          const sp = isoProj({ x: lx, y: ly - localMidY, z: lz }, carcassCx, carcassCy, modScale);
+          focusSnapPointsRef.current.push({
+            sx: sp.sx,
+            sy: sp.sy,
+            local: { x: lx, y: ly, z: lz },
+            kind: lx === 0 || ly === mod.h * 0.5 || lz === 0 ? 'mid' : 'corner',
+            label: 'Габарит модуля',
+          });
+        }
+      }
+    }
+  }
+
+  // Local Cutaway Focus
   const focusLocal = (() => {
-    if (customLocalFocus) return customLocalFocus;
+    if (nodeState.focusLocal) return nodeState.focusLocal;
     if (resolvedSection?.enabled && resolvedSection.mode === 'local') {
       const dx = resolvedSection.localCenter.x - mod.x;
       const dy = resolvedSection.localCenter.y - mod.y;
@@ -401,7 +1098,6 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         };
       }
     }
-    // Representative structural joint (left upright + bottom / shelf corner)
     return {
       x: -mod.w * 0.5 + 16,
       y: mod.hasPlinth ? 116 : 24,
@@ -409,17 +1105,22 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
     };
   })();
 
-  const detailDiameterMm = resolvedSection?.enabled
-    ? Math.max(120, Math.min(480, resolvedSection.localDiameterMm * 0.45))
-    : 220;
-  const detailPaperR = Math.min(24, (topZoneH - 14) * 0.44);
-  const detailCenterX = stampX - detailPaperR - 14;
-  const detailCenterY = frameY + topZoneH * 0.5;
+  const detailDiameterMm = Math.max(60, Math.min(800, nodeState.diameterMm || 220));
+  const detailPaperR = Math.min(22, (topZoneH - 16) * 0.42);
+  const defaultDetailX = Math.max(frameX + detailPaperR + 8, stampX - detailPaperR - 10);
+  const defaultDetailY = frameY + topZoneH * 0.5;
+  const detailCenterX = nodeState.insetPos
+    ? Math.max(frameX + detailPaperR + 2, Math.min(frameX + frameW - detailPaperR - 2, nodeState.insetPos.x))
+    : defaultDetailX;
+  const detailCenterY = nodeState.insetPos
+    ? Math.max(frameY + detailPaperR + 5, Math.min(frameY + frameH - detailPaperR - 2, nodeState.insetPos.y))
+    : defaultDetailY;
+
   const detailScale = (() => {
     if (config.detailScaleMode === '2:1') return 0.35;
     if (config.detailScaleMode === '5:1') return 0.55;
-    if (config.detailScaleMode === '10:1') return 0.8;
-    return (detailPaperR * 1.72) / Math.max(90, detailDiameterMm);
+    if (config.detailScaleMode === '10:1') return 0.85;
+    return (detailPaperR * 1.72) / Math.max(60, detailDiameterMm);
   })();
   const detailScaleLabel =
     config.detailScaleMode !== 'auto'
@@ -434,33 +1135,105 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
     carcassCy,
     modScale,
   );
-  const focusCircleR = Math.max(4.5, Math.min(11, (detailDiameterMm * 0.5) * modScale));
+  const focusCircleR = Math.max(3.2, Math.min(14, detailDiameterMm * 0.5 * modScale));
   const detailClipId = `detail-clip-${mod.id}-${clipIdSuffix}`;
 
-  // Tables Layout in lower half of sheet
-  const tableStartY = frameY + topZoneH + 4;
+  const leaderVecX = detailCenterX - focusOnCarcass.sx;
+  const leaderVecY = detailCenterY - focusOnCarcass.sy;
+  const leaderLen = Math.hypot(leaderVecX, leaderVecY) || 1;
+  const leaderUx = leaderVecX / leaderLen;
+  const leaderUy = leaderVecY / leaderLen;
+  const leaderStartX = focusOnCarcass.sx + leaderUx * focusCircleR;
+  const leaderStartY = focusOnCarcass.sy + leaderUy * focusCircleR;
+  const leaderEndX = detailCenterX - leaderUx * detailPaperR;
+  const leaderEndY = detailCenterY - leaderUy * detailPaperR;
+
+  const allLocalBoxes = [
+    ...spec.carcassRows.flatMap((r) =>
+      r.localBoxes.map((b) => ({ ...b, partName: r.partName, fill: bodyMatColor })),
+    ),
+    ...spec.facadeRows.flatMap((r) =>
+      r.localBoxes.map((b) => ({ ...b, partName: r.partName, fill: frontMatColor })),
+    ),
+    ...spec.countertopRows.flatMap((r) =>
+      r.localBoxes.map((b) => ({ ...b, partName: r.partName, fill: topMatColor })),
+    ),
+  ];
+
+  // Register scale-accurate isometric snap points INSIDE the magnified detail circle (same projection as module!)
+  if (showDetail && snapPointsRef) {
+    allLocalBoxes.forEach((b) => {
+      const rel = {
+        cx: b.cx - focusLocal.x,
+        cy: b.cy - focusLocal.y,
+        cz: b.cz - focusLocal.z,
+      };
+      const hx = b.w * 0.5;
+      const hy = b.h * 0.5;
+      const hz = b.d * 0.5;
+      const pts: Array<{
+        lx: number;
+        ly: number;
+        lz: number;
+        kind: 'corner' | 'mid';
+        label: string;
+      }> = [
+        { lx: -hx, ly: -hy, lz: hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: hx, ly: -hy, lz: hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: -hx, ly: hy, lz: hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: hx, ly: hy, lz: hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: hx, ly: hy, lz: -hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: hx, ly: -hy, lz: -hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: -hx, ly: hy, lz: -hz, kind: 'corner', label: 'Угол в узле А' },
+        { lx: 0, ly: hy, lz: hz, kind: 'mid', label: 'Кромка в узле А' },
+        { lx: 0, ly: -hy, lz: hz, kind: 'mid', label: 'Кромка в узле А' },
+        { lx: -hx, ly: 0, lz: hz, kind: 'mid', label: 'Торец в узле А' },
+        { lx: hx, ly: 0, lz: hz, kind: 'mid', label: 'Торец в узле А' },
+      ];
+      pts.forEach((pt) => {
+        const sp = isoProj(
+          { x: rel.cx + pt.lx, y: rel.cy + pt.ly, z: rel.cz + pt.lz },
+          detailCenterX,
+          detailCenterY,
+          detailScale,
+        );
+        if (Math.hypot(sp.sx - detailCenterX, sp.sy - detailCenterY) <= detailPaperR + 1) {
+          snapPointsRef.current.push({
+            sx: sp.sx,
+            sy: sp.sy,
+            kind: pt.kind,
+            label: pt.label,
+            p3: { x: b.cx + pt.lx, y: b.cy + pt.ly, z: b.cz + pt.lz },
+            paperPerRealMm: detailScale,
+          });
+        }
+      });
+    });
+  }
+
+  // Tables Layout
+  const tableStartY = frameY + topZoneH + 3;
   const tableW = frameW - 8;
   const tableX = frameX + 4;
 
-  // Helper to render GOST table inside SVG (matches PDF pages 5-25 cleanly)
   const renderPartSpecTable = (
     title: string,
     rows: AssemblyPartSpecRow[],
     startY: number,
   ): { el: React.ReactNode; endY: number } => {
-    if (rows.length === 0) return { el: null, endY: startY };
+    if (rows.length === 0 || startY + 14 > frameY + frameH) return { el: null, endY: startY };
     const cols = [
       { label: 'Поз.', w: 11, align: 'center' as const },
       { label: 'Наименование детали', w: 42, align: 'left' as const },
       { label: 'Кол-во', w: 12, align: 'center' as const },
       { label: 'Длина', w: 15, align: 'center' as const },
       { label: 'Ширина', w: 15, align: 'center' as const },
-      { label: '[L1]', w: 12, align: 'center' as const },
-      { label: '[L2]', w: 12, align: 'center' as const },
-      { label: '[W1]', w: 12, align: 'center' as const },
-      { label: '[W2]', w: 12, align: 'center' as const },
-      { label: 'Наименование материала', w: tableW - 173, align: 'left' as const },
-      { label: 'Паз / Примеч.', w: 30, align: 'left' as const },
+      { label: '[L1]', w: 11, align: 'center' as const },
+      { label: '[L2]', w: 11, align: 'center' as const },
+      { label: '[W1]', w: 11, align: 'center' as const },
+      { label: '[W2]', w: 11, align: 'center' as const },
+      { label: 'Материал', w: Math.max(24, tableW - 165), align: 'left' as const },
+      { label: 'Примеч.', w: 26, align: 'left' as const },
     ];
 
     const colOffsets: number[] = [];
@@ -470,10 +1243,12 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
       accX += c.w;
     });
 
-    const titleH = 5;
-    const headH = 5.5;
-    const rowH = 4.6;
-    const totalH = headH + rows.length * rowH;
+    const titleH = Math.max(5.4, specFontMm * 1.65);
+    const headH = Math.max(5.8, specFontMm * 1.85);
+    const rowH = Math.max(5.0, specFontMm * 1.68);
+    const maxAvailRows = Math.max(1, Math.floor((frameY + frameH - 3 - startY - titleH - headH) / rowH));
+    const visibleRows = rows.slice(0, maxAvailRows);
+    const totalH = headH + visibleRows.length * rowH;
 
     return {
       endY: startY + titleH + totalH + 3.5,
@@ -481,9 +1256,9 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         <g key={`tbl-${title}-${startY}`}>
           <text
             x={tableX + tableW * 0.5}
-            y={startY + 3.4}
+            y={startY + titleH * 0.72}
             textAnchor="middle"
-            fontSize={2.8}
+            fontSize={Math.max(3.0, specFontMm * 1.08)}
             fontFamily="serif"
             fontStyle="italic"
             fontWeight={600}
@@ -498,16 +1273,15 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
             height={totalH}
             fill="#ffffff"
             stroke="#1e3a8a"
-            strokeWidth={0.32}
+            strokeWidth={mainMm * 0.9}
           />
-          {/* Header Row */}
           <line
             x1={tableX}
             y1={startY + titleH + headH}
             x2={tableX + tableW}
             y2={startY + titleH + headH}
             stroke="#1e3a8a"
-            strokeWidth={0.28}
+            strokeWidth={thinMm * 1.25}
           />
           {cols.map((c, ci) => (
             <g key={`col-${ci}`}>
@@ -518,14 +1292,14 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
                   x2={colOffsets[ci]}
                   y2={startY + titleH + totalH}
                   stroke="#1e3a8a"
-                  strokeWidth={0.2}
+                  strokeWidth={thinMm}
                 />
               )}
               <text
                 x={colOffsets[ci] + c.w * 0.5}
-                y={startY + titleH + 3.8}
+                y={startY + titleH + headH * 0.7}
                 textAnchor="middle"
-                fontSize={2.0}
+                fontSize={Math.max(2.1, specFontMm * 0.88)}
                 fontFamily="serif"
                 fontStyle="italic"
                 fill="#1e3a8a"
@@ -535,8 +1309,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
             </g>
           ))}
 
-          {/* Data Rows */}
-          {rows.map((r, ri) => {
+          {visibleRows.map((r, ri) => {
             const ry = startY + titleH + headH + ri * rowH;
             const cells = [
               `${r.position}`,
@@ -560,7 +1333,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
                     x2={tableX + tableW}
                     y2={ry}
                     stroke="#1e3a8a"
-                    strokeWidth={0.18}
+                    strokeWidth={thinMm * 0.85}
                     opacity={0.7}
                   />
                 )}
@@ -570,15 +1343,15 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
                     col.align === 'center'
                       ? colOffsets[ci] + col.w * 0.5
                       : colOffsets[ci] + 1.4;
-                  const maxChars = Math.max(4, Math.floor(col.w / 1.35));
+                  const maxChars = Math.max(4, Math.floor(col.w / (specFontMm * 0.56)));
                   const clipped = val.length > maxChars ? `${val.slice(0, maxChars - 1)}…` : val;
                   return (
                     <text
                       key={`c-${ci}`}
                       x={tx}
-                      y={ry + 3.3}
+                      y={ry + rowH * 0.72}
                       textAnchor={col.align === 'center' ? 'middle' : 'start'}
-                      fontSize={2.05}
+                      fontSize={specFontMm}
                       fontFamily={ci >= 2 && ci <= 4 ? 'JetBrains Mono, monospace' : 'serif'}
                       fontStyle={ci >= 2 && ci <= 4 ? 'normal' : 'italic'}
                       fill="#1e3a8a"
@@ -596,33 +1369,43 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
   };
 
   let curTableY = tableStartY;
-  const carcassTable = renderPartSpecTable('Спецификация на панели (Корпус)', spec.carcassRows, curTableY);
+  const carcassTable = renderPartSpecTable(
+    'Спецификация на панели (Корпус)',
+    spec.carcassRows,
+    curTableY,
+  );
   curTableY = carcassTable.endY;
 
   const frontAndTopRows = [...spec.facadeRows, ...spec.countertopRows];
-  const facadeTable = renderPartSpecTable('Спецификация на панели (Фасады / Столешница)', frontAndTopRows, curTableY);
+  const facadeTable = renderPartSpecTable(
+    'Спецификация на панели (Фасады / Столешница)',
+    frontAndTopRows,
+    curTableY,
+  );
   curTableY = facadeTable.endY;
 
   const hwRows = spec.hardwareRows;
   const hwTable = (() => {
-    if (hwRows.length === 0 || curTableY + 14 > frameY + frameH) return null;
-    const hwW = Math.min(tableW, 185);
+    if (hwRows.length === 0 || curTableY + 15 > frameY + frameH) return null;
+    const hwW = Math.min(tableW, 190);
     const colPos = 12;
     const colCode = 20;
-    const colQty = 14;
+    const colQty = 15;
     const colNote = 42;
     const colName = hwW - colPos - colCode - colQty - colNote;
-    const rowH = 4.5;
-    const headH = 5;
-    const totalH = headH + hwRows.length * rowH;
+    const rowH = Math.max(4.9, specFontMm * 1.66);
+    const headH = Math.max(5.5, specFontMm * 1.82);
+    const maxHw = Math.max(1, Math.floor((frameY + frameH - 3 - curTableY - 4.8 - headH) / rowH));
+    const visHw = hwRows.slice(0, maxHw);
+    const totalH = headH + visHw.length * rowH;
 
     return (
       <g>
         <text
           x={tableX + hwW * 0.5}
-          y={curTableY + 3.2}
+          y={curTableY + 3.6}
           textAnchor="middle"
-          fontSize={2.7}
+          fontSize={Math.max(2.95, specFontMm * 1.05)}
           fontFamily="serif"
           fontStyle="italic"
           fontWeight={600}
@@ -632,49 +1415,48 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         </text>
         <rect
           x={tableX}
-          y={curTableY + 4.5}
+          y={curTableY + 5.0}
           width={hwW}
           height={totalH}
           fill="#ffffff"
           stroke="#1e3a8a"
-          strokeWidth={0.3}
+          strokeWidth={mainMm * 0.9}
         />
         <line
           x1={tableX}
-          y1={curTableY + 4.5 + headH}
+          y1={curTableY + 5.0 + headH}
           x2={tableX + hwW}
-          y2={curTableY + 4.5 + headH}
+          y2={curTableY + 5.0 + headH}
           stroke="#1e3a8a"
-          strokeWidth={0.25}
+          strokeWidth={thinMm * 1.25}
         />
-        <text x={tableX + colPos * 0.5} y={curTableY + 8} textAnchor="middle" fontSize={1.95} fontStyle="italic" fill="#1e3a8a">Поз.</text>
-        <text x={tableX + colPos + colCode * 0.5} y={curTableY + 8} textAnchor="middle" fontSize={1.95} fontStyle="italic" fill="#1e3a8a">Обозн.</text>
-        <text x={tableX + colPos + colCode + 1.5} y={curTableY + 8} fontSize={1.95} fontStyle="italic" fill="#1e3a8a">Наименование</text>
-        <text x={tableX + colPos + colCode + colName + colQty * 0.5} y={curTableY + 8} textAnchor="middle" fontSize={1.95} fontStyle="italic" fill="#1e3a8a">Кол-во</text>
-        <text x={tableX + colPos + colCode + colName + colQty + 1.5} y={curTableY + 8} fontSize={1.95} fontStyle="italic" fill="#1e3a8a">Примечание</text>
-        {hwRows.map((hw, hi) => {
-          const ry = curTableY + 4.5 + headH + hi * rowH;
-          if (ry + rowH > frameY + frameH - 1) return null;
+        <text x={tableX + colPos * 0.5} y={curTableY + 5.0 + headH * 0.7} textAnchor="middle" fontSize={Math.max(2.1, specFontMm * 0.86)} fontStyle="italic" fill="#1e3a8a">Поз.</text>
+        <text x={tableX + colPos + colCode * 0.5} y={curTableY + 5.0 + headH * 0.7} textAnchor="middle" fontSize={Math.max(2.1, specFontMm * 0.86)} fontStyle="italic" fill="#1e3a8a">Обозн.</text>
+        <text x={tableX + colPos + colCode + 1.5} y={curTableY + 5.0 + headH * 0.7} fontSize={Math.max(2.1, specFontMm * 0.86)} fontStyle="italic" fill="#1e3a8a">Наименование</text>
+        <text x={tableX + colPos + colCode + colName + colQty * 0.5} y={curTableY + 5.0 + headH * 0.7} textAnchor="middle" fontSize={Math.max(2.1, specFontMm * 0.86)} fontStyle="italic" fill="#1e3a8a">Кол-во</text>
+        <text x={tableX + colPos + colCode + colName + colQty + 1.5} y={curTableY + 5.0 + headH * 0.7} fontSize={Math.max(2.1, specFontMm * 0.86)} fontStyle="italic" fill="#1e3a8a">Примечание</text>
+        {visHw.map((hw, hi) => {
+          const ry = curTableY + 5.0 + headH + hi * rowH;
           return (
             <g key={`hw-${hi}`}>
               {hi > 0 && (
-                <line x1={tableX} y1={ry} x2={tableX + hwW} y2={ry} stroke="#1e3a8a" strokeWidth={0.18} opacity={0.6} />
+                <line x1={tableX} y1={ry} x2={tableX + hwW} y2={ry} stroke="#1e3a8a" strokeWidth={thinMm * 0.85} opacity={0.6} />
               )}
-              <text x={tableX + colPos + colCode + 1.5} y={ry + 3.2} fontSize={2.0} fontStyle="italic" fill="#1e3a8a">
-                {hw.name.slice(0, 62)}
+              <text x={tableX + colPos + colCode + 1.5} y={ry + rowH * 0.72} fontSize={specFontMm} fontStyle="italic" fill="#1e3a8a">
+                {hw.name.slice(0, Math.max(22, Math.floor(colName / (specFontMm * 0.54))))}
               </text>
               <text
                 x={tableX + colPos + colCode + colName + colQty * 0.5}
-                y={ry + 3.2}
+                y={ry + rowH * 0.72}
                 textAnchor="middle"
-                fontSize={2.05}
+                fontSize={specFontMm}
                 fontFamily="JetBrains Mono, monospace"
                 fill="#1e3a8a"
               >
                 {hw.quantity}
               </text>
-              <text x={tableX + colPos + colCode + colName + colQty + 1.5} y={ry + 3.2} fontSize={1.9} fontStyle="italic" fill="#475569">
-                {hw.note.slice(0, 26)}
+              <text x={tableX + colPos + colCode + colName + colQty + 1.5} y={ry + rowH * 0.72} fontSize={Math.max(2.0, specFontMm * 0.92)} fontStyle="italic" fill="#475569">
+                {hw.note.slice(0, Math.max(10, Math.floor(colNote / (specFontMm * 0.54))))}
               </text>
             </g>
           );
@@ -682,12 +1464,6 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
       </g>
     );
   })();
-
-  const allLocalBoxes = [
-    ...spec.carcassRows.flatMap((r) => r.localBoxes.map((b) => ({ ...b, partName: r.partName }))),
-    ...spec.facadeRows.flatMap((r) => r.localBoxes.map((b) => ({ ...b, partName: r.partName }))),
-    ...spec.countertopRows.flatMap((r) => r.localBoxes.map((b) => ({ ...b, partName: r.partName }))),
-  ];
 
   return (
     <g>
@@ -698,208 +1474,476 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
       </defs>
 
       {/* Module Header Caption */}
-      <text x={frameX + 5} y={frameY + 5.5} fontSize={2.5} fontWeight={700} fill="#0f172a">
+      <text x={frameX + 5} y={frameY + 5.8} fontSize={2.75} fontWeight={700} fill="#0f172a">
         Корпус {spec.moduleIndex}: {mod.name} ({mod.w}×{mod.h}×{mod.d} мм)
       </text>
 
-      {/* Carcass Isometric Wireframe (click sets inspection node) */}
-      <g
-        className={showDetail && onSelectLocalFocus ? 'cursor-crosshair' : undefined}
-        onClick={(e) => {
-          if (!showDetail || !onSelectLocalFocus) return;
-          e.stopPropagation();
-          onSelectLocalFocus({
-            x: ((e.clientX % 2 === 0 ? -1 : 1) * mod.w) * 0.25,
-            y: mod.h * 0.5,
-            z: 0,
-          });
-        }}
-      >
-        {spec.carcassRows.map((row) =>
-          row.localBoxes.map((box, bi) =>
-            renderWireframeBoxSvg(
-              `carc-box-${row.position}-${bi}`,
-              { ...box, cy: box.cy - localMidY },
-              carcassCx,
-              carcassCy,
-              modScale,
-              '#0f172a',
-              '#ffffff',
-              0.55,
-            ).el,
-          ),
-        )}
-        {config.showPositionNumbers &&
-          carcassCallouts.map((c) => (
-            <g key={`c-call-${c.row.position}`}>
-              <line x1={c.anchor.sx} y1={c.anchor.sy} x2={c.elbowX} y2={c.elbowY} stroke="#1d4ed8" strokeWidth={0.25} />
-              <line x1={c.elbowX} y1={c.elbowY} x2={c.shelfEndX} y2={c.elbowY} stroke="#1d4ed8" strokeWidth={0.25} />
-              <circle cx={c.anchor.sx} cy={c.anchor.sy} r={0.5} fill="#1d4ed8" />
-              <text
-                x={(c.elbowX + c.shelfEndX) * 0.5}
-                y={c.elbowY - 0.75}
-                textAnchor="middle"
-                fontSize={2.6}
-                fontFamily="serif"
-                fontStyle="italic"
-                fontWeight={700}
-                fill="#1d4ed8"
-              >
-                {c.row.position}
-              </text>
-            </g>
-          ))}
-      </g>
-
-      {/* Separated Facades / Drawers Isometric */}
+      {/* Separated Facades / Drawers Isometric (Left by default, independently draggable!) */}
       {hasFacades && (
-        <g>
-          {spec.facadeRows.map((row) =>
-            row.localBoxes.map((box, bi) =>
+        <g
+          className={onStartDragViewPart ? 'cursor-move' : undefined}
+          onPointerDown={(e) => {
+            if (!onStartDragViewPart || e.button !== 0) return;
+            e.stopPropagation();
+            onStartDragViewPart('facades', e);
+          }}
+        >
+          {(config.showCalloutBounds || activeContourDragKey?.startsWith('facades_')) &&
+            facadeBuilt.rect && (
+              <rect
+                x={facadeBuilt.rect.x}
+                y={facadeBuilt.rect.y}
+                width={facadeBuilt.rect.w}
+                height={facadeBuilt.rect.h}
+                fill="none"
+                stroke="#16a34a"
+                strokeWidth={thinMm}
+                strokeDasharray="1.8 1.2"
+                opacity={0.75}
+              />
+            )}
+          {(() => {
+            const facBoxes = sortBoxesBackToFront(
+              spec.facadeRows.flatMap((row) =>
+                row.localBoxes.map((box, bi) => ({
+                  ...box,
+                  key: `fac-box-${row.position}-${bi}`,
+                })),
+              ),
+            );
+            const rendered = facBoxes.map((b) =>
               renderWireframeBoxSvg(
-                `fac-box-${row.position}-${bi}`,
-                { ...box, cy: box.cy - localMidY },
+                b.key,
+                { ...b, cy: b.cy - localMidY },
                 facadeCx,
                 facadeCy,
                 modScale,
+                axonMode,
+                mainMm,
+                thinMm,
+                frontMatColor,
                 '#0f172a',
-                '#f8fafc',
-                0.78,
-              ).el,
-            ),
-          )}
+              ),
+            );
+            return (
+              <>
+                {rendered.map((r) => r.el)}
+                {axonMode === 'hidden-thin' && rendered.map((r) => r.hiddenEl)}
+              </>
+            );
+          })()}
           {config.showPositionNumbers &&
-            facadeCallouts.map((c) => (
-              <g key={`f-call-${c.row.position}`}>
-                <line x1={c.anchor.sx} y1={c.anchor.sy} x2={c.elbowX} y2={c.elbowY} stroke="#1d4ed8" strokeWidth={0.25} />
-                <line x1={c.elbowX} y1={c.elbowY} x2={c.shelfEndX} y2={c.elbowY} stroke="#1d4ed8" strokeWidth={0.25} />
-                <circle cx={c.anchor.sx} cy={c.anchor.sy} r={0.5} fill="#1d4ed8" />
-                <text
-                  x={(c.elbowX + c.shelfEndX) * 0.5}
-                  y={c.elbowY - 0.75}
-                  textAnchor="middle"
-                  fontSize={2.6}
-                  fontFamily="serif"
-                  fontStyle="italic"
-                  fontWeight={700}
-                  fill="#1d4ed8"
-                >
-                  {c.row.position}
-                </text>
-              </g>
-            ))}
-        </g>
-      )}
-
-      {/* Magnified Local Cutaway Detail View ("Выносной элемент А, М 2:1 / 5:1") */}
-      {showDetail && (
-        <g>
-          {/* Dotted circle А on module Carcass */}
-          <circle
-            cx={focusOnCarcass.sx}
-            cy={focusOnCarcass.sy}
-            r={focusCircleR}
-            fill="rgba(2, 132, 199, 0.06)"
-            stroke="#0284c7"
-            strokeWidth={0.38}
-            strokeDasharray="1.4 0.9"
-          />
-          <text
-            x={focusOnCarcass.sx + focusCircleR + 1}
-            y={focusOnCarcass.sy - focusCircleR * 0.5}
-            fontSize={2.6}
-            fontWeight={700}
-            fill="#0284c7"
-          >
-            А
-          </text>
-
-          {/* Leader line to magnified inset */}
-          <line
-            x1={focusOnCarcass.sx + focusCircleR}
-            y1={focusOnCarcass.sy}
-            x2={detailCenterX - detailPaperR}
-            y2={detailCenterY}
-            stroke="#0f172a"
-            strokeWidth={0.3}
-          />
-
-          {/* Magnified Inset Background + Clip */}
-          <circle
-            cx={detailCenterX}
-            cy={detailCenterY}
-            r={detailPaperR}
-            fill="#ffffff"
-            stroke="#0f172a"
-            strokeWidth={0.45}
-          />
-          <g clipPath={`url(#${detailClipId})`}>
-            {/* Render zoomed XY cross-section of boxes near focusLocal with GOST 45° hatching */}
-            {allLocalBoxes.map((b, bi) => {
-              const rx = detailCenterX + (b.cx - focusLocal.x) * detailScale;
-              const ry = detailCenterY - (b.cy - focusLocal.y) * detailScale;
-              const rw = Math.max(1.2, b.w * detailScale);
-              const rh = Math.max(1.2, b.h * detailScale);
-              const isCutThrough =
-                Math.abs(b.cz - focusLocal.z) <= b.d * 0.5 + detailDiameterMm * 0.45;
+            facadeBuilt.callouts.map((c) => {
+              const shelfW = Math.abs(c.shelfEndX - c.elbowX);
+              const hitX = Math.min(c.elbowX, c.shelfEndX) - 1;
               return (
-                <g key={`det-b-${bi}`}>
-                  <rect
-                    x={rx - rw * 0.5}
-                    y={ry - rh * 0.5}
-                    width={rw}
-                    height={rh}
-                    fill={isCutThrough ? 'url(#gost-hatch)' : '#f8fafc'}
-                    stroke="#0f172a"
-                    strokeWidth={0.36}
+                <g
+                  key={`f-call-${c.row.position}`}
+                  className={onStartDragContourCallout ? 'cursor-grab active:cursor-grabbing' : undefined}
+                  onPointerDown={(e) => {
+                    if (!onStartDragContourCallout || e.button !== 0 || !facadeBuilt.rect) return;
+                    e.stopPropagation();
+                    onStartDragContourCallout(c.contourKey, facadeBuilt.rect, e);
+                  }}
+                >
+                  <PlanarTargetSquareSvg
+                    cx={c.anchor.sx}
+                    cy={c.anchor.sy}
+                    axes={c.planeAxes}
+                    color="#1d4ed8"
+                    isOccluded={c.isOccluded}
                   />
+                  <line
+                    x1={c.anchor.sx}
+                    y1={c.anchor.sy}
+                    x2={c.elbowX}
+                    y2={c.elbowY}
+                    stroke="#1d4ed8"
+                    strokeWidth={thinMm * 1.1}
+                  />
+                  <line
+                    x1={c.elbowX}
+                    y1={c.elbowY}
+                    x2={c.shelfEndX}
+                    y2={c.elbowY}
+                    stroke="#1d4ed8"
+                    strokeWidth={thinMm * 1.1}
+                  />
+                  <rect
+                    x={hitX}
+                    y={c.elbowY - calloutFontMm - 1.5}
+                    width={shelfW + 2}
+                    height={calloutFontMm + 3}
+                    fill="transparent"
+                  />
+                  <text
+                    x={(c.elbowX + c.shelfEndX) * 0.5}
+                    y={c.elbowY - 0.8}
+                    textAnchor="middle"
+                    fontSize={calloutFontMm}
+                    fontFamily="serif"
+                    fontStyle="italic"
+                    fontWeight={700}
+                    fill="#1d4ed8"
+                  >
+                    {c.row.position}
+                  </text>
                 </g>
               );
             })}
-            {/* Crosshair centerline */}
-            <line
-              x1={detailCenterX - detailPaperR}
-              y1={detailCenterY}
-              x2={detailCenterX + detailPaperR}
-              y2={detailCenterY}
-              stroke="#64748b"
-              strokeWidth={0.18}
-              strokeDasharray="2 1 0.5 1"
-              opacity={0.5}
-            />
-            {/* Key thickness GOST dimension inside zoomed joint (side panel thickness) */}
-            {spec.carcassRows[0] && (() => {
-              const b = spec.carcassRows[0].localBoxes[0];
-              if (!b) return null;
-              const rx = detailCenterX + (b.cx - focusLocal.x) * detailScale;
-              const ry = detailCenterY - (b.cy - focusLocal.y) * detailScale;
-              const rw = b.w * detailScale;
-              return (
-                <GostLinearDimSvg
-                  x1={rx - rw * 0.5}
-                  y1={detailCenterY + 5}
-                  x2={rx + rw * 0.5}
-                  y2={detailCenterY + 5}
-                  text={`${mod.thickness || 16}`}
-                  offsetMm={3.2}
-                  color="#1d4ed8"
-                />
+        </g>
+      )}
+
+      {/* Carcass Isometric Wireframe (Right by default, back-to-front sorted, independently draggable!) */}
+      {showCarcass && (
+        <g
+          className={onStartDragViewPart ? 'cursor-move' : undefined}
+          onPointerDown={(e) => {
+            if (!onStartDragViewPart || e.button !== 0) return;
+            e.stopPropagation();
+            onStartDragViewPart('carcass', e);
+          }}
+        >
+          {(config.showCalloutBounds || activeContourDragKey?.startsWith('carcass_')) &&
+            carcassBuilt.rect && (
+              <rect
+                x={carcassBuilt.rect.x}
+                y={carcassBuilt.rect.y}
+                width={carcassBuilt.rect.w}
+                height={carcassBuilt.rect.h}
+                fill="none"
+                stroke="#16a34a"
+                strokeWidth={thinMm}
+                strokeDasharray="1.8 1.2"
+                opacity={0.75}
+              />
+            )}
+          {(() => {
+            const carcBoxes = sortBoxesBackToFront(
+              spec.carcassRows.flatMap((row) =>
+                row.localBoxes.map((box, bi) => ({
+                  ...box,
+                  key: `carc-box-${row.position}-${bi}`,
+                })),
+              ),
+            );
+            const rendered = carcBoxes.map((box) => {
+              const wire = renderWireframeBoxSvg(
+                box.key,
+                { ...box, cy: box.cy - localMidY },
+                carcassCx,
+                carcassCy,
+                modScale,
+                axonMode,
+                mainMm,
+                thinMm,
+                bodyMatColor,
+                '#0f172a',
               );
-            })()}
-          </g>
-          {/* Magnified Inset Caption */}
-          <text
-            x={detailCenterX}
-            y={detailCenterY - detailPaperR - 1.6}
-            textAnchor="middle"
-            fontSize={2.6}
-            fontFamily="serif"
-            fontStyle="italic"
-            fontWeight={700}
-            fill="#0f172a"
+              const showLocalCutHatch =
+                showDetail &&
+                Math.abs(box.cx - focusLocal.x) <= box.w * 0.5 + detailDiameterMm * 0.5 &&
+                Math.abs(box.cy - focusLocal.y) <= box.h * 0.5 + detailDiameterMm * 0.5 &&
+                Math.abs(box.cz - focusLocal.z) <= box.d * 0.5 + detailDiameterMm * 0.5;
+              let hatchOverlay: React.ReactNode = null;
+              if (showLocalCutHatch) {
+                const hx = Math.min(box.w * 0.5, detailDiameterMm * 0.45);
+                const hy = Math.min(box.h * 0.5, detailDiameterMm * 0.45);
+                const cxClamp = Math.max(box.cx - box.w * 0.5 + hx, Math.min(box.cx + box.w * 0.5 - hx, focusLocal.x));
+                const cyClamp = Math.max(box.cy - box.h * 0.5 + hy, Math.min(box.cy + box.h * 0.5 - hy, focusLocal.y));
+                const czClamp = Math.max(box.cz - box.d * 0.5, Math.min(box.cz + box.d * 0.5, focusLocal.z));
+                const h0 = isoProj({ x: cxClamp - hx, y: cyClamp - hy - localMidY, z: czClamp }, carcassCx, carcassCy, modScale);
+                const h1 = isoProj({ x: cxClamp + hx, y: cyClamp - hy - localMidY, z: czClamp }, carcassCx, carcassCy, modScale);
+                const h2 = isoProj({ x: cxClamp + hx, y: cyClamp + hy - localMidY, z: czClamp }, carcassCx, carcassCy, modScale);
+                const h3 = isoProj({ x: cxClamp - hx, y: cyClamp + hy - localMidY, z: czClamp }, carcassCx, carcassCy, modScale);
+                hatchOverlay = (
+                  <polygon
+                    key={`${box.key}-h`}
+                    points={`${h0.sx},${h0.sy} ${h1.sx},${h1.sy} ${h2.sx},${h2.sy} ${h3.sx},${h3.sy}`}
+                    fill="url(#gost-hatch)"
+                    fillOpacity={0.78}
+                    stroke="#0284c7"
+                    strokeWidth={thinMm * 0.9}
+                  />
+                );
+              }
+              return { wire, hatchOverlay };
+            });
+            return (
+              <>
+                {rendered.map((r) => r.wire.el)}
+                {axonMode === 'hidden-thin' && rendered.map((r) => r.wire.hiddenEl)}
+                {rendered.map((r) => r.hatchOverlay)}
+              </>
+            );
+          })()}
+          {config.showPositionNumbers &&
+            carcassBuilt.callouts.map((c) => {
+              const shelfW = Math.abs(c.shelfEndX - c.elbowX);
+              const hitX = Math.min(c.elbowX, c.shelfEndX) - 1;
+              return (
+                <g
+                  key={`c-call-${c.row.position}`}
+                  className={onStartDragContourCallout ? 'cursor-grab active:cursor-grabbing' : undefined}
+                  onPointerDown={(e) => {
+                    if (!onStartDragContourCallout || e.button !== 0 || !carcassBuilt.rect) return;
+                    e.stopPropagation();
+                    onStartDragContourCallout(c.contourKey, carcassBuilt.rect, e);
+                  }}
+                >
+                  <PlanarTargetSquareSvg
+                    cx={c.anchor.sx}
+                    cy={c.anchor.sy}
+                    axes={c.planeAxes}
+                    color="#1d4ed8"
+                    isOccluded={c.isOccluded}
+                  />
+                  <line
+                    x1={c.anchor.sx}
+                    y1={c.anchor.sy}
+                    x2={c.elbowX}
+                    y2={c.elbowY}
+                    stroke="#1d4ed8"
+                    strokeWidth={thinMm * 1.1}
+                  />
+                  <line
+                    x1={c.elbowX}
+                    y1={c.elbowY}
+                    x2={c.shelfEndX}
+                    y2={c.elbowY}
+                    stroke="#1d4ed8"
+                    strokeWidth={thinMm * 1.1}
+                  />
+                  <rect
+                    x={hitX}
+                    y={c.elbowY - calloutFontMm - 1.5}
+                    width={shelfW + 2}
+                    height={calloutFontMm + 3}
+                    fill="transparent"
+                  />
+                  <text
+                    x={(c.elbowX + c.shelfEndX) * 0.5}
+                    y={c.elbowY - 0.8}
+                    textAnchor="middle"
+                    fontSize={calloutFontMm}
+                    fontFamily="serif"
+                    fontStyle="italic"
+                    fontWeight={700}
+                    fill="#1d4ed8"
+                  >
+                    {c.row.position}
+                  </text>
+                </g>
+              );
+            })}
+        </g>
+      )}
+
+      {/* Focus Snap Indicators while picking node focus on Carcass */}
+      {isPickingNodeFocus && focusSnapPointsRef && (
+        <g>
+          {focusSnapPointsRef.current.slice(0, 80).map((sp, i) => (
+            <circle
+              key={`fsp-${i}`}
+              cx={sp.sx}
+              cy={sp.sy}
+              r={0.6}
+              fill={sp.kind === 'corner' ? '#0284c7' : '#10b981'}
+              fillOpacity={0.5}
+            />
+          ))}
+          {hoverFocusSnap && (
+            <g>
+              <circle
+                cx={hoverFocusSnap.sx}
+                cy={hoverFocusSnap.sy}
+                r={2.1}
+                fill="none"
+                stroke="#ea580c"
+                strokeWidth={thinMm * 2}
+              />
+              <circle cx={hoverFocusSnap.sx} cy={hoverFocusSnap.sy} r={0.65} fill="#ea580c" />
+            </g>
+          )}
+        </g>
+      )}
+
+      {/* Magnified Local Cutaway Detail View ("Выносной элемент А") */}
+      {showDetail && (
+        <g>
+          <g
+            className={onStartDragFocus ? 'cursor-move' : undefined}
+            onPointerDown={(e) => {
+              if (!onStartDragFocus || e.button !== 0) return;
+              e.stopPropagation();
+              onStartDragFocus(e);
+            }}
           >
-            А ({detailScaleLabel})
-          </text>
+            <circle
+              cx={focusOnCarcass.sx}
+              cy={focusOnCarcass.sy}
+              r={focusCircleR}
+              fill="rgba(2, 132, 199, 0.08)"
+              stroke="#0284c7"
+              strokeWidth={thinMm * 1.8}
+              strokeDasharray="1.4 0.9"
+            />
+            <circle cx={focusOnCarcass.sx} cy={focusOnCarcass.sy} r={0.65} fill="#0284c7" />
+            <text
+              x={focusOnCarcass.sx + focusCircleR + 1}
+              y={focusOnCarcass.sy - focusCircleR * 0.5}
+              fontSize={2.6}
+              fontWeight={700}
+              fill="#0284c7"
+            >
+              А
+            </text>
+          </g>
+
+          {leaderLen > focusCircleR + detailPaperR && (
+            <line
+              x1={leaderStartX}
+              y1={leaderStartY}
+              x2={leaderEndX}
+              y2={leaderEndY}
+              stroke="#0f172a"
+              strokeWidth={thinMm * 1.4}
+            />
+          )}
+
+          <g
+            className={onStartDragInset ? 'cursor-move' : undefined}
+            onPointerDown={(e) => {
+              if (!onStartDragInset || e.button !== 0) return;
+              e.stopPropagation();
+              onStartDragInset(e, { x: detailCenterX, y: detailCenterY });
+            }}
+          >
+            <circle
+              cx={detailCenterX}
+              cy={detailCenterY}
+              r={detailPaperR}
+              fill="#ffffff"
+              stroke="#0f172a"
+              strokeWidth={mainMm * 1.1}
+            />
+            <g clipPath={`url(#${detailClipId})`} className="pointer-events-none">
+              {(() => {
+                const detBoxes = sortBoxesBackToFront(allLocalBoxes);
+                const rendered = detBoxes.map((b, bi) => {
+                  const relBox = {
+                    cx: b.cx - focusLocal.x,
+                    cy: b.cy - focusLocal.y,
+                    cz: b.cz - focusLocal.z,
+                    w: b.w,
+                    h: b.h,
+                    d: b.d,
+                  };
+                  const wire = renderWireframeBoxSvg(
+                    `det-iso-${bi}`,
+                    relBox,
+                    detailCenterX,
+                    detailCenterY,
+                    detailScale,
+                    axonMode,
+                    mainMm,
+                    thinMm,
+                    b.fill,
+                    '#0f172a',
+                  );
+                  const isCutThrough =
+                    Math.abs(b.cz - focusLocal.z) <= b.d * 0.5 + detailDiameterMm * 0.45 &&
+                    Math.abs(b.cx - focusLocal.x) <= b.w * 0.5 + detailDiameterMm * 0.45 &&
+                    Math.abs(b.cy - focusLocal.y) <= b.h * 0.5 + detailDiameterMm * 0.45;
+                  let hatchEl: React.ReactNode = null;
+                  if (isCutThrough) {
+                    const hx = Math.min(b.w * 0.5, detailDiameterMm * 0.4);
+                    const hy = Math.min(b.h * 0.5, detailDiameterMm * 0.4);
+                    const cxClamp = Math.max(relBox.cx - b.w * 0.5 + hx, Math.min(relBox.cx + b.w * 0.5 - hx, 0));
+                    const cyClamp = Math.max(relBox.cy - b.h * 0.5 + hy, Math.min(relBox.cy + b.h * 0.5 - hy, 0));
+                    const czClamp = Math.max(relBox.cz - b.d * 0.5, Math.min(relBox.cz + b.d * 0.5, 0));
+                    const h0 = isoProj({ x: cxClamp - hx, y: cyClamp - hy, z: czClamp }, detailCenterX, detailCenterY, detailScale);
+                    const h1 = isoProj({ x: cxClamp + hx, y: cyClamp - hy, z: czClamp }, detailCenterX, detailCenterY, detailScale);
+                    const h2 = isoProj({ x: cxClamp + hx, y: cyClamp + hy, z: czClamp }, detailCenterX, detailCenterY, detailScale);
+                    const h3 = isoProj({ x: cxClamp - hx, y: cyClamp + hy, z: czClamp }, detailCenterX, detailCenterY, detailScale);
+                    hatchEl = (
+                      <polygon
+                        key={`det-hatch-${bi}`}
+                        points={`${h0.sx},${h0.sy} ${h1.sx},${h1.sy} ${h2.sx},${h2.sy} ${h3.sx},${h3.sy}`}
+                        fill="url(#gost-hatch)"
+                        fillOpacity={0.62}
+                        stroke="#0284c7"
+                        strokeWidth={thinMm * 0.85}
+                      />
+                    );
+                  }
+                  return { wire, hatchEl };
+                });
+                return (
+                  <>
+                    {rendered.map((r) => r.wire.el)}
+                    {axonMode === 'hidden-thin' && rendered.map((r) => r.wire.hiddenEl)}
+                    {rendered.map((r) => r.hatchEl)}
+                  </>
+                );
+              })()}
+              <line
+                x1={detailCenterX - detailPaperR}
+                y1={detailCenterY}
+                x2={detailCenterX + detailPaperR}
+                y2={detailCenterY}
+                stroke="#64748b"
+                strokeWidth={thinMm}
+                strokeDasharray="2 1 0.5 1"
+                opacity={0.45}
+              />
+              {!config.hideAllDims &&
+                spec.carcassRows[0] &&
+                (() => {
+                  const b = spec.carcassRows[0].localBoxes[0];
+                  if (!b) return null;
+                  const p1 = isoProj(
+                    { x: b.cx - focusLocal.x - b.w * 0.5, y: b.cy - focusLocal.y - b.h * 0.5, z: b.cz - focusLocal.z + b.d * 0.5 },
+                    detailCenterX,
+                    detailCenterY,
+                    detailScale,
+                  );
+                  const p2 = isoProj(
+                    { x: b.cx - focusLocal.x + b.w * 0.5, y: b.cy - focusLocal.y - b.h * 0.5, z: b.cz - focusLocal.z + b.d * 0.5 },
+                    detailCenterX,
+                    detailCenterY,
+                    detailScale,
+                  );
+                  return (
+                    <GostLinearDimSvg
+                      x1={p1.sx}
+                      y1={p1.sy}
+                      x2={p2.sx}
+                      y2={p2.sy}
+                      text={`${mod.thickness || 16}`}
+                      offsetMm={3.2}
+                      color={lineSettings.dimColor}
+                      thinStrokeMm={thinMm}
+                      fontSizeMm={lineSettings.textFontSizeMm}
+                      fontItalic={lineSettings.textItalic}
+                      arrowLenMm={lineSettings.arrowLenMm}
+                    />
+                  );
+                })()}
+            </g>
+            <text
+              x={detailCenterX}
+              y={detailCenterY - detailPaperR - 1.6}
+              textAnchor="middle"
+              fontSize={2.5}
+              fontFamily="serif"
+              fontStyle="italic"
+              fontWeight={700}
+              fill="#0f172a"
+            >
+              А ({detailScaleLabel} · Ø{Math.round(detailDiameterMm)})
+            </text>
+          </g>
         </g>
       )}
 
@@ -915,7 +1959,6 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         author={config.stamp.author}
       />
 
-      {/* Panel & Hardware Specification Tables */}
       {carcassTable.el}
       {facadeTable.el}
       {hwTable}

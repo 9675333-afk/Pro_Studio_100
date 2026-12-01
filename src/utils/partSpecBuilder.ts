@@ -1,4 +1,5 @@
 import { MATERIAL_MAP } from '../data/materials';
+import { FACADE_PROFILE_MAP } from '../data/facadeProfiles';
 import { PriceConfig, SceneModule } from '../types/furniture';
 import { StructuralBox } from './sectionMath';
 
@@ -132,7 +133,11 @@ export function buildProjectAssemblySpecs(
     const frontMat = MATERIAL_MAP[mod.frontMaterialId];
     const topMat = MATERIAL_MAP[mod.topMaterialId];
     const bodyName = bodyMat?.name ?? 'ЛДСП 16 мм';
-    const frontName = frontMat?.name ?? 'МДФ 18 мм';
+    const isMilled = (mod.frontStyle ?? 'profile-classic') === 'profile-classic';
+    const prof = FACADE_PROFILE_MAP[mod.frontProfileId ?? 'fiesta-classic'] ?? FACADE_PROFILE_MAP['fiesta-classic'];
+    const frontThick = isMilled ? prof.thicknessMm : 18;
+    const frontNameBase = frontMat?.name ?? 'МДФ 18 мм';
+    const frontName = isMilled ? frontNameBase.replace(/18\s*мм/i, `${frontThick} мм`) : frontNameBase;
     const topName = topMat?.name ?? 'Столешница 38 мм';
 
     const t = mod.thickness || 16;
@@ -469,7 +474,7 @@ export function buildProjectAssemblySpecs(
         const eachH = Math.round((drawerAreaH - gap * (mod.drawerCount + 1)) / mod.drawerCount);
         const drW = mod.kind === 'wardrobe-sliding' ? Math.round(innerW / 2 - 12) : W - 4;
         const drX = mod.kind === 'wardrobe-sliding' ? -innerW / 4 : 0;
-        const drZ = mod.kind === 'wardrobe-sliding' ? carcassCenterZ + carcassD / 2 - 55 : frontZ;
+        const drZ = mod.kind === 'wardrobe-sliding' ? carcassCenterZ + carcassD / 2 - 55 : (isMilled ? frontZ + 2 : frontZ);
 
         const dnoW = Math.max(100, drW - 32);
         const dnoD = Math.max(150, carcassD - 70);
@@ -493,7 +498,7 @@ export function buildProjectAssemblySpecs(
             cz: drZ,
             w: drW,
             h: eachH,
-            d: 18,
+            d: isMilled && mod.kind !== 'wardrobe-sliding' ? frontThick : 18,
             rotY: 0,
             role: 'front',
           });
@@ -521,13 +526,13 @@ export function buildProjectAssemblySpecs(
           quantity: mod.drawerCount,
           lengthMm: eachH,
           widthMm: drW,
-          thicknessMm: 18,
-          edgeL1: '2/19',
-          edgeL2: '2/19',
-          edgeW1: '2/19',
-          edgeW2: '2/19',
+          thicknessMm: isMilled && mod.kind !== 'wardrobe-sliding' ? frontThick : 18,
+          edgeL1: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeL2: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeW1: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeW2: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
           materialName: frontName,
-          grooveOrNote: 'ручка',
+          grooveOrNote: isMilled && mod.kind !== 'wardrobe-sliding' ? `фрезеровка ${prof.name} (${frontThick} мм)` : 'ручка',
           localBoxes: frontBoxes,
         });
 
@@ -550,8 +555,17 @@ export function buildProjectAssemblySpecs(
         for (let i = 0; i < mod.doorCount; i++) {
           const dx = -W / 2 + gap + doorW / 2 + i * (doorW + gap);
           const isSliding = mod.kind === 'wardrobe-sliding';
-          const dz = isSliding ? frontZ + (i % 2 === 0 ? 0 : 18) : frontZ;
-          doorBoxes.push({ cx: dx, cy: doorY, cz: dz, w: doorW, h: doorH, d: 18, rotY: 0, role: 'front' });
+          const dz = isSliding ? frontZ + (i % 2 === 0 ? 0 : 18) : (isMilled ? frontZ + 2 : frontZ);
+          doorBoxes.push({
+            cx: dx,
+            cy: doorY,
+            cz: dz,
+            w: doorW,
+            h: doorH,
+            d: isMilled && !isSliding ? frontThick : 18,
+            rotY: 0,
+            role: 'front',
+          });
         }
 
         pushRow(facadeRows, {
@@ -560,13 +574,17 @@ export function buildProjectAssemblySpecs(
           quantity: mod.doorCount,
           lengthMm: doorH,
           widthMm: doorW,
-          thicknessMm: 18,
-          edgeL1: '2/19',
-          edgeL2: '2/19',
-          edgeW1: '2/19',
-          edgeW2: '2/19',
+          thicknessMm: isMilled && mod.kind !== 'wardrobe-sliding' ? frontThick : 18,
+          edgeL1: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeL2: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeW1: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
+          edgeW2: isMilled && mod.kind !== 'wardrobe-sliding' ? 'профиль' : '2/19',
           materialName: frontName,
-          grooveOrNote: mod.kind === 'wardrobe-sliding' ? 'профиль-купе' : 'чашки под петли Ø35',
+          grooveOrNote: mod.kind === 'wardrobe-sliding'
+            ? 'профиль-купе'
+            : isMilled
+              ? `фрезеровка ${prof.name} (${frontThick} мм), петли Ø35`
+              : 'чашки под петли Ø35',
           localBoxes: doorBoxes,
         });
 

@@ -98,6 +98,18 @@ export const MATERIALS: MaterialDef[] = [
     defaultPricePerSqm: 4600,
   },
   {
+    id: 'mdf-fiesta-teal',
+    name: 'МДФ Fiesta-Color Тиловый (матовый)',
+    category: 'mdf',
+    categoryLabel: 'МДФ Эмаль/ПВХ',
+    color: '#3D6C70',
+    secondaryColor: '#2B5054',
+    pattern: 'solid',
+    roughness: 0.44,
+    metalness: 0.04,
+    defaultPricePerSqm: 4900,
+  },
+  {
     id: 'mdf-ivory-gloss',
     name: 'МДФ Слоновая кость глянец',
     category: 'mdf',

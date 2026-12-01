@@ -19,7 +19,9 @@ import {
 import {
   CameraViewMode,
   CustomDimension,
+  DimToolMode,
   GridStepMm,
+  LocalCutShape,
   RenderMode,
   RoomConfig,
   RoomFeature,
@@ -28,8 +30,19 @@ import {
   SnapGuide,
 } from '../types/furniture';
 import { getRoomBounds, getRoomPolygon, getRoomWalls, snapToNearestWall } from '../utils/roomGeometry';
-import { computeBoxPlaneIntersection, getEffectiveSectionPlane } from '../utils/sectionMath';
+import {
+  clipPolygonByHalfSpace,
+  computeBoxPlaneIntersection,
+  computeInteriorFillChain,
+  computeRapidModuleOverallDim,
+  computeRowLevelOverallDims,
+  getEffectiveSectionPlane,
+  InteriorCrossedElement,
+  RowLevelOverallDimItem,
+} from '../utils/sectionMath';
+import { playDimensionCascadeNote, playDimensionCompleteChime } from '../utils/soundFx';
 import { findAllCollidingIds, getModuleBounds, snapPosition } from '../utils/snapEngine';
+import { RadialCommandItem, RadialPieMenu } from './drawing/RadialPieMenu';
 
 const MM_TO_M = 0.001;
 const M_TO_MM = 1000;
@@ -57,8 +70,15 @@ interface SceneViewportProps {
   showDimensions: boolean;
   verticalDragMode: boolean;
   dimensionToolActive: boolean;
+  dimToolMode?: DimToolMode;
+  onChangeDimToolMode?: (mode: DimToolMode) => void;
+  onToggleDimensionTool?: (active?: boolean) => void;
+  useRadialMenu?: boolean;
+  onToggleRadialMenu?: () => void;
   section: SectionConfig;
+  savedSectionCount?: number;
   onUpdateSection: (patch: Partial<SectionConfig>) => void;
+  onCaptureSectionSnapshot?: () => void;
   onSelectEntity: (id: string | null, type: 'module' | 'feature' | null) => void;
   onMoveModuleLive: (id: string, x: number, y: number, z: number) => void;
   onMoveFeatureLive: (id: string, x: number, y: number, z: number, rotationY?: number) => void;
@@ -74,7 +94,15 @@ interface SceneViewportProps {
   onAddCustomDimension: (
     p1: { x: number; y: number; z: number },
     p2: { x: number; y: number; z: number },
+    extra?: Partial<Omit<CustomDimension, 'id' | 'p1' | 'p2'>>,
   ) => void;
+  onAddCustomDimensionsBatch?: (dims: Array<Omit<CustomDimension, 'id'>>) => string[] | void;
+  onUpdateCustomDimension?: (id: string, patch: Partial<CustomDimension>) => void;
+  onDeleteCustomDimension?: (id: string) => void;
+  onDeleteModule?: (id: string) => void;
+  onDeleteFeature?: (id: string) => void;
+  onDuplicateModule?: (id: string) => void;
+  onRotateModule?: (id: string, deltaDeg: number) => void;
 }
 
 interface DragState {
@@ -92,30 +120,79 @@ interface DragState {
   moved: boolean;
 }
 
-function makeTextSprite(text: string, bgColor = '#1e293b', textColor = '#ffffff'): THREE.Sprite {
+interface RapidDragState {
+  mode: 'overall' | 'interior';
+  mod: SceneModule;
+  startWorldMm: { x: number; y: number; z: number };
+  hitNormalWorld: { x: number; y: number; z: number };
+  dragPlane: THREE.Plane;
+}
+
+interface DimSlideDragState {
+  dimId: string;
+  p1: { x: number; y: number; z: number };
+  p2: { x: number; y: number; z: number };
+  offsetVec: { x: number; y: number; z: number };
+  dragPlane: THREE.Plane;
+  moved: boolean;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  targetType: 'module' | 'feature' | 'dim' | 'empty';
+  targetId?: string;
+  worldPt?: { x: number; y: number; z: number };
+  hitNormal?: { x: number; y: number; z: number };
+}
+
+const DIM_MODE_OPTIONS: Array<{ id: DimToolMode; label: string; short: string }> = [
+  { id: 'linear', label: 'Линейный (3 шага)', short: 'Линейный' },
+  { id: 'reverse', label: 'Линейный наоборот', short: 'Наоборот' },
+  { id: 'chain', label: 'Цепной размер', short: 'Цепной' },
+  { id: 'baseline', label: 'От общей базы', short: 'От базы' },
+  { id: 'radial', label: 'Радиальный (R)', short: 'Радиус R' },
+  { id: 'diameter', label: 'Диаметральный (Ø)', short: 'Диаметр Ø' },
+  { id: 'rapid-overall', label: 'Быстрый габарит модуля', short: 'Быстр. габарит' },
+  { id: 'rapid-interior', label: 'Быстрый размер наполнения', short: 'Наполнение' },
+];
+
+const SCENE_RADIAL_COMMANDS: RadialCommandItem[] = [
+  { id: 'dim:linear', label: 'Линейный', sub: '3 шага' },
+  { id: 'dim:reverse', label: 'Наоборот', sub: 'от линии' },
+  { id: 'dim:chain', label: 'Цепной', sub: 'ряд' },
+  { id: 'dim:rapid-overall', label: 'Габарит', sub: 'быстро' },
+  { id: 'dim:rapid-interior', label: 'Наполн.', sub: 'внутри' },
+  { id: 'sec:local', label: 'Сечение', sub: 'местное' },
+  { id: 'sec:plane', label: 'Разрез', sub: 'плоскость' },
+  { id: 'sec:settings', label: 'Меню', sub: 'настройки' },
+];
+
+function makeGostDimTextSprite(
+  text: string,
+  colorCss = '#1d4ed8',
+  scaleFactor = 1,
+): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 224;
-  canvas.height = 64;
+  canvas.width = 256;
+  canvas.height = 72;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = bgColor;
-  ctx.beginPath();
-  if (typeof ctx.roundRect === 'function') {
-    ctx.roundRect(6, 10, 212, 44, 8);
-  } else {
-    ctx.rect(6, 10, 212, 44);
-  }
-  ctx.fill();
-  ctx.fillStyle = textColor;
-  ctx.font = '600 24px "JetBrains Mono", monospace';
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = 'italic 700 32px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 112, 33);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 6.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.strokeText(text, 128, 37);
+  ctx.fillStyle = colorCss;
+  ctx.fillText(text, 128, 37);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.36, 0.105, 1);
+  sprite.scale.set(0.28 * scaleFactor, 0.08 * scaleFactor, 1);
   sprite.renderOrder = 22;
   return sprite;
 }
@@ -127,8 +204,36 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
     const [hoverState, setHoverState] = useState<'none' | 'grab' | 'crosshair'>('none');
     const [materialDropHint, setMaterialDropHint] = useState<string | null>(null);
     const [dimDraftInfo, setDimDraftInfo] = useState<{
-      step: 1 | 2;
+      step: 1 | 2 | 3;
       distMm?: number;
+      count?: number;
+    } | null>(null);
+    const [selectedDimId, setSelectedDimId] = useState<string | null>(null);
+    const selectedDimIdRef = useRef<string | null>(null);
+    selectedDimIdRef.current = selectedDimId;
+
+    const [pendingInteriorPrompt, setPendingInteriorPrompt] = useState<{
+      clientX: number;
+      clientY: number;
+      moduleId: string;
+      crossedElements: InteriorCrossedElement[];
+      offsetVec: { x: number; y: number; z: number };
+    } | null>(null);
+
+    const [pendingRowLevelPrompt, setPendingRowLevelPrompt] = useState<{
+      clientX: number;
+      clientY: number;
+      items: RowLevelOverallDimItem[];
+    } | null>(null);
+
+    const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+    const [radialMenu, setRadialMenu] = useState<{
+      x: number;
+      y: number;
+      worldPt?: { x: number; y: number; z: number };
+      hitNormal?: { x: number; y: number; z: number };
+      targetType?: 'module' | 'feature' | 'dim' | 'empty';
+      targetId?: string;
     } | null>(null);
 
     const propsRef = useRef(props);
@@ -154,6 +259,39 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       ghostMesh: THREE.Mesh;
       dimCursorMesh: THREE.Mesh;
       dimStartPoint: { x: number; y: number; z: number } | null;
+      dimEndPoint: { x: number; y: number; z: number } | null;
+      dimOffsetVec: { x: number; y: number; z: number } | null;
+      dimOffsetMm: number;
+      dimOffsetLocked: boolean;
+      dimChainPts: Array<{ x: number; y: number; z: number }>;
+      rapidOverallPreview: {
+        p1: { x: number; y: number; z: number };
+        p2: { x: number; y: number; z: number };
+        offsetVec: { x: number; y: number; z: number };
+        offsetMm: number;
+        axis: 'w' | 'h' | 'd';
+      } | null;
+      rapidInteriorPreview: {
+        segments: Array<{ p1: { x: number; y: number; z: number }; p2: { x: number; y: number; z: number }; lengthMm: number }>;
+        liveTail: { p1: { x: number; y: number; z: number }; p2: { x: number; y: number; z: number }; lengthMm: number } | null;
+        crossedElements: InteriorCrossedElement[];
+        offsetVec: { x: number; y: number; z: number };
+        probeStart: { x: number; y: number; z: number };
+        probeEnd: { x: number; y: number; z: number };
+      } | null;
+      cascadeAnims: Array<{
+        moduleId: string;
+        p1: { x: number; y: number; z: number };
+        p2: { x: number; y: number; z: number };
+        offsetVec: { x: number; y: number; z: number };
+        targetOffsetMm: number;
+        startTime: number;
+        duration: number;
+        playedSound: boolean;
+      }>;
+      cascadeRafId: number;
+      rapidDrag: RapidDragState | null;
+      dimSlideDrag: DimSlideDragState | null;
       moduleMeshes: Map<string, THREE.Group>;
       featureMeshes: Map<string, THREE.Group>;
       isSoftwareGl: boolean;
@@ -522,8 +660,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const child = grp.children[0];
           grp.remove(child);
           child.traverse((obj) => {
-            if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
+            if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments || (obj as THREE.Line).isLine) {
               (obj as THREE.Mesh).geometry?.dispose();
+              if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
+                const mat = (obj as THREE.Mesh).material;
+                if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+                else mat.dispose();
+              }
             }
             if ((obj as THREE.Sprite).isSprite) {
               const sp = obj as THREE.Sprite;
@@ -802,42 +945,87 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             const w = selEntity.w * MM_TO_M;
             const h = selEntity.h * MM_TO_M;
             const d = selEntity.d * MM_TO_M;
-            const lineMat = new THREE.LineBasicMaterial({
-              color: selectedType === 'feature' ? 0x059669 : 0x1d4ed8,
-            });
+            const colorHex = selectedType === 'feature' ? 0x047857 : 0x1d4ed8;
+            const colorCss = selectedType === 'feature' ? '#047857' : '#1d4ed8';
+            const upVec = new THREE.Vector3(0, 1, 0);
 
-            const wPts = [
-              new THREE.Vector3(-w / 2, h + 0.08, d / 2),
-              new THREE.Vector3(w / 2, h + 0.08, d / 2),
-            ];
-            dimGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(wPts), lineMat));
-            const wSprite = makeTextSprite(
-              `${selEntity.w} мм`,
-              selectedType === 'feature' ? '#047857' : '#1d4ed8',
+            const addAutoGostDim = (
+              a1: THREE.Vector3,
+              a2: THREE.Vector3,
+              b1: THREE.Vector3,
+              b2: THREE.Vector3,
+              extN: THREE.Vector3,
+              textStr: string,
+              textOffset: THREE.Vector3,
+            ) => {
+              const lMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+              const eMat = new THREE.LineBasicMaterial({
+                color: colorHex,
+                depthTest: false,
+                transparent: true,
+                opacity: 0.78,
+              });
+              const mainLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([b1, b2]), lMat);
+              mainLine.renderOrder = 19;
+              mainLine.userData.disposeMaterial = true;
+              const extEnd1 = b1.clone().addScaledVector(extN, 0.024);
+              const extEnd2 = b2.clone().addScaledVector(extN, 0.024);
+              const ext1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a1, extEnd1]), eMat);
+              const ext2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a2, extEnd2]), eMat);
+              ext1.renderOrder = 18;
+              ext2.renderOrder = 18;
+              ext1.userData.disposeMaterial = true;
+              dimGroup.add(mainLine, ext1, ext2);
+
+              const dir = new THREE.Vector3().subVectors(b2, b1).normalize();
+              const arrowGeo = new THREE.ConeGeometry(0.01, 0.044, 8);
+              arrowGeo.translate(0, -0.022, 0);
+              const arrowMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+              const arr2 = new THREE.Mesh(arrowGeo, arrowMat);
+              arr2.position.copy(b2);
+              arr2.quaternion.setFromUnitVectors(upVec, dir);
+              arr2.renderOrder = 20;
+              arr2.userData.disposeMaterial = true;
+              const arr1 = new THREE.Mesh(arrowGeo.clone(), arrowMat);
+              arr1.position.copy(b1);
+              arr1.quaternion.setFromUnitVectors(upVec, dir.clone().negate());
+              arr1.renderOrder = 20;
+              dimGroup.add(arr1, arr2);
+
+              const sp = makeGostDimTextSprite(textStr, colorCss);
+              sp.position.copy(b1).add(b2).multiplyScalar(0.5).add(textOffset);
+              dimGroup.add(sp);
+            };
+
+            addAutoGostDim(
+              new THREE.Vector3(-w / 2, h, d / 2),
+              new THREE.Vector3(w / 2, h, d / 2),
+              new THREE.Vector3(-w / 2, h + 0.085, d / 2),
+              new THREE.Vector3(w / 2, h + 0.085, d / 2),
+              new THREE.Vector3(0, 1, 0),
+              `${selEntity.w}`,
+              new THREE.Vector3(0, 0.038, 0),
             );
-            wSprite.position.set(0, h + 0.14, d / 2);
-            dimGroup.add(wSprite);
 
-            const hPts = [
-              new THREE.Vector3(w / 2 + 0.08, 0, d / 2),
-              new THREE.Vector3(w / 2 + 0.08, h, d / 2),
-            ];
-            dimGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(hPts), lineMat));
-            const hSprite = makeTextSprite(
-              `${selEntity.h} мм`,
-              selectedType === 'feature' ? '#047857' : '#1d4ed8',
+            addAutoGostDim(
+              new THREE.Vector3(w / 2, 0, d / 2),
+              new THREE.Vector3(w / 2, h, d / 2),
+              new THREE.Vector3(w / 2 + 0.085, 0, d / 2),
+              new THREE.Vector3(w / 2 + 0.085, h, d / 2),
+              new THREE.Vector3(1, 0, 0),
+              `${selEntity.h}`,
+              new THREE.Vector3(0.068, 0, 0),
             );
-            hSprite.position.set(w / 2 + 0.24, h / 2, d / 2);
-            dimGroup.add(hSprite);
 
-            const dPts = [
-              new THREE.Vector3(w / 2 + 0.08, 0.02, -d / 2),
-              new THREE.Vector3(w / 2 + 0.08, 0.02, d / 2),
-            ];
-            dimGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(dPts), lineMat));
-            const dSprite = makeTextSprite(`${selEntity.d} мм`, '#0f172a');
-            dSprite.position.set(w / 2 + 0.24, 0.07, 0);
-            dimGroup.add(dSprite);
+            addAutoGostDim(
+              new THREE.Vector3(w / 2, 0.02, -d / 2),
+              new THREE.Vector3(w / 2, 0.02, d / 2),
+              new THREE.Vector3(w / 2 + 0.085, 0.02, -d / 2),
+              new THREE.Vector3(w / 2 + 0.085, 0.02, d / 2),
+              new THREE.Vector3(1, 0, 0),
+              `${selEntity.d}`,
+              new THREE.Vector3(0.068, 0.032, 0),
+            );
 
             dimsGroup.add(dimGroup);
           }
@@ -847,50 +1035,669 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       };
 
       const updateCustomDims = (previewEnd: { x: number; y: number; z: number } | null = null) => {
-        const { customDimensions } = propsRef.current;
+        const { customDimensions, showDimensions } = propsRef.current;
         const eng = engineRef.current;
         disposeGroupChildren(customDimsGroup);
 
-        const drawDim = (
+        const hitCylGeoMat = new THREE.MeshBasicMaterial({ visible: false });
+        const upY = new THREE.Vector3(0, 1, 0);
+
+        const addArrow = (
+          tip: THREE.Vector3,
+          dirUnit: THREE.Vector3,
+          colorHex: number,
+          lenM = 0.044,
+        ) => {
+          const arrowGeo = new THREE.ConeGeometry(lenM * 0.21, lenM, 8);
+          arrowGeo.translate(0, -lenM * 0.5, 0);
+          const arrowMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+          const m = new THREE.Mesh(arrowGeo, arrowMat);
+          m.position.copy(tip);
+          m.quaternion.setFromUnitVectors(upY, dirUnit);
+          m.renderOrder = 20;
+          m.userData.disposeMaterial = true;
+          customDimsGroup.add(m);
+        };
+
+        const addHitCylinder = (a: THREE.Vector3, b: THREE.Vector3, dimId?: string) => {
+          if (!dimId) return;
+          const segVec = new THREE.Vector3().subVectors(b, a);
+          const segLen = segVec.length();
+          if (segLen < 0.01) return;
+          const hitCyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.04, 0.04, segLen, 6),
+            hitCylGeoMat,
+          );
+          hitCyl.position.addVectors(a, b).multiplyScalar(0.5);
+          hitCyl.quaternion.setFromUnitVectors(upY, segVec.normalize());
+          hitCyl.userData.customDimId = dimId;
+          customDimsGroup.add(hitCyl);
+        };
+
+        const computeTextLiftDir = (dir: THREE.Vector3): THREE.Vector3 => {
+          // Match 2D GOST: horizontal text sits UP (+Y), vertical text sits LEFT (-X / camera-left)
+          const cam = eng?.activeCam;
+          if (Math.abs(dir.y) > 0.72) {
+            if (cam) {
+              const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+              const left = camRight.clone().negate();
+              left.y = 0;
+              if (left.lengthSq() > 0.01) return left.normalize().multiplyScalar(0.062);
+            }
+            return new THREE.Vector3(-0.062, 0, 0);
+          }
+          return new THREE.Vector3(0, 0.036, 0);
+        };
+
+        const drawGostLinear = (
           p1: { x: number; y: number; z: number },
           p2: { x: number; y: number; z: number },
           colorHex: number,
-          badgeBg: string,
+          colorCss: string,
+          offsetVec?: { x: number; y: number; z: number },
+          offsetMm = 0,
+          customText?: string,
+          dimId?: string,
+          isSelected = false,
         ) => {
-          const v1 = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M + 0.015, p1.z * MM_TO_M);
-          const v2 = new THREE.Vector3(p2.x * MM_TO_M, p2.y * MM_TO_M + 0.015, p2.z * MM_TO_M);
+          const raw1 = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M, p1.z * MM_TO_M);
+          const raw2 = new THREE.Vector3(p2.x * MM_TO_M, p2.y * MM_TO_M, p2.z * MM_TO_M);
           const distMm = Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z));
           if (distMm < 2) return;
+
+          const offVecM = offsetVec
+            ? new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z)
+                .normalize()
+                .multiplyScalar(offsetMm * MM_TO_M)
+            : new THREE.Vector3();
+
+          const v1 = raw1.clone().add(offVecM);
+          const v2 = raw2.clone().add(offVecM);
+          const segVec = new THREE.Vector3().subVectors(v2, v1);
+          const segLenM = segVec.length();
+          if (segLenM < 0.002) return;
+          const uDir = segVec.clone().normalize();
 
           const mat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
           const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([v1, v2]), mat);
           line.renderOrder = 19;
+          line.userData.disposeMaterial = true;
           customDimsGroup.add(line);
 
-          // Endpoint ticks
-          const tickGeo = new THREE.SphereGeometry(0.018, 10, 10);
-          const tickMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
-          const m1 = new THREE.Mesh(tickGeo, tickMat);
-          m1.position.copy(v1);
-          const m2 = new THREE.Mesh(tickGeo, tickMat);
-          m2.position.copy(v2);
-          m1.renderOrder = 20;
-          m2.renderOrder = 20;
-          customDimsGroup.add(m1, m2);
+          if (isSelected) {
+            const hlMat = new THREE.LineBasicMaterial({
+              color: 0xfb923c,
+              depthTest: false,
+              transparent: true,
+              opacity: 0.45,
+            });
+            const hlOff = new THREE.Vector3(0, 0.005, 0);
+            const hl = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([v1.clone().add(hlOff), v2.clone().add(hlOff)]),
+              hlMat,
+            );
+            hl.renderOrder = 18;
+            hl.userData.disposeMaterial = true;
+            customDimsGroup.add(hl);
+          }
 
-          const mid = new THREE.Vector3().addVectors(v1, v2).multiplyScalar(0.5);
-          mid.y += 0.06;
-          const sprite = makeTextSprite(`${distMm} мм`, badgeBg);
+          if (offVecM.lengthSq() > 1e-5) {
+            const extMat = new THREE.LineBasicMaterial({
+              color: colorHex,
+              depthTest: false,
+              transparent: true,
+              opacity: 0.78,
+            });
+            const protrude = offVecM.clone().normalize().multiplyScalar(0.024);
+            const ext1 = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([raw1, v1.clone().add(protrude)]),
+              extMat,
+            );
+            const ext2 = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([raw2, v2.clone().add(protrude)]),
+              extMat,
+            );
+            ext1.renderOrder = 18;
+            ext2.renderOrder = 18;
+            ext1.userData.disposeMaterial = true;
+            customDimsGroup.add(ext1, ext2);
+          }
+
+          // Sharp GOST arrowheads (pointing outward for normal spans, inward outside if very short)
+          const outsideText = segLenM < 0.095;
+          if (!outsideText) {
+            addArrow(v1, uDir.clone().negate(), colorHex);
+            addArrow(v2, uDir, colorHex);
+          } else {
+            addArrow(v1, uDir, colorHex, 0.036);
+            addArrow(v2, uDir.clone().negate(), colorHex, 0.036);
+            const tailEnd = v2.clone().addScaledVector(uDir, 0.12);
+            const tailLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([v2, tailEnd]),
+              mat.clone(),
+            );
+            tailLine.renderOrder = 19;
+            tailLine.userData.disposeMaterial = true;
+            customDimsGroup.add(tailLine);
+          }
+
+          addHitCylinder(v1, v2, dimId);
+
+          const lift = computeTextLiftDir(uDir);
+          const mid = outsideText
+            ? v2.clone().addScaledVector(uDir, 0.072).add(lift)
+            : v1.clone().add(v2).multiplyScalar(0.5).add(lift);
+          const label = customText || `${distMm}`;
+          const sprite = makeGostDimTextSprite(label, colorCss);
           sprite.position.copy(mid);
+          if (dimId) sprite.userData.customDimId = dimId;
           customDimsGroup.add(sprite);
         };
 
-        for (const d of customDimensions) {
-          drawDim(d.p1, d.p2, 0xea580c, '#c2410c');
+        const drawGostChain = (
+          pts: Array<{ x: number; y: number; z: number }>,
+          colorHex: number,
+          colorCss: string,
+          offsetVec?: { x: number; y: number; z: number },
+          offsetMm = 0,
+          dimId?: string,
+        ) => {
+          if (pts.length < 2) return;
+          const p0 = new THREE.Vector3(pts[0].x * MM_TO_M, pts[0].y * MM_TO_M, pts[0].z * MM_TO_M);
+          const pLast = new THREE.Vector3(
+            pts[pts.length - 1].x * MM_TO_M,
+            pts[pts.length - 1].y * MM_TO_M,
+            pts[pts.length - 1].z * MM_TO_M,
+          );
+          const refVec = new THREE.Vector3().subVectors(pLast, p0);
+          const uDir =
+            refVec.lengthSq() > 1e-6
+              ? refVec.clone().normalize()
+              : new THREE.Vector3(1, 0, 0);
+          const offVecM = offsetVec
+            ? new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z)
+                .normalize()
+                .multiplyScalar(offsetMm * MM_TO_M)
+            : new THREE.Vector3();
+          const lineOrigin = p0.clone().add(offVecM);
+
+          const proj = pts.map((pt) => {
+            const raw = new THREE.Vector3(pt.x * MM_TO_M, pt.y * MM_TO_M, pt.z * MM_TO_M);
+            const t = new THREE.Vector3().subVectors(raw, p0).dot(uDir);
+            return {
+              pt,
+              raw,
+              onLine: lineOrigin.clone().addScaledVector(uDir, t),
+            };
+          });
+
+          if (offVecM.lengthSq() > 1e-5) {
+            const extMat = new THREE.LineBasicMaterial({
+              color: colorHex,
+              depthTest: false,
+              transparent: true,
+              opacity: 0.78,
+            });
+            const extNorm = offVecM.clone().normalize().multiplyScalar(0.024);
+            proj.forEach((pp, i) => {
+              const extLine = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([pp.raw, pp.onLine.clone().add(extNorm)]),
+                extMat,
+              );
+              extLine.renderOrder = 18;
+              if (i === 0) extLine.userData.disposeMaterial = true;
+              customDimsGroup.add(extLine);
+            });
+          }
+
+          const lineMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+          const lift = computeTextLiftDir(uDir);
+          for (let i = 0; i < proj.length - 1; i++) {
+            const a = proj[i];
+            const b = proj[i + 1];
+            const distMm = Math.round(
+              Math.hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y, b.pt.z - a.pt.z),
+            );
+            if (distMm < 2) continue;
+            const seg = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([a.onLine, b.onLine]),
+              lineMat.clone(),
+            );
+            seg.renderOrder = 19;
+            seg.userData.disposeMaterial = true;
+            customDimsGroup.add(seg);
+            const segDir = new THREE.Vector3().subVectors(b.onLine, a.onLine).normalize();
+            addArrow(a.onLine, segDir.clone().negate(), colorHex);
+            addArrow(b.onLine, segDir, colorHex);
+            addHitCylinder(a.onLine, b.onLine, dimId);
+
+            const sp = makeGostDimTextSprite(`${distMm}`, colorCss);
+            sp.position.copy(a.onLine).add(b.onLine).multiplyScalar(0.5).add(lift);
+            if (dimId) sp.userData.customDimId = dimId;
+            customDimsGroup.add(sp);
+          }
+        };
+
+        const drawGostBaseline = (
+          pts: Array<{ x: number; y: number; z: number }>,
+          colorHex: number,
+          colorCss: string,
+          offsetVec?: { x: number; y: number; z: number },
+          offsetMm = 60,
+          dimId?: string,
+        ) => {
+          if (pts.length < 2) return;
+          const p0 = new THREE.Vector3(pts[0].x * MM_TO_M, pts[0].y * MM_TO_M, pts[0].z * MM_TO_M);
+          const pLast = new THREE.Vector3(
+            pts[pts.length - 1].x * MM_TO_M,
+            pts[pts.length - 1].y * MM_TO_M,
+            pts[pts.length - 1].z * MM_TO_M,
+          );
+          const refVec = new THREE.Vector3().subVectors(pLast, p0);
+          const uDir =
+            refVec.lengthSq() > 1e-6
+              ? refVec.clone().normalize()
+              : new THREE.Vector3(1, 0, 0);
+          const offVecM = offsetVec
+            ? new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z)
+                .normalize()
+                .multiplyScalar(offsetMm * MM_TO_M)
+            : new THREE.Vector3();
+          const lineOrigin = p0.clone().add(offVecM);
+
+          const proj = pts.map((pt) => {
+            const raw = new THREE.Vector3(pt.x * MM_TO_M, pt.y * MM_TO_M, pt.z * MM_TO_M);
+            const t = new THREE.Vector3().subVectors(raw, p0).dot(uDir);
+            return {
+              pt,
+              raw,
+              onLine: lineOrigin.clone().addScaledVector(uDir, t),
+            };
+          });
+
+          const first = proj[0];
+          const last = proj[proj.length - 1];
+          const lineMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+          const sharedLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([first.onLine, last.onLine]),
+            lineMat,
+          );
+          sharedLine.renderOrder = 19;
+          sharedLine.userData.disposeMaterial = true;
+          customDimsGroup.add(sharedLine);
+          addHitCylinder(first.onLine, last.onLine, dimId);
+
+          if (offVecM.lengthSq() > 1e-5) {
+            const extMat = new THREE.LineBasicMaterial({
+              color: colorHex,
+              depthTest: false,
+              transparent: true,
+              opacity: 0.78,
+            });
+            const extNorm = offVecM.clone().normalize().multiplyScalar(0.024);
+            proj.forEach((pp, i) => {
+              const ext = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([pp.raw, pp.onLine.clone().add(extNorm)]),
+                extMat,
+              );
+              ext.renderOrder = 18;
+              if (i === 0) ext.userData.disposeMaterial = true;
+              customDimsGroup.add(ext);
+            });
+          }
+
+          // Hollow zero datum marker + "0"
+          const zeroGeo = new THREE.SphereGeometry(0.014, 10, 10);
+          const zeroMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+          const zeroMesh = new THREE.Mesh(zeroGeo, zeroMat);
+          zeroMesh.position.copy(first.onLine);
+          zeroMesh.renderOrder = 21;
+          zeroMesh.userData.disposeMaterial = true;
+          customDimsGroup.add(zeroMesh);
+
+          const lift = computeTextLiftDir(uDir);
+          const zeroSp = makeGostDimTextSprite('0', colorCss, 0.9);
+          zeroSp.position.copy(first.onLine).add(lift);
+          customDimsGroup.add(zeroSp);
+
+          for (let i = 1; i < proj.length; i++) {
+            const pp = proj[i];
+            const sVec = new THREE.Vector3().subVectors(pp.onLine, first.onLine);
+            if (sVec.lengthSq() < 1e-6) continue;
+            const sDir = sVec.normalize();
+            addArrow(pp.onLine, sDir, colorHex);
+            const val = Math.round(
+              Math.hypot(
+                pp.pt.x - first.pt.x,
+                pp.pt.y - first.pt.y,
+                pp.pt.z - first.pt.z,
+              ),
+            );
+            const sp = makeGostDimTextSprite(`${val}`, colorCss);
+            sp.position.copy(pp.onLine).addScaledVector(sDir, -0.052).add(lift);
+            if (dimId) sp.userData.customDimId = dimId;
+            customDimsGroup.add(sp);
+          }
+        };
+
+        const drawGostRadialOrDiameter = (
+          p1: { x: number; y: number; z: number },
+          p2: { x: number; y: number; z: number },
+          isDiameter: boolean,
+          colorHex: number,
+          colorCss: string,
+          customText?: string,
+          dimId?: string,
+        ) => {
+          const c = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M, p1.z * MM_TO_M);
+          const rim = new THREE.Vector3(p2.x * MM_TO_M, p2.y * MM_TO_M, p2.z * MM_TO_M);
+          const dVec = new THREE.Vector3().subVectors(rim, c);
+          const rM = dVec.length();
+          if (rM < 0.004) return;
+          const u = dVec.clone().normalize();
+          const distMm = Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z));
+          const label = customText
+            ? customText.replace(/\s*мм$/i, '')
+            : isDiameter
+              ? `Ø${distMm * 2}`
+              : `R${distMm}`;
+
+          const lineMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+          const camRight = eng?.activeCam
+            ? new THREE.Vector3(1, 0, 0).applyQuaternion(eng.activeCam.quaternion)
+            : new THREE.Vector3(1, 0, 0);
+          camRight.y = 0;
+          if (camRight.lengthSq() < 0.01) camRight.set(1, 0, 0);
+          camRight.normalize();
+          const shelfSign = u.dot(camRight) >= 0 ? 1 : -1;
+          const shelfDir = camRight.clone().multiplyScalar(shelfSign);
+
+          if (!isDiameter) {
+            const cDot = new THREE.Mesh(
+              new THREE.SphereGeometry(0.01, 8, 8),
+              new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false }),
+            );
+            cDot.position.copy(c);
+            cDot.renderOrder = 20;
+            cDot.userData.disposeMaterial = true;
+            customDimsGroup.add(cDot);
+
+            const tipEnd = rM < 0.09 ? rim.clone().addScaledVector(u, 0.09) : rim.clone();
+            const shelfEnd = tipEnd.clone().addScaledVector(shelfDir, 0.14);
+            const rLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([c, tipEnd, shelfEnd]),
+              lineMat,
+            );
+            rLine.renderOrder = 19;
+            rLine.userData.disposeMaterial = true;
+            customDimsGroup.add(rLine);
+            addArrow(rim, u, colorHex);
+            addHitCylinder(c, tipEnd, dimId);
+            addHitCylinder(tipEnd, shelfEnd, dimId);
+
+            const sp = makeGostDimTextSprite(label, colorCss);
+            sp.position.copy(tipEnd).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
+            if (dimId) sp.userData.customDimId = dimId;
+            customDimsGroup.add(sp);
+          } else {
+            const opp = c.clone().sub(dVec);
+            const leadEnd = rim.clone().addScaledVector(u, 0.08);
+            const shelfEnd = leadEnd.clone().addScaledVector(shelfDir, 0.15);
+
+            // Dashed reference circle perpendicular to view/plane
+            const perpA = u.clone();
+            const tmp = Math.abs(perpA.y) < 0.85 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+            const perpB = new THREE.Vector3().crossVectors(perpA, tmp).normalize();
+            const circPts: THREE.Vector3[] = [];
+            for (let s = 0; s <= 40; s++) {
+              const ang = (s / 40) * Math.PI * 2;
+              circPts.push(
+                c
+                  .clone()
+                  .addScaledVector(perpA, Math.cos(ang) * rM)
+                  .addScaledVector(perpB, Math.sin(ang) * rM),
+              );
+            }
+            const circLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(circPts),
+              new THREE.LineDashedMaterial({
+                color: colorHex,
+                dashSize: 0.025,
+                gapSize: 0.018,
+                transparent: true,
+                opacity: 0.48,
+                depthTest: false,
+              }),
+            );
+            circLine.computeLineDistances();
+            circLine.renderOrder = 18;
+            circLine.userData.disposeMaterial = true;
+            customDimsGroup.add(circLine);
+
+            const dLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([opp, leadEnd, shelfEnd]),
+              lineMat,
+            );
+            dLine.renderOrder = 19;
+            dLine.userData.disposeMaterial = true;
+            customDimsGroup.add(dLine);
+            addArrow(rim, u, colorHex);
+            addArrow(opp, u.clone().negate(), colorHex);
+            addHitCylinder(opp, leadEnd, dimId);
+            addHitCylinder(leadEnd, shelfEnd, dimId);
+
+            const sp = makeGostDimTextSprite(label, colorCss);
+            sp.position.copy(leadEnd).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
+            if (dimId) sp.userData.customDimId = dimId;
+            customDimsGroup.add(sp);
+          }
+        };
+
+        const drawGostCallout = (
+          p1: { x: number; y: number; z: number },
+          colorHex: number,
+          colorCss: string,
+          offsetVec?: { x: number; y: number; z: number },
+          offsetMm = 140,
+          customText?: string,
+          dimId?: string,
+        ) => {
+          const anchor = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M, p1.z * MM_TO_M);
+          const offDir = offsetVec
+            ? new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z).normalize()
+            : new THREE.Vector3(1, 0.3, 0).normalize();
+          const elbow = anchor.clone().addScaledVector(offDir, Math.max(40, offsetMm) * MM_TO_M);
+          const shelfHorizSign = offDir.x >= -0.05 ? 1 : -1;
+          const shelfEnd = elbow.clone().add(new THREE.Vector3(shelfHorizSign * 0.13, 0, 0));
+
+          const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.011, 8, 8),
+            new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false }),
+          );
+          dot.position.copy(anchor);
+          dot.renderOrder = 20;
+          dot.userData.disposeMaterial = true;
+          customDimsGroup.add(dot);
+
+          const cMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+          const cLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([anchor, elbow, shelfEnd]),
+            cMat,
+          );
+          cLine.renderOrder = 19;
+          cLine.userData.disposeMaterial = true;
+          customDimsGroup.add(cLine);
+
+          addHitCylinder(anchor, elbow, dimId);
+          addHitCylinder(elbow, shelfEnd, dimId);
+
+          const sp = makeGostDimTextSprite(customText || '16', colorCss);
+          sp.position.copy(elbow).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
+          if (dimId) sp.userData.customDimId = dimId;
+          customDimsGroup.add(sp);
+        };
+
+        const activeDimId = selectedDimIdRef.current;
+
+        if (showDimensions) {
+          for (const d of customDimensions) {
+            const isSel = activeDimId === d.id;
+            const colorHex = isSel ? 0xea580c : 0x1d4ed8;
+            const colorCss = isSel ? '#ea580c' : '#1d4ed8';
+
+            if (d.kind === 'callout') {
+              drawGostCallout(d.p1, colorHex, colorCss, d.offsetVec, d.offsetMm ?? 140, d.customText, d.id);
+              continue;
+            }
+
+            if (d.kind === 'radial' || d.kind === 'diameter') {
+              drawGostRadialOrDiameter(
+                d.p1,
+                d.p2,
+                d.kind === 'diameter',
+                colorHex,
+                colorCss,
+                d.customText,
+                d.id,
+              );
+              continue;
+            }
+
+            if (d.points && d.points.length >= 2) {
+              if (d.kind === 'baseline') {
+                drawGostBaseline(d.points, colorHex, colorCss, d.offsetVec, d.offsetMm ?? 60, d.id);
+              } else {
+                drawGostChain(d.points, colorHex, colorCss, d.offsetVec, d.offsetMm ?? 0, d.id);
+              }
+              continue;
+            }
+
+            drawGostLinear(
+              d.p1,
+              d.p2,
+              colorHex,
+              colorCss,
+              d.offsetVec,
+              d.offsetMm ?? 0,
+              d.customText?.replace(/\s*мм$/i, ''),
+              d.id,
+              isSel,
+            );
+          }
         }
 
-        if (eng?.dimStartPoint && previewEnd) {
-          drawDim(eng.dimStartPoint, previewEnd, 0x2563eb, '#1d4ed8');
+        // Live drafts & previews
+        if (eng) {
+          const activeMode = propsRef.current.dimToolMode ?? 'linear';
+          if (eng.dimStartPoint && eng.dimEndPoint) {
+            drawGostLinear(
+              eng.dimStartPoint,
+              eng.dimEndPoint,
+              0xea580c,
+              '#ea580c',
+              eng.dimOffsetVec ?? undefined,
+              eng.dimOffsetMm,
+            );
+          } else if (eng.dimChainPts.length > 0 && previewEnd) {
+            const pts = [...eng.dimChainPts, previewEnd];
+            if (activeMode === 'baseline') {
+              drawGostBaseline(
+                pts,
+                0xea580c,
+                '#ea580c',
+                eng.dimOffsetVec ?? undefined,
+                eng.dimOffsetMm || 60,
+              );
+            } else {
+              drawGostChain(
+                pts,
+                0xea580c,
+                '#ea580c',
+                eng.dimOffsetVec ?? undefined,
+                eng.dimOffsetMm,
+              );
+            }
+          } else if (eng.dimStartPoint && previewEnd) {
+            if (activeMode === 'radial' || activeMode === 'diameter') {
+              drawGostRadialOrDiameter(
+                eng.dimStartPoint,
+                previewEnd,
+                activeMode === 'diameter',
+                0xea580c,
+                '#ea580c',
+              );
+            } else {
+              drawGostLinear(
+                eng.dimStartPoint,
+                previewEnd,
+                0xea580c,
+                '#ea580c',
+                eng.dimOffsetVec ?? undefined,
+                eng.dimOffsetMm,
+              );
+            }
+          }
+
+          if (eng.rapidOverallPreview) {
+            const rp = eng.rapidOverallPreview;
+            drawGostLinear(rp.p1, rp.p2, 0xea580c, '#ea580c', rp.offsetVec, rp.offsetMm);
+          }
+
+          if (eng.rapidInteriorPreview) {
+            const ri = eng.rapidInteriorPreview;
+            const probeMat = new THREE.LineDashedMaterial({
+              color: 0xea580c,
+              dashSize: 0.024,
+              gapSize: 0.014,
+              depthTest: false,
+            });
+            const probeLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(
+                  ri.probeStart.x * MM_TO_M,
+                  ri.probeStart.y * MM_TO_M,
+                  ri.probeStart.z * MM_TO_M,
+                ),
+                new THREE.Vector3(
+                  ri.probeEnd.x * MM_TO_M,
+                  ri.probeEnd.y * MM_TO_M,
+                  ri.probeEnd.z * MM_TO_M,
+                ),
+              ]),
+              probeMat,
+            );
+            probeLine.computeLineDistances();
+            probeLine.renderOrder = 21;
+            probeLine.userData.disposeMaterial = true;
+            customDimsGroup.add(probeLine);
+
+            // Render each gapped clear-space dimension along ONE line with breaks at shelves/dividers
+            for (const seg of ri.segments) {
+              drawGostLinear(seg.p1, seg.p2, 0x1d4ed8, '#1d4ed8', ri.offsetVec, 22);
+            }
+            if (ri.liveTail) {
+              drawGostLinear(
+                ri.liveTail.p1,
+                ri.liveTail.p2,
+                0xea580c,
+                '#ea580c',
+                ri.offsetVec,
+                22,
+              );
+            }
+          }
+
+          // Smooth sequential cascade animation for row-level chain dimensions
+          if (eng.cascadeAnims.length > 0) {
+            const now = performance.now();
+            for (const anim of eng.cascadeAnims) {
+              if (now < anim.startTime) continue;
+              const t = Math.min(1, (now - anim.startTime) / anim.duration);
+              const eased = 1 - Math.pow(1 - t, 3);
+              const curOff = Math.max(8, Math.round(anim.targetOffsetMm * eased));
+              drawGostLinear(anim.p1, anim.p2, 0x2563eb, '#2563eb', anim.offsetVec, curOff);
+            }
+          }
         }
 
         requestRender();
@@ -967,10 +1774,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         if (!section.enabled) {
           sharedSectionClipPlanes[0].set(new THREE.Vector3(0, 1, 0), 1e6);
           sectionShaderUniforms.uLocalCutEnabled.value = 0;
+          sectionShaderUniforms.uSectionAnyEnabled.value = 0;
           requestRender();
           return;
         }
 
+        sectionShaderUniforms.uSectionAnyEnabled.value = 1;
         const noopRay = () => {};
 
         if (section.mode === 'plane') {
@@ -1335,6 +2144,207 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             addContoursFrom(modulesGroup);
             addContoursFrom(featuresGroup);
           }
+
+          // Cross-section hatching & crisp cut edges along the local cutaway boundary!
+          const buildLocalCutHatchForMesh = (mesh: THREE.Mesh) => {
+            const dims = mesh.userData.boxDimsMm as { w: number; h: number; d: number } | undefined;
+            if (!dims) return;
+            const hx = dims.w * 0.5 * MM_TO_M;
+            const hy = dims.h * 0.5 * MM_TO_M;
+            const hz = dims.d * 0.5 * MM_TO_M;
+            const meshCenter = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld);
+            const boxR = Math.hypot(hx, hy, hz);
+            if (meshCenter.distanceTo(centerM) > boxR + radiusM + 0.02) return;
+
+            if (section.localShape === 'box') {
+              // 6 inward-facing cube faces
+              const faces: Array<{ pt: THREE.Vector3; n: THREE.Vector3 }> = [
+                { pt: new THREE.Vector3(centerM.x - radiusM, centerM.y, centerM.z), n: new THREE.Vector3(1, 0, 0) },
+                { pt: new THREE.Vector3(centerM.x + radiusM, centerM.y, centerM.z), n: new THREE.Vector3(-1, 0, 0) },
+                { pt: new THREE.Vector3(centerM.x, centerM.y - radiusM, centerM.z), n: new THREE.Vector3(0, 1, 0) },
+                { pt: new THREE.Vector3(centerM.x, centerM.y + radiusM, centerM.z), n: new THREE.Vector3(0, -1, 0) },
+                { pt: new THREE.Vector3(centerM.x, centerM.y, centerM.z - radiusM), n: new THREE.Vector3(0, 0, 1) },
+                { pt: new THREE.Vector3(centerM.x, centerM.y, centerM.z + radiusM), n: new THREE.Vector3(0, 0, -1) },
+              ];
+
+              const corners: THREE.Vector3[] = [];
+              for (const [sx, sy, sz] of LOCAL_BOX_CORNERS) {
+                corners.push(new THREE.Vector3(sx * hx, sy * hy, sz * hz).applyMatrix4(mesh.matrixWorld));
+              }
+
+              for (let fi = 0; fi < faces.length; fi++) {
+                const face = faces[fi];
+                const dists = corners.map((c) => c.clone().sub(face.pt).dot(face.n));
+                const hits: THREE.Vector3[] = [];
+                const pushUnique = (pt: THREE.Vector3) => {
+                  for (const ex of hits) {
+                    if (ex.distanceToSquared(pt) < 1e-7) return;
+                  }
+                  hits.push(pt);
+                };
+                for (const [ia, ib] of LOCAL_BOX_EDGES) {
+                  const da = dists[ia];
+                  const db = dists[ib];
+                  if (Math.abs(da) < 1e-4) pushUnique(corners[ia].clone());
+                  if (Math.abs(db) < 1e-4) pushUnique(corners[ib].clone());
+                  if ((da > 1e-4 && db < -1e-4) || (da < -1e-4 && db > 1e-4)) {
+                    const t = da / (da - db);
+                    pushUnique(new THREE.Vector3().lerpVectors(corners[ia], corners[ib], t));
+                  }
+                }
+                if (hits.length < 3) continue;
+
+                const refAx = Math.abs(face.n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+                const tanT = new THREE.Vector3().crossVectors(face.n, refAx).normalize();
+                const tanB = new THREE.Vector3().crossVectors(face.n, tanT).normalize();
+                const centroid = new THREE.Vector3();
+                for (const h of hits) centroid.add(h);
+                centroid.divideScalar(hits.length);
+
+                let polyMm = hits
+                  .map((h) => {
+                    const rel = h.clone().sub(centroid);
+                    return { h, angle: Math.atan2(rel.dot(tanB), rel.dot(tanT)) };
+                  })
+                  .sort((a, b) => a.angle - b.angle)
+                  .map((item) => ({
+                    x: item.h.x * M_TO_MM,
+                    y: item.h.y * M_TO_MM,
+                    z: item.h.z * M_TO_MM,
+                  }));
+
+                for (let oi = 0; oi < faces.length; oi++) {
+                  if (oi === fi) continue;
+                  const oface = faces[oi];
+                  polyMm = clipPolygonByHalfSpace(
+                    polyMm,
+                    { x: oface.pt.x * M_TO_MM, y: oface.pt.y * M_TO_MM, z: oface.pt.z * M_TO_MM },
+                    { x: oface.n.x, y: oface.n.y, z: oface.n.z },
+                  );
+                  if (polyMm.length < 3) break;
+                }
+                if (polyMm.length < 3) continue;
+
+                const polyM = polyMm.map((v) =>
+                  new THREE.Vector3(v.x * MM_TO_M, v.y * MM_TO_M, v.z * MM_TO_M).addScaledVector(
+                    face.n,
+                    0.0007,
+                  ),
+                );
+                if (renderMode !== 'wireframe') {
+                  const positions: number[] = [];
+                  const uvs: number[] = [];
+                  for (let i = 1; i < polyM.length - 1; i++) {
+                    for (const p of [polyM[0], polyM[i], polyM[i + 1]]) {
+                      positions.push(p.x, p.y, p.z);
+                      uvs.push(p.dot(tanT) * 4.2, p.dot(tanB) * 4.2);
+                    }
+                  }
+                  const capGeo = new THREE.BufferGeometry();
+                  capGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                  capGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+                  capGeo.computeVertexNormals();
+                  const capMesh = new THREE.Mesh(capGeo, hatchCapMat);
+                  capMesh.raycast = noopRay;
+                  capMesh.renderOrder = 5;
+                  sectionCapGroup.add(capMesh);
+                }
+                const loop = new THREE.LineLoop(
+                  new THREE.BufferGeometry().setFromPoints(polyM),
+                  hatchOutlineMat,
+                );
+                loop.raycast = noopRay;
+                loop.renderOrder = 6;
+                sectionCapGroup.add(loop);
+              }
+            } else {
+              // Sphere or Cylinder OBB-clipped 45-deg cross-section hatch surface
+              const invMat = mesh.matrixWorld.clone().invert();
+              const capShaderMat = new THREE.ShaderMaterial({
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+                uniforms: {
+                  uBoxInvMat: { value: invMat },
+                  uHalfExtents: { value: new THREE.Vector3(hx, hy, hz) },
+                  uWireframeOnly: { value: renderMode === 'wireframe' ? 1.0 : 0.0 },
+                },
+                vertexShader: `
+                  varying vec3 vWorldPos;
+                  void main() {
+                    vec4 wp = modelMatrix * vec4(position, 1.0);
+                    vWorldPos = wp.xyz;
+                    gl_Position = projectionMatrix * viewMatrix * wp;
+                  }
+                `,
+                fragmentShader: `
+                  uniform mat4 uBoxInvMat;
+                  uniform vec3 uHalfExtents;
+                  uniform float uWireframeOnly;
+                  varying vec3 vWorldPos;
+                  void main() {
+                    vec3 localP = (uBoxInvMat * vec4(vWorldPos, 1.0)).xyz;
+                    vec3 d = uHalfExtents - abs(localP);
+                    float minD = min(min(d.x, d.y), d.z);
+                    if (minD < -0.0005) discard;
+                    float edge = step(minD, 0.0024);
+                    if (uWireframeOnly > 0.5) {
+                      if (edge < 0.5) discard;
+                      gl_FragColor = vec4(0.06, 0.09, 0.16, 1.0);
+                      return;
+                    }
+                    float diag = fract((vWorldPos.x + vWorldPos.y + vWorldPos.z) * 28.0);
+                    float hatch = step(diag, 0.22);
+                    vec3 col = mix(vec3(0.95, 0.96, 0.98), vec3(0.08, 0.14, 0.24), max(hatch, edge));
+                    gl_FragColor = vec4(col, 1.0);
+                  }
+                `,
+              });
+
+              const addCapPart = (geo: THREE.BufferGeometry, pos: THREE.Vector3, rotX = 0) => {
+                const cap = new THREE.Mesh(geo, capShaderMat);
+                cap.position.copy(pos);
+                if (rotX !== 0) cap.rotation.x = rotX;
+                cap.raycast = noopRay;
+                cap.renderOrder = 5;
+                cap.userData.disposeMaterial = true;
+                sectionCapGroup.add(cap);
+              };
+
+              if (section.localShape === 'sphere') {
+                addCapPart(new THREE.SphereGeometry(radiusM, 28, 20), centerM);
+              } else {
+                addCapPart(new THREE.CylinderGeometry(radiusM, radiusM, radiusM * 2, 32, 1, true), centerM);
+                addCapPart(
+                  new THREE.CircleGeometry(radiusM, 32),
+                  new THREE.Vector3(centerM.x, centerM.y + radiusM, centerM.z),
+                  -Math.PI / 2,
+                );
+                addCapPart(
+                  new THREE.CircleGeometry(radiusM, 32),
+                  new THREE.Vector3(centerM.x, centerM.y - radiusM, centerM.z),
+                  Math.PI / 2,
+                );
+              }
+            }
+          };
+
+          const collectLocalCutFromGroup = (parent: THREE.Group) => {
+            parent.updateMatrixWorld(true);
+            for (const grp of parent.children) {
+              if (!grp.visible) continue;
+              grp.traverse((obj) => {
+                const m = obj as THREE.Mesh;
+                if (m.isMesh && m.userData.boxDimsMm) {
+                  buildLocalCutHatchForMesh(m);
+                }
+              });
+            }
+          };
+
+          collectLocalCutFromGroup(modulesGroup);
+          collectLocalCutFromGroup(featuresGroup);
         }
 
         requestRender();
@@ -1444,6 +2454,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         ghostMesh,
         dimCursorMesh,
         dimStartPoint: null,
+        dimEndPoint: null,
+        dimOffsetVec: null,
+        dimOffsetMm: 0,
+        dimOffsetLocked: false,
+        dimChainPts: [],
+        rapidOverallPreview: null,
+        rapidInteriorPreview: null,
+        cascadeAnims: [],
+        cascadeRafId: 0,
+        rapidDrag: null,
+        dimSlideDrag: null,
         moduleMeshes,
         featureMeshes,
         isSoftwareGl,
@@ -1484,6 +2505,19 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       };
 
+      const findHitDimId = (clientX: number, clientY: number): string | null => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        updatePointerNdc(clientX, clientY);
+        raycaster.setFromCamera(pointerNdc, eng.activeCam);
+        const hits = raycaster.intersectObjects(eng.customDimsGroup.children, true);
+        for (const h of hits) {
+          const did = h.object.userData?.customDimId as string | undefined;
+          if (did) return did;
+        }
+        return null;
+      };
+
       const findHitEntity = (clientX: number, clientY: number) => {
         const eng = engineRef.current;
         if (!eng) return null;
@@ -1496,8 +2530,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
         if (hits.length === 0) return null;
 
-        const firstMesh = hits[0].object as THREE.Mesh;
+        const firstHit = hits[0];
+        const firstMesh = firstHit.object as THREE.Mesh;
         const partRole = (firstMesh.userData.partRole as 'body' | 'front' | 'top' | 'hardware') ?? 'front';
+
+        const worldNormal = new THREE.Vector3(0, 0, 1);
+        if (firstHit.face) {
+          const nMat = new THREE.Matrix3().getNormalMatrix(firstMesh.matrixWorld);
+          worldNormal.copy(firstHit.face.normal).applyMatrix3(nMat).normalize();
+        }
 
         let obj: THREE.Object3D | null = firstMesh;
         while (obj && !obj.userData.moduleId && !obj.userData.featureId) {
@@ -1510,7 +2551,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             entityType: 'module' as const,
             entityId: obj.userData.moduleId as string,
             partRole,
-            point: hits[0].point.clone(),
+            point: firstHit.point.clone(),
+            normal: worldNormal,
           };
         }
         if (obj.userData.featureId) {
@@ -1518,7 +2560,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             entityType: 'feature' as const,
             entityId: obj.userData.featureId as string,
             partRole,
-            point: hits[0].point.clone(),
+            point: firstHit.point.clone(),
+            normal: worldNormal,
           };
         }
         return null;
@@ -1539,9 +2582,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           )
           .filter((h) => (h.object as THREE.Mesh).isMesh);
 
-        let rawPt = new THREE.Vector3();
+        const rawPt = new THREE.Vector3();
+        let hitRoomOrMesh = false;
         if (hits.length > 0) {
           rawPt.copy(hits[0].point);
+          hitRoomOrMesh = true;
         } else if (!raycaster.ray.intersectPlane(floorPlane, rawPt)) {
           return null;
         }
@@ -1550,7 +2595,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         let py = Math.max(0, rawPt.y * M_TO_MM);
         let pz = rawPt.z * M_TO_MM;
 
-        // Collect candidate 3D snap vertices (room corners + module corners)
+        // Collect candidate 3D snap vertices (room corners + module corners & edge midpoints)
         const candidates: Array<{ x: number; y: number; z: number }> = [];
         const poly = getRoomPolygon(propsRef.current.room);
         for (const p of poly) {
@@ -1567,9 +2612,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               }
             }
           }
+          candidates.push({ x: m.x, y: b.minY, z: b.maxZ });
+          candidates.push({ x: m.x, y: b.maxY, z: b.maxZ });
+          candidates.push({ x: m.x, y: m.y + m.h * 0.5, z: m.z });
         }
 
         let bestDist = 110; // 110mm vertex snap radius
+        let snappedToVertex = false;
         for (const c of candidates) {
           const d = Math.hypot(c.x - px, c.y - py, c.z - pz);
           if (d < bestDist) {
@@ -1577,21 +2626,144 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             px = c.x;
             py = c.y;
             pz = c.z;
+            snappedToVertex = true;
           }
         }
 
         const step = propsRef.current.gridStepMm || 10;
-        if (bestDist >= 110) {
+        if (!snappedToVertex) {
           px = Math.round(px / step) * step;
           py = Math.round(py / step) * step;
           pz = Math.round(pz / step) * step;
         }
 
-        return { x: Math.round(px), y: Math.round(py), z: Math.round(pz) };
+        return {
+          x: Math.round(px),
+          y: Math.round(py),
+          z: Math.round(pz),
+          snapped: snappedToVertex || (hitRoomOrMesh && hits[0].object.parent !== eng.roomGroup),
+        };
       };
 
+      const computePerpOffset3D = (
+        p1: { x: number; y: number; z: number },
+        p2: { x: number; y: number; z: number },
+        cursorClientX: number,
+        cursorClientY: number,
+      ): { offsetVec: { x: number; y: number; z: number }; offsetMm: number } => {
+        const eng = engineRef.current;
+        if (!eng) return { offsetVec: { x: 0, y: 1, z: 0 }, offsetMm: 100 };
+        const mid = new THREE.Vector3(
+          ((p1.x + p2.x) * 0.5) * MM_TO_M,
+          ((p1.y + p2.y) * 0.5) * MM_TO_M,
+          ((p1.z + p2.z) * 0.5) * MM_TO_M,
+        );
+        const camDir = new THREE.Vector3();
+        eng.activeCam.getWorldDirection(camDir);
+        const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, mid);
+        updatePointerNdc(cursorClientX, cursorClientY);
+        raycaster.setFromCamera(pointerNdc, eng.activeCam);
+        const ipt = new THREE.Vector3();
+        if (!raycaster.ray.intersectPlane(dragPlane, ipt)) {
+          return { offsetVec: { x: 0, y: 1, z: 0 }, offsetMm: 100 };
+        }
+        const edge = new THREE.Vector3(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
+        if (edge.lengthSq() < 1) edge.set(1, 0, 0);
+        edge.normalize();
+        const deltaMm = ipt.sub(mid).multiplyScalar(M_TO_MM);
+        // Project out component parallel to edge
+        const perp = deltaMm.clone().addScaledVector(edge, -deltaMm.dot(edge));
+        const lenMm = perp.length();
+        if (lenMm < 5) {
+          const fallback = new THREE.Vector3().crossVectors(edge, camDir).normalize();
+          if (fallback.lengthSq() < 0.1) fallback.set(0, 1, 0);
+          return {
+            offsetVec: {
+              x: Number(fallback.x.toFixed(4)),
+              y: Number(fallback.y.toFixed(4)),
+              z: Number(fallback.z.toFixed(4)),
+            },
+            offsetMm: 120,
+          };
+        }
+        // Snap offsetVec cleanly toward nearest cardinal axis if within ~18 deg
+        const dir = perp.clone().normalize();
+        const cardinals = [
+          new THREE.Vector3(1, 0, 0),
+          new THREE.Vector3(-1, 0, 0),
+          new THREE.Vector3(0, 1, 0),
+          new THREE.Vector3(0, -1, 0),
+          new THREE.Vector3(0, 0, 1),
+          new THREE.Vector3(0, 0, -1),
+        ];
+        for (const c of cardinals) {
+          if (dir.dot(c) > 0.92 && Math.abs(c.dot(edge)) < 0.35) {
+            dir.copy(c);
+            break;
+          }
+        }
+        return {
+          offsetVec: {
+            x: Number(dir.x.toFixed(4)),
+            y: Number(dir.y.toFixed(4)),
+            z: Number(dir.z.toFixed(4)),
+          },
+          offsetMm: Math.round(perp.dot(dir)),
+        };
+      };
+
+      const startDimSlide = (dim: CustomDimension, clientX: number, clientY: number, pointerId: number) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const p1 = dim.points?.[0] ?? dim.p1;
+        const p2 = dim.points?.[dim.points.length - 1] ?? dim.p2;
+        const mid = new THREE.Vector3(
+          ((p1.x + p2.x) * 0.5) * MM_TO_M,
+          ((p1.y + p2.y) * 0.5) * MM_TO_M,
+          ((p1.z + p2.z) * 0.5) * MM_TO_M,
+        );
+        const camDir = new THREE.Vector3();
+        eng.activeCam.getWorldDirection(camDir);
+        const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, mid);
+
+        let offsetVec = dim.offsetVec;
+        if (!offsetVec) {
+          const edge = new THREE.Vector3(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z).normalize();
+          const perp = new THREE.Vector3().crossVectors(camDir, edge).normalize();
+          if (perp.lengthSq() < 0.1) perp.set(0, 1, 0);
+          offsetVec = {
+            x: Number(perp.x.toFixed(4)),
+            y: Number(perp.y.toFixed(4)),
+            z: Number(perp.z.toFixed(4)),
+          };
+        }
+
+        setSelectedDimId(dim.id);
+        eng.dimSlideDrag = {
+          dimId: dim.id,
+          p1,
+          p2,
+          offsetVec,
+          dragPlane,
+          moved: false,
+        };
+        eng.controls.enabled = false;
+        renderer.domElement.setPointerCapture(pointerId);
+        eng.updateCustomDims(null);
+      };
+
+      let rmbDownPos: { x: number; y: number } | null = null;
+
       const onPointerDown = (e: PointerEvent) => {
+        if (e.button === 2) {
+          rmbDownPos = { x: e.clientX, y: e.clientY };
+          return;
+        }
         if (e.button !== 0) return;
+
+        setContextMenu(null);
+        setRadialMenu(null);
+
         const eng = engineRef.current;
         if (!eng) return;
 
@@ -1677,35 +2849,180 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           }
         }
 
-        // Dimension Placement Mode
-        if (propsRef.current.dimensionToolActive) {
-          const pt = computeSnappedDimPoint(e.clientX, e.clientY);
-          if (!pt) return;
-          if (!eng.dimStartPoint) {
-            eng.dimStartPoint = pt;
-            setDimDraftInfo({ step: 2, distMm: 0 });
-            eng.updateCustomDims(pt);
-          } else {
-            const dist = Math.hypot(
-              pt.x - eng.dimStartPoint.x,
-              pt.y - eng.dimStartPoint.y,
-              pt.z - eng.dimStartPoint.z,
-            );
-            if (dist >= 10) {
-              propsRef.current.onAddCustomDimension(eng.dimStartPoint, pt);
+        // Check if clicking an existing placed 3D dimension to select & slide it
+        const isIdleDim =
+          !propsRef.current.dimensionToolActive ||
+          (!eng.dimStartPoint && !eng.dimEndPoint && eng.dimChainPts.length === 0);
+        if (isIdleDim) {
+          const hitDimId = findHitDimId(e.clientX, e.clientY);
+          if (hitDimId) {
+            const dimObj = propsRef.current.customDimensions.find((d) => d.id === hitDimId);
+            if (dimObj) {
+              startDimSlide(dimObj, e.clientX, e.clientY, e.pointerId);
+              return;
             }
+          }
+        }
+
+        // Dimension Placement Mode (Unified with 2D Drawings + Rapid Modes)
+        if (propsRef.current.dimensionToolActive) {
+          const mode: DimToolMode = propsRef.current.dimToolMode ?? 'linear';
+
+          // Rapid Overall / Rapid Interior Drag Tools
+          if (mode === 'rapid-overall' || mode === 'rapid-interior') {
+            setPendingRowLevelPrompt(null);
+            const hit = findHitEntity(e.clientX, e.clientY);
+            if (!hit || hit.entityType !== 'module') {
+              setSelectedDimId(null);
+              eng.updateCustomDims(null);
+              return;
+            }
+            const mod = propsRef.current.modules.find((m) => m.id === hit.entityId);
+            if (!mod) return;
+            const camDir = new THREE.Vector3();
+            eng.activeCam.getWorldDirection(camDir);
+            const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
+            eng.rapidDrag = {
+              mode: mode === 'rapid-overall' ? 'overall' : 'interior',
+              mod,
+              startWorldMm: {
+                x: Math.round(hit.point.x * M_TO_MM),
+                y: Math.round(Math.max(0, hit.point.y * M_TO_MM)),
+                z: Math.round(hit.point.z * M_TO_MM),
+              },
+              hitNormalWorld: {
+                x: hit.normal.x,
+                y: hit.normal.y,
+                z: hit.normal.z,
+              },
+              dragPlane,
+            };
+            eng.controls.enabled = false;
+            renderer.domElement.setPointerCapture(e.pointerId);
+            return;
+          }
+
+          // Step 3 commit for Linear Dimension
+          if (mode === 'linear' && eng.dimStartPoint && eng.dimEndPoint) {
+            propsRef.current.onAddCustomDimension(eng.dimStartPoint, eng.dimEndPoint, {
+              kind: 'linear',
+              offsetVec: eng.dimOffsetVec ?? undefined,
+              offsetMm: eng.dimOffsetMm,
+            });
             eng.dimStartPoint = null;
+            eng.dimEndPoint = null;
+            eng.dimOffsetVec = null;
+            eng.dimOffsetMm = 0;
             setDimDraftInfo({ step: 1 });
             eng.updateCustomDims(null);
+            return;
           }
+
+          const pt = computeSnappedDimPoint(e.clientX, e.clientY);
+          if (!pt) return;
+
+          if (mode === 'linear') {
+            if (!eng.dimStartPoint) {
+              eng.dimStartPoint = { x: pt.x, y: pt.y, z: pt.z };
+              setDimDraftInfo({ step: 2, distMm: 0 });
+              eng.updateCustomDims(eng.dimStartPoint);
+            } else {
+              const dist = Math.hypot(
+                pt.x - eng.dimStartPoint.x,
+                pt.y - eng.dimStartPoint.y,
+                pt.z - eng.dimStartPoint.z,
+              );
+              if (dist >= 10) {
+                eng.dimEndPoint = { x: pt.x, y: pt.y, z: pt.z };
+                const off = computePerpOffset3D(eng.dimStartPoint, eng.dimEndPoint, e.clientX, e.clientY);
+                eng.dimOffsetVec = off.offsetVec;
+                eng.dimOffsetMm = Math.abs(off.offsetMm) < 25 ? 120 : off.offsetMm;
+                setDimDraftInfo({ step: 3, distMm: Math.round(dist) });
+                eng.updateCustomDims(null);
+              }
+            }
+            return;
+          }
+
+          if (mode === 'radial' || mode === 'diameter') {
+            if (!eng.dimStartPoint) {
+              eng.dimStartPoint = { x: pt.x, y: pt.y, z: pt.z };
+              setDimDraftInfo({ step: 2, distMm: 0 });
+              eng.updateCustomDims(eng.dimStartPoint);
+            } else {
+              const dist = Math.round(
+                Math.hypot(
+                  pt.x - eng.dimStartPoint.x,
+                  pt.y - eng.dimStartPoint.y,
+                  pt.z - eng.dimStartPoint.z,
+                ),
+              );
+              if (dist >= 8) {
+                propsRef.current.onAddCustomDimension(eng.dimStartPoint, { x: pt.x, y: pt.y, z: pt.z }, {
+                  kind: mode,
+                  customText: mode === 'radial' ? `R${dist}` : `Ø${dist * 2}`,
+                });
+              }
+              eng.dimStartPoint = null;
+              setDimDraftInfo({ step: 1 });
+              eng.updateCustomDims(null);
+            }
+            return;
+          }
+
+          // Reverse, Chain, Baseline
+          if (mode === 'reverse') {
+            if (eng.dimChainPts.length === 0) {
+              eng.dimChainPts = [{ x: pt.x, y: pt.y, z: pt.z }];
+              eng.dimOffsetLocked = false;
+              setDimDraftInfo({ step: 2, count: 1 });
+              eng.updateCustomDims({ x: pt.x, y: pt.y, z: pt.z });
+              return;
+            }
+            if (!eng.dimOffsetLocked) {
+              eng.dimOffsetLocked = true;
+              setDimDraftInfo({ step: 3, count: eng.dimChainPts.length });
+              return;
+            }
+          }
+
+          // Empty click finishes chain/baseline/reverse if >= 2 points
+          if (!pt.snapped && eng.dimChainPts.length >= 2) {
+            const pts = [...eng.dimChainPts];
+            propsRef.current.onAddCustomDimension(pts[0], pts[pts.length - 1], {
+              kind: mode as 'chain' | 'baseline' | 'reverse',
+              points: pts,
+              offsetVec: eng.dimOffsetVec ?? { x: 0, y: 1, z: 0 },
+              offsetMm: eng.dimOffsetMm || 100,
+            });
+            eng.dimChainPts = [];
+            eng.dimOffsetVec = null;
+            eng.dimOffsetMm = 0;
+            eng.dimOffsetLocked = false;
+            setDimDraftInfo({ step: 1 });
+            eng.updateCustomDims(null);
+            return;
+          }
+
+          eng.dimChainPts = [...eng.dimChainPts, { x: pt.x, y: pt.y, z: pt.z }];
+          if (eng.dimChainPts.length === 2 && !eng.dimOffsetVec) {
+            const off = computePerpOffset3D(eng.dimChainPts[0], eng.dimChainPts[1], e.clientX, e.clientY);
+            eng.dimOffsetVec = off.offsetVec;
+            eng.dimOffsetMm = 110;
+          }
+          setDimDraftInfo({ step: 2, count: eng.dimChainPts.length });
+          eng.updateCustomDims({ x: pt.x, y: pt.y, z: pt.z });
           return;
         }
 
+        // Normal selection / drag
+        setSelectedDimId(null);
         const hit = findHitEntity(e.clientX, e.clientY);
         if (!hit) {
           if (propsRef.current.selectedId !== null) {
             propsRef.current.onSelectEntity(null, null);
           }
+          eng.updateCustomDims(null);
           return;
         }
 
@@ -1760,7 +3077,101 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         const eng = engineRef.current;
         if (!eng) return;
 
+        // Sliding an active placed 3D dimension along its measurement plane
+        if (eng.dimSlideDrag) {
+          updatePointerNdc(e.clientX, e.clientY);
+          raycaster.setFromCamera(pointerNdc, eng.activeCam);
+          if (raycaster.ray.intersectPlane(eng.dimSlideDrag.dragPlane, hitPoint)) {
+            const { p1, p2, offsetVec } = eng.dimSlideDrag;
+            const midMm = new THREE.Vector3(
+              (p1.x + p2.x) * 0.5,
+              (p1.y + p2.y) * 0.5,
+              (p1.z + p2.z) * 0.5,
+            );
+            const curMm = hitPoint.clone().multiplyScalar(M_TO_MM);
+            const ov = new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z).normalize();
+            const nextOffsetMm = Math.round(curMm.sub(midMm).dot(ov));
+            eng.dimSlideDrag.moved = true;
+            propsRef.current.onUpdateCustomDimension?.(eng.dimSlideDrag.dimId, {
+              offsetVec,
+              offsetMm: nextOffsetMm,
+            });
+          }
+          return;
+        }
+
+        // Rapid Overall / Interior Drag Preview
+        if (eng.rapidDrag) {
+          updatePointerNdc(e.clientX, e.clientY);
+          raycaster.setFromCamera(pointerNdc, eng.activeCam);
+          if (raycaster.ray.intersectPlane(eng.rapidDrag.dragPlane, hitPoint)) {
+            const curWorldMm = {
+              x: Math.round(hitPoint.x * M_TO_MM),
+              y: Math.round(Math.max(0, hitPoint.y * M_TO_MM)),
+              z: Math.round(hitPoint.z * M_TO_MM),
+            };
+            if (eng.rapidDrag.mode === 'overall') {
+              const res = computeRapidModuleOverallDim(
+                eng.rapidDrag.mod,
+                eng.rapidDrag.startWorldMm,
+                eng.rapidDrag.hitNormalWorld,
+                curWorldMm,
+              );
+              eng.rapidOverallPreview = res;
+              eng.rapidInteriorPreview = null;
+            } else {
+              const res = computeInteriorFillChain(
+                eng.rapidDrag.mod,
+                eng.rapidDrag.startWorldMm,
+                curWorldMm,
+              );
+              eng.rapidInteriorPreview = {
+                segments: res.segments,
+                liveTail: res.liveTail,
+                crossedElements: res.crossedElements,
+                offsetVec: res.offsetVec,
+                probeStart: res.snappedStartWorld,
+                probeEnd: res.snappedEndWorld,
+              };
+              eng.rapidOverallPreview = null;
+            }
+            eng.updateCustomDims(null);
+          }
+          return;
+        }
+
         if (propsRef.current.dimensionToolActive) {
+          const mode: DimToolMode = propsRef.current.dimToolMode ?? 'linear';
+          if (mode === 'linear' && eng.dimStartPoint && eng.dimEndPoint) {
+            const off = computePerpOffset3D(eng.dimStartPoint, eng.dimEndPoint, e.clientX, e.clientY);
+            eng.dimOffsetVec = off.offsetVec;
+            eng.dimOffsetMm = off.offsetMm;
+            eng.updateCustomDims(null);
+            setHoverState('crosshair');
+            return;
+          }
+          if (mode === 'reverse' && eng.dimChainPts.length === 1 && !eng.dimOffsetLocked) {
+            const pt = computeSnappedDimPoint(e.clientX, e.clientY);
+            if (pt) {
+              const p0 = eng.dimChainPts[0];
+              const vx = pt.x - p0.x;
+              const vy = pt.y - p0.y;
+              const vz = pt.z - p0.z;
+              const len = Math.hypot(vx, vy, vz);
+              if (len >= 5) {
+                eng.dimOffsetVec = {
+                  x: Number((vx / len).toFixed(4)),
+                  y: Number((vy / len).toFixed(4)),
+                  z: Number((vz / len).toFixed(4)),
+                };
+                eng.dimOffsetMm = Math.round(len);
+              }
+              eng.updateCustomDims(pt);
+            }
+            setHoverState('crosshair');
+            return;
+          }
+
           const pt = computeSnappedDimPoint(e.clientX, e.clientY);
           if (pt) {
             eng.dimCursorMesh.visible = true;
@@ -1774,6 +3185,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 ),
               );
               setDimDraftInfo({ step: 2, distMm });
+              eng.updateCustomDims(pt);
+            } else if (eng.dimChainPts.length > 0) {
               eng.updateCustomDims(pt);
             } else {
               eng.requestRender();
@@ -1904,7 +3317,93 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
       const onPointerUp = (e: PointerEvent) => {
         const eng = engineRef.current;
-        if (!eng || !eng.dragState) return;
+        if (!eng) return;
+
+        if (eng.dimSlideDrag) {
+          const moved = eng.dimSlideDrag.moved;
+          eng.dimSlideDrag = null;
+          eng.controls.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          if (moved) propsRef.current.onCommitHistory();
+          return;
+        }
+
+        if (eng.rapidDrag) {
+          const rDrag = eng.rapidDrag;
+          eng.rapidDrag = null;
+          eng.controls.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          if (rDrag.mode === 'overall' && eng.rapidOverallPreview) {
+            const rp = eng.rapidOverallPreview;
+            propsRef.current.onAddCustomDimension(rp.p1, rp.p2, {
+              kind: 'linear',
+              offsetVec: rp.offsetVec,
+              offsetMm: rp.offsetMm,
+              moduleId: rDrag.mod.id,
+            });
+            playDimensionCascadeNote(0, 1);
+            const rowItems = computeRowLevelOverallDims(
+              rDrag.mod,
+              propsRef.current.modules,
+              rp,
+            );
+            if (rowItems.length > 0) {
+              setPendingRowLevelPrompt({
+                clientX: e.clientX,
+                clientY: e.clientY,
+                items: rowItems,
+              });
+            }
+          } else if (rDrag.mode === 'interior' && eng.rapidInteriorPreview) {
+            const ri = eng.rapidInteriorPreview;
+            const list = [...ri.segments];
+            if (ri.liveTail && ri.liveTail.lengthMm >= 10) list.push(ri.liveTail);
+            if (list.length > 0) {
+              const payload = list.map((seg) => ({
+                p1: seg.p1,
+                p2: seg.p2,
+                kind: 'linear' as const,
+                offsetVec: ri.offsetVec,
+                offsetMm: 22,
+                moduleId: rDrag.mod.id,
+              }));
+              if (propsRef.current.onAddCustomDimensionsBatch) {
+                const createdIds = propsRef.current.onAddCustomDimensionsBatch(payload);
+                if (Array.isArray(createdIds) && createdIds[0]) {
+                  setSelectedDimId(createdIds[0]);
+                }
+              } else {
+                payload.forEach((d) =>
+                  propsRef.current.onAddCustomDimension(d.p1, d.p2, {
+                    kind: d.kind,
+                    offsetVec: d.offsetVec,
+                    offsetMm: d.offsetMm,
+                    moduleId: d.moduleId,
+                  }),
+                );
+              }
+              if (ri.crossedElements.length > 0) {
+                setPendingInteriorPrompt({
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  moduleId: rDrag.mod.id,
+                  crossedElements: ri.crossedElements,
+                  offsetVec: ri.offsetVec,
+                });
+              }
+            }
+          }
+          eng.rapidOverallPreview = null;
+          eng.rapidInteriorPreview = null;
+          eng.updateCustomDims(null);
+          return;
+        }
+
+        if (!eng.dragState) return;
         const wasMoved = eng.dragState.moved;
         eng.dragState = null;
         eng.controls.enabled = true;
@@ -1917,10 +3416,98 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
       };
 
+      const onContextMenu = (e: MouseEvent) => {
+        e.preventDefault();
+        const eng = engineRef.current;
+        if (!eng) return;
+
+        // Ignore if RMB was dragged to pan OrbitControls
+        if (
+          rmbDownPos &&
+          Math.hypot(e.clientX - rmbDownPos.x, e.clientY - rmbDownPos.y) > 6
+        ) {
+          rmbDownPos = null;
+          return;
+        }
+        rmbDownPos = null;
+
+        // If finishing a chain/baseline/reverse dimension in progress, commit it
+        if (propsRef.current.dimensionToolActive && eng.dimChainPts.length >= 2) {
+          const pts = [...eng.dimChainPts];
+          const mode = propsRef.current.dimToolMode ?? 'chain';
+          propsRef.current.onAddCustomDimension(pts[0], pts[pts.length - 1], {
+            kind: mode as 'chain' | 'baseline' | 'reverse',
+            points: pts,
+            offsetVec: eng.dimOffsetVec ?? { x: 0, y: 1, z: 0 },
+            offsetMm: eng.dimOffsetMm || 100,
+          });
+          eng.dimChainPts = [];
+          eng.dimOffsetVec = null;
+          eng.dimOffsetMm = 0;
+          eng.dimOffsetLocked = false;
+          setDimDraftInfo({ step: 1 });
+          eng.updateCustomDims(null);
+          return;
+        }
+
+        // Hit-test for context target: dim first, then module/feature, else room/empty
+        const hitDimId = findHitDimId(e.clientX, e.clientY);
+        if (hitDimId) {
+          setSelectedDimId(hitDimId);
+          eng.updateCustomDims(null);
+          if (propsRef.current.useRadialMenu) {
+            setRadialMenu({ x: e.clientX, y: e.clientY, targetType: 'dim', targetId: hitDimId });
+          } else {
+            setContextMenu({ x: e.clientX, y: e.clientY, targetType: 'dim', targetId: hitDimId });
+          }
+          return;
+        }
+
+        const hit = findHitEntity(e.clientX, e.clientY);
+        if (hit) {
+          propsRef.current.onSelectEntity(hit.entityId, hit.entityType);
+          const worldPt = {
+            x: Math.round(hit.point.x * M_TO_MM),
+            y: Math.round(Math.max(0, hit.point.y * M_TO_MM)),
+            z: Math.round(hit.point.z * M_TO_MM),
+          };
+          const hitNormal = { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z };
+          if (propsRef.current.useRadialMenu) {
+            setRadialMenu({
+              x: e.clientX,
+              y: e.clientY,
+              targetType: hit.entityType,
+              targetId: hit.entityId,
+              worldPt,
+              hitNormal,
+            });
+          } else {
+            setContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              targetType: hit.entityType,
+              targetId: hit.entityId,
+              worldPt,
+              hitNormal,
+            });
+          }
+          return;
+        }
+
+        const snapPt = computeSnappedDimPoint(e.clientX, e.clientY);
+        const worldPt = snapPt ? { x: snapPt.x, y: snapPt.y, z: snapPt.z } : undefined;
+        if (propsRef.current.useRadialMenu) {
+          setRadialMenu({ x: e.clientX, y: e.clientY, targetType: 'empty', worldPt });
+        } else {
+          setContextMenu({ x: e.clientX, y: e.clientY, targetType: 'empty', worldPt });
+        }
+      };
+
       renderer.domElement.addEventListener('pointerdown', onPointerDown);
       renderer.domElement.addEventListener('pointermove', onPointerMove);
       renderer.domElement.addEventListener('pointerup', onPointerUp);
       renderer.domElement.addEventListener('pointercancel', onPointerUp);
+      renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
       const resizeObserver = new ResizeObserver(() => {
         const eng = engineRef.current;
@@ -1956,11 +3543,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       return () => {
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
+        if (engineRef.current?.cascadeRafId) {
+          cancelAnimationFrame(engineRef.current.cascadeRafId);
+        }
         resizeObserver.disconnect();
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
         renderer.domElement.removeEventListener('pointercancel', onPointerUp);
+        renderer.domElement.removeEventListener('contextmenu', onContextMenu);
         renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
         controls.dispose();
@@ -2016,22 +3607,29 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
     useEffect(() => {
       engineRef.current?.updateCustomDims(null);
-    }, [props.customDimensions]);
+    }, [props.customDimensions, selectedDimId, props.showDimensions]);
 
     useEffect(() => {
       const eng = engineRef.current;
       if (!eng) return;
+      eng.dimStartPoint = null;
+      eng.dimEndPoint = null;
+      eng.dimOffsetVec = null;
+      eng.dimOffsetMm = 0;
+      eng.dimOffsetLocked = false;
+      eng.dimChainPts = [];
+      eng.rapidOverallPreview = null;
+      eng.rapidInteriorPreview = null;
       if (!props.dimensionToolActive) {
-        eng.dimStartPoint = null;
         eng.dimCursorMesh.visible = false;
         setDimDraftInfo(null);
         setHoverState('none');
-        eng.updateCustomDims(null);
       } else {
         setDimDraftInfo({ step: 1 });
         setHoverState('crosshair');
       }
-    }, [props.dimensionToolActive]);
+      eng.updateCustomDims(null);
+    }, [props.dimensionToolActive, props.dimToolMode]);
 
     useEffect(() => {
       engineRef.current?.applyCameraPreset(props.cameraMode, false);
@@ -2301,11 +3899,58 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           </div>
         )}
 
-        {dimDraftInfo && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-orange-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-md">
-            {dimDraftInfo.step === 1
-              ? 'Инструмент «Размер»: кликните начальную точку на 2D/3D сцене'
-              : `Кликните конечную точку · Длина: ${dimDraftInfo.distMm ?? 0} мм`}
+        {props.dimensionToolActive && (
+          <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-lg border border-orange-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 shadow-lg">
+            {DIM_MODE_OPTIONS.map((opt) => {
+              const active = (props.dimToolMode ?? 'linear') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.label}
+                  onClick={() => props.onChangeDimToolMode?.(opt.id)}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    active ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
+                  }`}
+                >
+                  {opt.short}
+                </button>
+              );
+            })}
+            <span className="ml-1 border-l border-slate-200 pl-2 text-[10px] text-slate-500">
+              {(props.dimToolMode ?? 'linear') === 'rapid-overall'
+                ? 'Зажмите ЛКМ на грани модуля и тяните наружу'
+                : (props.dimToolMode ?? 'linear') === 'rapid-interior'
+                  ? 'Протяните линию внутри модуля между панелями'
+                  : dimDraftInfo?.step === 3
+                    ? 'Клик 3 — вынос размера'
+                    : dimDraftInfo?.step === 2
+                      ? `Длина: ${dimDraftInfo.distMm ?? 0} мм`
+                      : 'Укажите точки (ПКМ — меню)'}
+            </span>
+          </div>
+        )}
+
+        {selectedDimId && !props.dimensionToolActive && (
+          <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-blue-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 shadow-md">
+            <span>Размер выбран — потяните его за линию или</span>
+            <button
+              type="button"
+              onClick={() => {
+                props.onDeleteCustomDimension?.(selectedDimId);
+                setSelectedDimId(null);
+              }}
+              className="rounded bg-red-50 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-100"
+            >
+              Удалить
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDimId(null)}
+              className="text-slate-400 hover:text-slate-700"
+            >
+              ×
+            </button>
           </div>
         )}
 
@@ -2318,6 +3963,597 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         {props.section.enabled && props.section.mode === 'local' && props.section.pickCenterActive && (
           <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-sky-400 bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-md">
             Кликните в 3D-сцене, чтобы задать центр местного сечения (или Shift+клик)
+          </div>
+        )}
+
+        {/* Right-Click 3D Context Menu with Selective Delete, Radial Toggle & Section Settings */}
+        {contextMenu && (
+          <div
+            className="fixed inset-0 z-50"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setContextMenu(null);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu(null);
+            }}
+          >
+            <div
+              className="cad-scroll fixed max-h-[85vh] w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-800 shadow-2xl"
+              style={{
+                left: Math.min(window.innerWidth - 296, Math.max(8, contextMenu.x)),
+                top: Math.min(window.innerHeight - 420, Math.max(8, contextMenu.y)),
+              }}
+            >
+              {/* Header + Radial Switch */}
+              <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1.5">
+                <span className="font-bold text-slate-900">
+                  {contextMenu.targetType === 'dim'
+                    ? 'Выбранный размер'
+                    : contextMenu.targetType === 'module'
+                      ? 'Действия с модулем'
+                      : contextMenu.targetType === 'feature'
+                        ? 'Элемент помещения'
+                        : '3D-сцена'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { x, y, targetType, targetId, worldPt, hitNormal } = contextMenu;
+                    setContextMenu(null);
+                    setRadialMenu({ x, y, targetType, targetId, worldPt, hitNormal });
+                  }}
+                  className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-100"
+                >
+                  Круговое меню
+                </button>
+              </div>
+
+              {/* Target-Specific Selective Deletion & Actions */}
+              {contextMenu.targetType === 'dim' && contextMenu.targetId && (
+                <div className="mb-2 flex flex-col gap-1 border-b border-slate-100 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onDeleteCustomDimension?.(contextMenu.targetId!);
+                      if (selectedDimId === contextMenu.targetId) setSelectedDimId(null);
+                      setContextMenu(null);
+                    }}
+                    className="rounded-md bg-red-50 px-2.5 py-1.5 text-left font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Удалить этот размер
+                  </button>
+                </div>
+              )}
+
+              {contextMenu.targetType === 'module' && contextMenu.targetId && (
+                <div className="mb-2 flex flex-col gap-1 border-b border-slate-100 pb-2">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onDuplicateModule?.(contextMenu.targetId!);
+                        setContextMenu(null);
+                      }}
+                      className="rounded border border-slate-200 px-2 py-1 text-left hover:bg-slate-50"
+                    >
+                      Дублировать
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onRotateModule?.(contextMenu.targetId!, 90);
+                        setContextMenu(null);
+                      }}
+                      className="rounded border border-slate-200 px-2 py-1 text-left hover:bg-slate-50"
+                    >
+                      Повернуть +90°
+                    </button>
+                  </div>
+                  {contextMenu.worldPt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onUpdateSection({
+                          enabled: true,
+                          mode: 'local',
+                          localCenter: contextMenu.worldPt!,
+                          pickCenterActive: false,
+                        });
+                        setContextMenu(null);
+                      }}
+                      className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-left font-medium text-sky-800 hover:bg-sky-100"
+                    >
+                      Поставить местное сечение здесь
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onDeleteModule?.(contextMenu.targetId!);
+                      setContextMenu(null);
+                    }}
+                    className="rounded-md bg-red-50 px-2.5 py-1.5 text-left font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Удалить модуль
+                  </button>
+                </div>
+              )}
+
+              {contextMenu.targetType === 'feature' && contextMenu.targetId && (
+                <div className="mb-2 flex flex-col gap-1 border-b border-slate-100 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onDeleteFeature?.(contextMenu.targetId!);
+                      setContextMenu(null);
+                    }}
+                    className="rounded-md bg-red-50 px-2.5 py-1.5 text-left font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Удалить элемент помещения
+                  </button>
+                </div>
+              )}
+
+              {/* Dimension Tools inside Context Menu */}
+              <div className="mb-2 border-b border-slate-100 pb-2">
+                <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                  <span>Размеры в 3D</span>
+                  {props.dimensionToolActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onToggleDimensionTool?.(false);
+                        setContextMenu(null);
+                      }}
+                      className="text-[10px] font-semibold text-red-600 hover:underline"
+                    >
+                      Отключить
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {DIM_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        props.onChangeDimToolMode?.(opt.id);
+                        props.onToggleDimensionTool?.(true);
+                        setContextMenu(null);
+                      }}
+                      className={`rounded border px-2 py-1 text-left text-[11px] transition-colors ${
+                        props.dimensionToolActive && (props.dimToolMode ?? 'linear') === opt.id
+                          ? 'border-orange-400 bg-orange-50 font-semibold text-orange-800'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.short}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Embedded Local Section / Plane Section Settings */}
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-800">Настройки разреза и сечения</span>
+                  <label className="flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-sky-700">
+                    <input
+                      type="checkbox"
+                      checked={props.section.enabled}
+                      onChange={(e) =>
+                        props.onUpdateSection({
+                          enabled: e.target.checked,
+                          localCenter:
+                            e.target.checked && contextMenu.worldPt
+                              ? contextMenu.worldPt
+                              : props.section.localCenter,
+                        })
+                      }
+                    />
+                    <span>Вкл</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 rounded border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateSection({
+                        enabled: true,
+                        mode: 'plane',
+                        pickCenterActive: false,
+                      })
+                    }
+                    className={`rounded py-1 text-[11px] font-medium ${
+                      props.section.mode === 'plane'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    Плоскость
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateSection({
+                        enabled: true,
+                        mode: 'local',
+                        localCenter: contextMenu.worldPt ?? props.section.localCenter,
+                        pickPlaneActive: false,
+                      })
+                    }
+                    className={`rounded py-1 text-[11px] font-medium ${
+                      props.section.mode === 'local'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    Местное сечение
+                  </button>
+                </div>
+
+                {props.section.mode === 'local' ? (
+                  <div className="flex flex-col gap-1.5 rounded-lg border border-sky-100 bg-sky-50/70 p-2">
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['sphere', 'Сфера'],
+                          ['box', 'Куб'],
+                          ['cylinder', 'Цилиндр'],
+                        ] as Array<[LocalCutShape, string]>
+                      ).map(([sh, lbl]) => (
+                        <button
+                          key={sh}
+                          type="button"
+                          onClick={() => props.onUpdateSection({ enabled: true, mode: 'local', localShape: sh })}
+                          className={`rounded py-0.5 text-[11px] font-medium ${
+                            props.section.localShape === sh
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-white text-slate-700 hover:bg-sky-100'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span>Диаметр / размер:</span>
+                      <span className="font-mono-num font-bold text-sky-800">
+                        {props.section.localDiameterMm} мм
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={200}
+                      max={3000}
+                      step={20}
+                      value={props.section.localDiameterMm}
+                      onChange={(e) =>
+                        props.onUpdateSection({
+                          enabled: true,
+                          mode: 'local',
+                          localDiameterMm: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-sky-600"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-1 text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={props.section.showContours}
+                          onChange={(e) =>
+                            props.onUpdateSection({ showContours: e.target.checked })
+                          }
+                        />
+                        <span>Лёгкие контуры</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onUpdateSection({
+                            enabled: true,
+                            mode: 'local',
+                            pickCenterActive: true,
+                          });
+                          setContextMenu(null);
+                        }}
+                        className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-100"
+                      >
+                        Указать центр
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 rounded-lg border border-sky-100 bg-sky-50/70 p-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span>Смещение плоскости:</span>
+                      <span className="font-mono-num font-bold text-sky-800">
+                        {props.section.planeOffsetMm} мм
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-2500}
+                      max={2500}
+                      step={10}
+                      value={props.section.planeOffsetMm}
+                      onChange={(e) =>
+                        props.onUpdateSection({
+                          enabled: true,
+                          mode: 'plane',
+                          planeOffsetMm: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-sky-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onUpdateSection({
+                          enabled: true,
+                          mode: 'plane',
+                          pickPlaneActive: true,
+                        });
+                        setContextMenu(null);
+                      }}
+                      className="rounded border border-sky-300 bg-white px-2 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                    >
+                      Указать по грани / стене
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-1 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onCaptureSectionSnapshot?.();
+                      setContextMenu(null);
+                    }}
+                    className="flex-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
+                  >
+                    В чертежи {props.savedSectionCount ? `(${props.savedSectionCount})` : ''}
+                  </button>
+                  <label className="flex cursor-pointer items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[10px] text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(props.useRadialMenu)}
+                      onChange={() => props.onToggleRadialMenu?.()}
+                    />
+                    <span>По умолчанию круг</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Radial Pie Menu in 3D Scene */}
+        {radialMenu && (
+          <RadialPieMenu
+            x={radialMenu.x}
+            y={radialMenu.y}
+            items={SCENE_RADIAL_COMMANDS}
+            activeId={
+              props.dimensionToolActive ? `dim:${props.dimToolMode ?? 'linear'}` : 'select'
+            }
+            onSelect={(id) => {
+              const { x, y, targetType, targetId, worldPt, hitNormal } = radialMenu;
+              setRadialMenu(null);
+              if (id === 'select') {
+                props.onToggleDimensionTool?.(false);
+                return;
+              }
+              if (id === 'sec:settings') {
+                setContextMenu({
+                  x,
+                  y,
+                  targetType: targetType ?? 'empty',
+                  targetId,
+                  worldPt,
+                  hitNormal,
+                });
+                return;
+              }
+              if (id === 'sec:local') {
+                props.onToggleDimensionTool?.(false);
+                props.onUpdateSection({
+                  enabled: true,
+                  mode: 'local',
+                  localCenter: worldPt ?? props.section.localCenter,
+                  pickCenterActive: !worldPt,
+                });
+                return;
+              }
+              if (id === 'sec:plane') {
+                props.onToggleDimensionTool?.(false);
+                props.onUpdateSection({
+                  enabled: true,
+                  mode: 'plane',
+                  pickPlaneActive: true,
+                });
+                return;
+              }
+              if (id.startsWith('dim:')) {
+                const mode = id.slice(4) as DimToolMode;
+                props.onChangeDimToolMode?.(mode);
+                props.onToggleDimensionTool?.(true);
+              }
+            }}
+            onClose={() => setRadialMenu(null)}
+          />
+        )}
+
+        {pendingInteriorPrompt && (
+          <div
+            className="fixed z-50 w-72 rounded-xl border border-blue-200 bg-white p-3 text-xs text-slate-800 shadow-2xl"
+            style={{
+              left: Math.min(window.innerWidth - 300, Math.max(10, pendingInteriorPrompt.clientX + 12)),
+              top: Math.min(window.innerHeight - 160, Math.max(10, pendingInteriorPrompt.clientY - 12)),
+            }}
+          >
+            <div className="font-bold text-slate-900">
+              Проставить размеры пересечённых элементов?
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Пересечено полок / стоек: {pendingInteriorPrompt.crossedElements.length}. Вынести их толщину выносками в противоположную сторону от размеров проёмов?
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPendingInteriorPrompt(null)}
+                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Нет
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { crossedElements, moduleId, offsetVec } = pendingInteriorPrompt;
+                  const batch = crossedElements.map((el, idx) => {
+                    const ox = el.oppositeDirWorld.x + offsetVec.x * 0.22;
+                    const oy = el.oppositeDirWorld.y + offsetVec.y * 0.22 + (idx % 2 === 0 ? 0.18 : 0.34);
+                    const oz = el.oppositeDirWorld.z + offsetVec.z * 0.22;
+                    const len = Math.hypot(ox, oy, oz) || 1;
+                    return {
+                      p1: el.mid,
+                      p2: el.p2,
+                      kind: 'callout' as const,
+                      offsetVec: {
+                        x: Number((ox / len).toFixed(4)),
+                        y: Number((oy / len).toFixed(4)),
+                        z: Number((oz / len).toFixed(4)),
+                      },
+                      offsetMm: 145 + (idx % 3) * 35,
+                      customText: `${el.thicknessMm}`,
+                      moduleId,
+                    };
+                  });
+                  if (props.onAddCustomDimensionsBatch) {
+                    props.onAddCustomDimensionsBatch(batch);
+                  } else {
+                    batch.forEach((b) =>
+                      props.onAddCustomDimension(b.p1, b.p2, {
+                        kind: b.kind,
+                        offsetVec: b.offsetVec,
+                        offsetMm: b.offsetMm,
+                        customText: b.customText,
+                        moduleId: b.moduleId,
+                      }),
+                    );
+                  }
+                  setPendingInteriorPrompt(null);
+                }}
+                className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+              >
+                Да, вынести
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Rapid Overall Module Prompt: "Расставить все на уровне?" with Cascade Animation + Sound */}
+        {pendingRowLevelPrompt && (
+          <div
+            className="fixed z-50 w-72 rounded-xl border border-blue-200 bg-white p-3 text-xs shadow-2xl"
+            style={{
+              left: Math.min(window.innerWidth - 300, Math.max(10, pendingRowLevelPrompt.clientX + 12)),
+              top: Math.min(window.innerHeight - 160, Math.max(10, pendingRowLevelPrompt.clientY - 12)),
+            }}
+          >
+            <div className="font-bold text-slate-900">
+              Расставить все на уровне?
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Найдено модулей в ряду на этом уровне: {pendingRowLevelPrompt.items.length}. Проставить цепным размером на том же вылете?
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPendingRowLevelPrompt(null)}
+                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Нет
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const items = pendingRowLevelPrompt.items;
+                  setPendingRowLevelPrompt(null);
+                  const eng = engineRef.current;
+                  if (!eng || items.length === 0) return;
+                  if (eng.cascadeRafId) cancelAnimationFrame(eng.cascadeRafId);
+
+                  const nowStart = performance.now();
+                  eng.cascadeAnims = items.map((it, idx) => ({
+                    moduleId: it.moduleId,
+                    p1: it.p1,
+                    p2: it.p2,
+                    offsetVec: it.offsetVec,
+                    targetOffsetMm: it.offsetMm,
+                    startTime: nowStart + idx * 125,
+                    duration: 280,
+                    playedSound: false,
+                  }));
+
+                  const tickCascade = () => {
+                    const currentEng = engineRef.current;
+                    if (!currentEng) return;
+                    const now = performance.now();
+                    let allDone = true;
+
+                    currentEng.cascadeAnims.forEach((anim, idx) => {
+                      if (now >= anim.startTime && !anim.playedSound) {
+                        anim.playedSound = true;
+                        playDimensionCascadeNote(idx + 1, currentEng.cascadeAnims.length + 1);
+                      }
+                      if (now < anim.startTime + anim.duration) {
+                        allDone = false;
+                      }
+                    });
+
+                    currentEng.updateCustomDims(null);
+
+                    if (!allDone) {
+                      currentEng.cascadeRafId = requestAnimationFrame(tickCascade);
+                    } else {
+                      currentEng.cascadeAnims = [];
+                      currentEng.cascadeRafId = 0;
+                      playDimensionCompleteChime();
+                      const batch = items.map((it) => ({
+                        p1: it.p1,
+                        p2: it.p2,
+                        kind: 'linear' as const,
+                        offsetVec: it.offsetVec,
+                        offsetMm: it.offsetMm,
+                        moduleId: it.moduleId,
+                      }));
+                      if (propsRef.current.onAddCustomDimensionsBatch) {
+                        propsRef.current.onAddCustomDimensionsBatch(batch);
+                      } else {
+                        batch.forEach((b) =>
+                          propsRef.current.onAddCustomDimension(b.p1, b.p2, {
+                            kind: b.kind,
+                            offsetVec: b.offsetVec,
+                            offsetMm: b.offsetMm,
+                            moduleId: b.moduleId,
+                          }),
+                        );
+                      }
+                      currentEng.updateCustomDims(null);
+                    }
+                  };
+
+                  eng.cascadeRafId = requestAnimationFrame(tickCascade);
+                }}
+                className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+              >
+                Да
+              </button>
+            </div>
           </div>
         )}
 
