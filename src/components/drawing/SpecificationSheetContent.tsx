@@ -38,50 +38,95 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
 }) => {
   const x = frameX + 4.5;
   const w = frameW - 9;
-  const maxY = frameY + frameH - stampH - 4;
-  let curY = frameY + 13.5;
-
-  const specFont = Math.max(2.0, Math.min(5.5, lineSettings?.specFontSizeMm ?? 3.0));
-  const headFont = Math.max(2.2, Number((specFont * 0.94).toFixed(2)));
-  const titleFont = Math.max(2.8, Number((specFont * 1.15).toFixed(2)));
+  const startY = frameY + 12.5;
+  const maxY = frameY + frameH - stampH - 3.5;
+  const availTotalH = Math.max(40, maxY - startY);
 
   const allParts = moduleSpecs.flatMap((ms) =>
     ms.allRows.map((r) => ({ ...r, moduleLabel: `К${ms.moduleIndex}` })),
   );
 
-  // 1. Material Summary Table (configurable readable typography)
-  const matRowH = Math.max(5.5, specFont * 2.05);
-  const matHeadH = Math.max(6.2, specFont * 2.2);
-  const matRows = materialSummaries.slice(0, 10);
-  const matTblH = matHeadH + Math.max(1, matRows.length) * matRowH;
+  // Auto-fit font size and row heights so all 3 tables fit cleanly on the sheet without overflow
+  const userSpecFont = Math.max(2.0, Math.min(5.5, lineSettings?.specFontSizeMm ?? 3.0));
+  const matRows = materialSummaries;
+  const hwRows = totalHardware;
+
+  const computeLayout = (fontMm: number) => {
+    const gapTitle = Math.max(3.6, fontMm * 1.6);
+    const gapSection = Math.max(2.2, fontMm * 1.15);
+    const matRowH = Math.max(2.9, fontMm * 1.85);
+    const matHeadH = Math.max(3.3, fontMm * 2.0);
+    const matTblH = matHeadH + Math.max(1, matRows.length) * matRowH;
+
+    const hwRowH = Math.max(2.85, fontMm * 1.82);
+    const hwHeadH = Math.max(3.2, fontMm * 1.98);
+    const hwTblH = hwHeadH + Math.max(1, hwRows.length) * hwRowH;
+
+    const cutRowH = Math.max(2.8, fontMm * 1.78);
+    const cutHeadH = Math.max(3.2, fontMm * 1.98);
+    const cutTblH = cutHeadH + Math.max(1, allParts.length) * cutRowH;
+
+    const totalH =
+      gapTitle + matTblH + gapSection +
+      gapTitle + hwTblH + gapSection +
+      gapTitle + cutTblH;
+
+    return {
+      fontMm,
+      gapTitle,
+      gapSection,
+      matRowH,
+      matHeadH,
+      matTblH,
+      hwRowH,
+      hwHeadH,
+      hwTblH,
+      cutRowH,
+      cutHeadH,
+      cutTblH,
+      totalH,
+    };
+  };
+
+  let layout = computeLayout(userSpecFont);
+  for (let f = userSpecFont; f >= 1.45; f = Number((f - 0.1).toFixed(2))) {
+    const cand = computeLayout(f);
+    layout = cand;
+    if (cand.totalH <= availTotalH) break;
+  }
+
+  const specFont = layout.fontMm;
+  const headFont = Math.max(1.5, Number((specFont * 0.94).toFixed(2)));
+  const titleFont = Math.max(1.9, Number((specFont * 1.12).toFixed(2)));
+
+  const matY = startY;
+  const matRowH = layout.matRowH;
+  const matHeadH = layout.matHeadH;
+  const matTblH = layout.matTblH;
   const matCols = [w * 0.36, w * 0.14, w * 0.08, w * 0.09, w * 0.11, w * 0.11, w * 0.11];
-  const matY = curY;
-  curY += 6.2 + matTblH + 5;
 
-  // 2. Hardware Table
-  const hwRows = totalHardware.slice(0, 9);
-  const hwRowH = Math.max(5.4, specFont * 2.0);
-  const hwHeadH = Math.max(6.0, specFont * 2.15);
-  const hwTblH = hwHeadH + Math.max(1, hwRows.length) * hwRowH;
-  const hwY = curY;
-  curY += 6.2 + hwTblH + 5;
+  const hwY = matY + layout.gapTitle + matTblH + layout.gapSection;
+  const hwRowH = layout.hwRowH;
+  const hwHeadH = layout.hwHeadH;
+  const hwTblH = layout.hwTblH;
 
-  // 3. Detailed Cutlist Table (remaining vertical space)
-  const availCutH = Math.max(24, maxY - curY - 7);
-  const cutRowH = Math.max(5.2, specFont * 1.95);
-  const cutHeadH = Math.max(6.0, specFont * 2.15);
+  const curY = hwY + layout.gapTitle + hwTblH + layout.gapSection;
+  const availCutH = Math.max(14, maxY - curY - layout.gapTitle);
+  const cutRowH = layout.cutRowH;
+  const cutHeadH = layout.cutHeadH;
   const maxCutRows = Math.max(1, Math.floor((availCutH - cutHeadH) / cutRowH));
   const cutRows = allParts.slice(0, maxCutRows);
   const cutTblH = cutHeadH + Math.max(1, cutRows.length) * cutRowH;
   const charScale = 2.75 / specFont;
+  const tblOffset = Math.max(3.4, layout.gapTitle - 0.6);
 
   return (
     <g>
       <text
         x={frameX + frameW * 0.5}
-        y={frameY + 8.5}
+        y={frameY + 8.2}
         textAnchor="middle"
-        fontSize={Math.max(4.0, specFont * 1.45)}
+        fontSize={Math.max(3.2, Math.min(4.8, specFont * 1.42))}
         fontWeight={700}
         fill="#0f172a"
       >
@@ -90,12 +135,12 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
       </text>
 
       {/* Section 1: Material & Edge Summary */}
-      <text x={x} y={matY + 4.2} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
+      <text x={x} y={matY + tblOffset - 1.3} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
         1. Сводная ведомость материалов и кромок
       </text>
       <rect
         x={x}
-        y={matY + 5.8}
+        y={matY + tblOffset}
         width={w}
         height={matTblH}
         fill="#ffffff"
@@ -104,9 +149,9 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
       />
       <line
         x1={x}
-        y1={matY + 5.8 + matHeadH}
+        y1={matY + tblOffset + matHeadH}
         x2={x + w}
-        y2={matY + 5.8 + matHeadH}
+        y2={matY + tblOffset + matHeadH}
         stroke="#1e3a8a"
         strokeWidth={0.32}
       />
@@ -129,16 +174,16 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
               {i > 0 && (
                 <line
                   x1={px}
-                  y1={matY + 5.8}
+                  y1={matY + tblOffset}
                   x2={px}
-                  y2={matY + 5.8 + matTblH}
+                  y2={matY + tblOffset + matTblH}
                   stroke="#1e3a8a"
                   strokeWidth={0.22}
                 />
               )}
               <text
                 x={i >= 2 ? px + matCols[i] * 0.5 : px + 1.6}
-                y={matY + 5.8 + matHeadH * 0.66}
+                y={matY + tblOffset + matHeadH * 0.66}
                 textAnchor={i >= 2 ? 'middle' : 'start'}
                 fontSize={headFont}
                 fontWeight={700}
@@ -151,7 +196,7 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
         });
       })()}
       {matRows.map((m, idx) => {
-        const ry = matY + 5.8 + matHeadH + idx * matRowH;
+        const ry = matY + tblOffset + matHeadH + idx * matRowH;
         const vals = [
           m.materialName,
           m.categoryLabel,
@@ -189,14 +234,14 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
       })}
 
       {/* Section 2: Hardware Summary */}
-      {hwY + 18 < maxY && (
+      {hwY + 10 < maxY && (
         <g>
-          <text x={x} y={hwY + 4.2} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
+          <text x={x} y={hwY + tblOffset - 1.3} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
             2. Сводная ведомость фурнитуры (Итого по смете: {formatCurrency(bom.totalCost)})
           </text>
           <rect
             x={x}
-            y={hwY + 5.8}
+            y={hwY + tblOffset}
             width={w}
             height={hwTblH}
             fill="#ffffff"
@@ -205,18 +250,18 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
           />
           <line
             x1={x}
-            y1={hwY + 5.8 + hwHeadH}
+            y1={hwY + tblOffset + hwHeadH}
             x2={x + w}
-            y2={hwY + 5.8 + hwHeadH}
+            y2={hwY + tblOffset + hwHeadH}
             stroke="#1e3a8a"
             strokeWidth={0.32}
           />
-          <text x={x + 1.8} y={hwY + 5.8 + hwHeadH * 0.66} fontSize={headFont} fontWeight={700} fill="#1e3a8a">
+          <text x={x + 1.8} y={hwY + tblOffset + hwHeadH * 0.66} fontSize={headFont} fontWeight={700} fill="#1e3a8a">
             Наименование фурнитуры и комплектующих
           </text>
           <text
             x={x + w * 0.72}
-            y={hwY + 5.8 + hwHeadH * 0.66}
+            y={hwY + tblOffset + hwHeadH * 0.66}
             textAnchor="middle"
             fontSize={headFont}
             fontWeight={700}
@@ -224,27 +269,27 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
           >
             Кол-во
           </text>
-          <text x={x + w * 0.8} y={hwY + 5.8 + hwHeadH * 0.66} fontSize={headFont} fontWeight={700} fill="#1e3a8a">
+          <text x={x + w * 0.8} y={hwY + tblOffset + hwHeadH * 0.66} fontSize={headFont} fontWeight={700} fill="#1e3a8a">
             Примечание
           </text>
           <line
             x1={x + w * 0.65}
-            y1={hwY + 5.8}
+            y1={hwY + tblOffset}
             x2={x + w * 0.65}
-            y2={hwY + 5.8 + hwTblH}
+            y2={hwY + tblOffset + hwTblH}
             stroke="#1e3a8a"
             strokeWidth={0.22}
           />
           <line
             x1={x + w * 0.78}
-            y1={hwY + 5.8}
+            y1={hwY + tblOffset}
             x2={x + w * 0.78}
-            y2={hwY + 5.8 + hwTblH}
+            y2={hwY + tblOffset + hwTblH}
             stroke="#1e3a8a"
             strokeWidth={0.22}
           />
           {hwRows.map((hw, idx) => {
-            const ry = hwY + 5.8 + hwHeadH + idx * hwRowH;
+            const ry = hwY + tblOffset + hwHeadH + idx * hwRowH;
             return (
               <g key={`hw-sum-${idx}`}>
                 {idx > 0 && (
@@ -263,7 +308,7 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
                 >
                   {hw.quantity} шт
                 </text>
-                <text x={x + w * 0.8} y={ry + hwRowH * 0.69} fontSize={Math.max(2.1, specFont * 0.92)} fill="#475569">
+                <text x={x + w * 0.8} y={ry + hwRowH * 0.69} fontSize={Math.max(1.4, specFont * 0.92)} fill="#475569">
                   {hw.note.slice(0, Math.max(8, Math.round(18 * charScale)))}
                 </text>
               </g>
@@ -273,14 +318,14 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
       )}
 
       {/* Section 3: Full Project Part Cutlist */}
-      {curY + 18 < maxY && (
+      {curY + 10 < maxY && (
         <g>
-          <text x={x} y={curY + 4.2} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
+          <text x={x} y={curY + tblOffset - 1.3} fontSize={titleFont} fontWeight={700} fill="#1e3a8a">
             3. Карта раскроя деталей проекта (показано {cutRows.length} из {allParts.length})
           </text>
           <rect
             x={x}
-            y={curY + 5.8}
+            y={curY + tblOffset}
             width={w}
             height={cutTblH}
             fill="#ffffff"
@@ -289,9 +334,9 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
           />
           <line
             x1={x}
-            y1={curY + 5.8 + cutHeadH}
+            y1={curY + tblOffset + cutHeadH}
             x2={x + w}
-            y2={curY + 5.8 + cutHeadH}
+            y2={curY + tblOffset + cutHeadH}
             stroke="#1e3a8a"
             strokeWidth={0.32}
           />
@@ -309,16 +354,16 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
                       {ci > 0 && (
                         <line
                           x1={px}
-                          y1={curY + 5.8}
+                          y1={curY + tblOffset}
                           x2={px}
-                          y2={curY + 5.8 + cutTblH}
+                          y2={curY + tblOffset + cutTblH}
                           stroke="#1e3a8a"
                           strokeWidth={0.22}
                         />
                       )}
                       <text
                         x={ci === 0 || ci === 1 || ci === 3 ? px + cw[ci] * 0.5 : px + 1.5}
-                        y={curY + 5.8 + cutHeadH * 0.66}
+                        y={curY + tblOffset + cutHeadH * 0.66}
                         textAnchor={ci === 0 || ci === 1 || ci === 3 ? 'middle' : 'start'}
                         fontSize={headFont}
                         fontWeight={700}
@@ -330,7 +375,7 @@ export const SpecificationSheetContent: React.FC<SpecificationSheetContentProps>
                   );
                 })}
                 {cutRows.map((r, ri) => {
-                  const ry = curY + 5.8 + cutHeadH + ri * cutRowH;
+                  const ry = curY + tblOffset + cutHeadH + ri * cutRowH;
                   let rcx = x;
                   const vals = [
                     `${r.position}`,

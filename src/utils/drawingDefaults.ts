@@ -100,6 +100,7 @@ export const DEFAULT_DRAWING_LINE_SETTINGS: DrawingLineSettings = {
   textFontSizeMm: 2.35,
   textItalic: true,
   arrowLenMm: 2.2,
+  dimEndStyle: 'arrow',
   dimColor: '#1d4ed8',
   useRadialMenu: true,
   calloutFontSizeMm: 4.3,

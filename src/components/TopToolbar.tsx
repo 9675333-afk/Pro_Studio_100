@@ -23,6 +23,7 @@ import {
   Ruler,
   Save,
   ShieldAlert,
+  Sliders,
   Sparkles,
   Square,
   SunMedium,
@@ -61,6 +62,7 @@ interface TopToolbarProps {
   onToggleShowDimensions: () => void;
   dimensionToolActive: boolean;
   onToggleDimensionTool: () => void;
+  onOpenDimSettings?: () => void;
   renderMode: RenderMode;
   onChangeRenderMode: (mode: RenderMode) => void;
   hasSelection: boolean;
@@ -162,6 +164,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleShowDimensions,
   dimensionToolActive,
   onToggleDimensionTool,
+  onOpenDimSettings,
   renderMode,
   onChangeRenderMode,
   hasSelection,
@@ -470,19 +473,31 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleDimensionTool}
-          title="Проставить произвольный размер на 2D/3D сцене (2 клика)"
-          className={`flex items-center gap-1 rounded-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
-            dimensionToolActive
-              ? 'bg-orange-600 text-white shadow-xs'
-              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <PencilRuler className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">Размер</span>
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleDimensionTool}
+            title="Проставить произвольный размер на 2D/3D сцене (2 клика)"
+            className={`flex items-center gap-1 rounded-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
+              dimensionToolActive
+                ? 'bg-orange-600 text-white shadow-xs'
+                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <PencilRuler className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Размер</span>
+          </button>
+          {onOpenDimSettings && (
+            <button
+              type="button"
+              onClick={onOpenDimSettings}
+              title="Настройки размеров, стрелок/засечек, шрифта и линий (общие для 3D и 2D)"
+              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-blue-700"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
 
         <div className="h-5 w-px bg-slate-200 mx-0.5" />
 

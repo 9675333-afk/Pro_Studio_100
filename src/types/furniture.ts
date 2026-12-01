@@ -146,6 +146,16 @@ export interface RoomFeature {
   locked: boolean;
 }
 
+export interface InteriorDimMeta {
+  groupId: string;
+  axis: 'x' | 'y' | 'z';
+  sign: 1 | -1;
+  bayIndex?: number;
+  startFrac?: number;
+  role: 'gap' | 'callout' | 'thickness';
+  calloutIndex?: number;
+}
+
 export interface CustomDimension {
   id: string;
   p1: { x: number; y: number; z: number };
@@ -154,9 +164,11 @@ export interface CustomDimension {
   points?: Array<{ x: number; y: number; z: number }>;
   offsetVec?: { x: number; y: number; z: number };
   offsetMm?: number;
+  textFlip?: boolean;
   moduleId?: string;
   customText?: string;
   label?: string;
+  interiorMeta?: InteriorDimMeta;
 }
 
 export type RenderMode =
@@ -252,6 +264,10 @@ export type DrawingViewType = 'top' | 'front' | 'right' | 'iso';
 
 export type DrawingDocType = 'agreement' | 'assembly' | 'specification';
 
+export type AgreementSheetMode = 'with-facades' | 'no-facades' | 'facades-only';
+
+export type DimEndStyle = 'arrow' | 'tick';
+
 export type DrawingDimensionKind =
   | 'linear'
   | 'reverse'
@@ -271,6 +287,7 @@ export interface DrawingDimPoint {
 export interface DrawingDimension {
   id: string;
   docType: DrawingDocType;
+  agreementSheet?: AgreementSheetMode;
   moduleId?: string; // scoped to specific module sheet on assembly tab
   kind: DrawingDimensionKind;
   view: DrawingViewType | 'sheet';
@@ -282,7 +299,9 @@ export interface DrawingDimension {
   axisLock?: 'auto' | 'h' | 'v';
   paperPerRealMm?: number; // accurate scale override (e.g. inside magnified Node A)
   extDir?: { ux: number; uy: number }; // unit screen direction of extension lines (for neat iso alignment)
+  textFlip?: boolean;
   customText?: string;
+  interiorMeta?: InteriorDimMeta;
 }
 
 export type DrawingCalloutSource = 'partName' | 'position' | 'material' | 'custom';
@@ -290,6 +309,7 @@ export type DrawingCalloutSource = 'partName' | 'position' | 'material' | 'custo
 export interface DrawingCallout {
   id: string;
   docType: DrawingDocType;
+  agreementSheet?: AgreementSheetMode;
   moduleId?: string;
   anchorX: number; // paper mm
   anchorY: number; // paper mm
@@ -334,6 +354,7 @@ export interface DrawingLineSettings {
   textFontSizeMm: number;
   textItalic: boolean;
   arrowLenMm: number;
+  dimEndStyle?: DimEndStyle;
   dimColor: string;
   useRadialMenu: boolean;
   calloutFontSizeMm?: number;

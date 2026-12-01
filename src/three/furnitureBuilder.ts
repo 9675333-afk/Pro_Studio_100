@@ -294,6 +294,8 @@ function addMilledFrontPart(
   const mesh = new THREE.Mesh(geo, resolvedMat);
   mesh.position.set(xMm * MM_TO_M, yMm * MM_TO_M, zMm * MM_TO_M);
   mesh.userData.partRole = role;
+  mesh.userData.isSharedGeo = true;
+  mesh.userData.frontProfileId = profileId;
   mesh.userData.boxDimsMm = { w: wMm, h: hMm, d: dMm };
   mesh.castShadow = renderMode !== 'wireframe' && renderMode !== 'translucent';
   mesh.receiveShadow = renderMode !== 'wireframe';
@@ -346,6 +348,7 @@ function addBarHandle(
   const bar = new THREE.Mesh(barGeo, resolved);
   bar.position.set(xMm * MM_TO_M, yMm * MM_TO_M, (zMm + 16) * MM_TO_M);
   bar.userData.partRole = 'hardware';
+  bar.userData.isSharedGeo = true;
   bar.castShadow = true;
   parent.add(bar);
 
@@ -362,6 +365,8 @@ function addBarHandle(
   const s2 = new THREE.Mesh(standGeo, resolved);
   s1.userData.partRole = 'hardware';
   s2.userData.partRole = 'hardware';
+  s1.userData.isSharedGeo = true;
+  s2.userData.isSharedGeo = true;
   if (vertical) {
     s1.position.set(xMm * MM_TO_M, yMm * MM_TO_M + offset, (zMm + 7) * MM_TO_M);
     s2.position.set(xMm * MM_TO_M, yMm * MM_TO_M - offset, (zMm + 7) * MM_TO_M);

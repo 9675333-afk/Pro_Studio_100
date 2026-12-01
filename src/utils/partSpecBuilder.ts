@@ -222,7 +222,7 @@ export function buildProjectAssemblySpecs(
     } else {
       // Left & Right side uprights (стойки)
       pushRow(carcassRows, {
-        partName: 'стойка левая',
+        partName: 'Стойка левая',
         group: 'carcass',
         quantity: 1,
         lengthMm: carcassH,
@@ -248,7 +248,7 @@ export function buildProjectAssemblySpecs(
         ],
       });
       pushRow(carcassRows, {
-        partName: 'стойка правая',
+        partName: 'Стойка правая',
         group: 'carcass',
         quantity: 1,
         lengthMm: carcassH,
@@ -276,7 +276,7 @@ export function buildProjectAssemblySpecs(
 
       // Bottom (дно)
       pushRow(carcassRows, {
-        partName: 'дно',
+        partName: 'Дно',
         group: 'carcass',
         quantity: 1,
         lengthMm: innerW,
@@ -305,7 +305,7 @@ export function buildProjectAssemblySpecs(
       // Top / Stretchers (крыша или монтажные планки)
       if (mod.hasCountertop && !mod.hasOven) {
         pushRow(carcassRows, {
-          partName: 'монтажная планка',
+          partName: 'Монтажная планка',
           group: 'carcass',
           quantity: 2,
           lengthMm: innerW,
@@ -342,7 +342,7 @@ export function buildProjectAssemblySpecs(
         });
       } else {
         pushRow(carcassRows, {
-          partName: 'крыша',
+          partName: 'Крыша',
           group: 'carcass',
           quantity: 1,
           lengthMm: innerW,
@@ -373,7 +373,7 @@ export function buildProjectAssemblySpecs(
       const hasDivider = mod.kind === 'wardrobe-sliding' || (W >= 900 && mod.kind !== 'desk');
       if (hasDivider) {
         pushRow(carcassRows, {
-          partName: 'перегородка',
+          partName: 'Перегородка',
           group: 'carcass',
           quantity: 1,
           lengthMm: carcassH - t * 2,
@@ -420,7 +420,7 @@ export function buildProjectAssemblySpecs(
           });
         }
         pushRow(carcassRows, {
-          partName: 'полка',
+          partName: 'Полка',
           group: 'carcass',
           quantity: mod.shelfCount,
           lengthMm: shelfW,
@@ -439,7 +439,7 @@ export function buildProjectAssemblySpecs(
       // Back HDF wall
       if (mod.kind !== 'desk') {
         pushRow(carcassRows, {
-          partName: 'задняя стенка ХДФ',
+          partName: 'Задняя стенка ХДФ',
           group: 'carcass',
           quantity: 1,
           lengthMm: Math.max(100, carcassH - 6),
@@ -501,11 +501,15 @@ export function buildProjectAssemblySpecs(
             d: isMilled && mod.kind !== 'wardrobe-sliding' ? frontThick : 18,
             rotY: 0,
             role: 'front',
+            frontProfileId:
+              isMilled && mod.kind !== 'wardrobe-sliding'
+                ? mod.frontProfileId ?? 'fiesta-classic'
+                : undefined,
           });
         }
 
         pushRow(facadeRows, {
-          partName: 'дно выдв. ящика',
+          partName: 'Дно выдв. ящика',
           group: 'carcass',
           quantity: mod.drawerCount,
           lengthMm: dnoD,
@@ -521,7 +525,7 @@ export function buildProjectAssemblySpecs(
         });
 
         pushRow(facadeRows, {
-          partName: 'фасад ящика',
+          partName: 'Фасад ящика',
           group: 'facade',
           quantity: mod.drawerCount,
           lengthMm: eachH,
@@ -565,11 +569,15 @@ export function buildProjectAssemblySpecs(
             d: isMilled && !isSliding ? frontThick : 18,
             rotY: 0,
             role: 'front',
+            frontProfileId:
+              isMilled && !isSliding && mod.kind !== 'wall-glass'
+                ? mod.frontProfileId ?? 'fiesta-classic'
+                : undefined,
           });
         }
 
         pushRow(facadeRows, {
-          partName: mod.kind === 'wardrobe-sliding' ? 'дверь-купе' : 'фасад',
+          partName: mod.kind === 'wardrobe-sliding' ? 'Дверь-купе' : 'Фасад',
           group: 'facade',
           quantity: mod.doorCount,
           lengthMm: doorH,
@@ -604,7 +612,7 @@ export function buildProjectAssemblySpecs(
       // Countertop
       if (mod.hasCountertop) {
         pushRow(countertopRows, {
-          partName: 'столешница',
+          partName: 'Столешница',
           group: 'countertop',
           quantity: 1,
           lengthMm: W,

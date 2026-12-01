@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { RotateCcw, Sliders, X } from 'lucide-react';
 import { DrawingLineSettings } from '../../types/furniture';
 import {
@@ -9,6 +9,7 @@ import {
 
 interface DrawingSettingsModalProps {
   open: boolean;
+  initialSubPanel?: 'none' | 'text' | 'dims';
   settings: DrawingLineSettings;
   onChange: (next: DrawingLineSettings) => void;
   onClose: () => void;
@@ -65,11 +66,18 @@ const LinePreviewSvg: React.FC<{ def: GostLineTypeDef; color: string }> = ({ def
 
 export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   open,
+  initialSubPanel = 'none',
   settings,
   onChange,
   onClose,
 }) => {
-  const [subPanel, setSubPanel] = useState<'none' | 'text' | 'dims'>('none');
+  const [subPanel, setSubPanel] = useState<'none' | 'text' | 'dims'>(initialSubPanel);
+
+  useEffect(() => {
+    if (open) {
+      setSubPanel(initialSubPanel);
+    }
+  }, [open, initialSubPanel]);
 
   if (!open) return null;
 
@@ -78,7 +86,7 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   const activeColor = settings.lineColors[activeDef.id] ?? activeDef.defaultColor;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4">
       <div className="flex w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-300 bg-white text-xs shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
@@ -338,33 +346,64 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
 
           {/* Sub-panel: Параметры размеров */}
           {subPanel === 'dims' && (
-            <div className="grid grid-cols-2 gap-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
-              <label className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-700">Длина стрелки (мм):</span>
-                <input
-                  type="number"
-                  step={0.2}
-                  min={1.2}
-                  max={4.5}
-                  value={settings.arrowLenMm}
-                  onChange={(e) =>
-                    onChange({
-                      ...settings,
-                      arrowLenMm: Math.max(1.2, Math.min(4.5, Number(e.target.value) || 2.2)),
-                    })
-                  }
-                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-700">Цвет размерных линий:</span>
-                <input
-                  type="color"
-                  value={settings.dimColor}
-                  onChange={(e) => onChange({ ...settings, dimColor: e.target.value })}
-                  className="h-6 w-8 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
-                />
-              </label>
+            <div className="flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-slate-700">Окончания размеров (3D и 2D):</span>
+                <div className="flex items-center rounded-md border border-slate-300 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onChange({ ...settings, dimEndStyle: 'arrow' })}
+                    className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      (settings.dimEndStyle ?? 'arrow') === 'arrow'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Стрелки (ГОСТ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChange({ ...settings, dimEndStyle: 'tick' })}
+                    className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      settings.dimEndStyle === 'tick'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Засечки (45°)
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700">
+                    {settings.dimEndStyle === 'tick' ? 'Размер засечки (мм):' : 'Длина стрелки (мм):'}
+                  </span>
+                  <input
+                    type="number"
+                    step={0.2}
+                    min={1.2}
+                    max={4.5}
+                    value={settings.arrowLenMm}
+                    onChange={(e) =>
+                      onChange({
+                        ...settings,
+                        arrowLenMm: Math.max(1.2, Math.min(4.5, Number(e.target.value) || 2.2)),
+                      })
+                    }
+                    className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700">Цвет размерных линий:</span>
+                  <input
+                    type="color"
+                    value={settings.dimColor}
+                    onChange={(e) => onChange({ ...settings, dimColor: e.target.value })}
+                    className="h-6 w-8 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+                  />
+                </label>
+              </div>
             </div>
           )}
 

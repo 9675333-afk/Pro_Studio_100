@@ -604,76 +604,51 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>Стиль фасада</span>
-                      {onApplyFrontStyleAll && (
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
+                      <span>Фрезеровка фасада</span>
+                      <span className="text-[10px] text-teal-700 font-medium">Вкладка «Фрезеровки» справа</span>
+                    </div>
+                    <div className="rounded bg-teal-50/80 p-2 border border-teal-200 text-[11px] text-teal-900">
+                      <div className="font-semibold">
+                        {selectedMod.frontStyle === 'flat'
+                          ? 'Гладкий фасад (18 мм)'
+                          : `Фрезеровка: ${FACADE_PROFILES.find((p) => p.id === (selectedMod.frontProfileId ?? 'fiesta-classic'))?.name ?? 'Fiesta'}`}
+                      </div>
+                      <div className="mt-1 text-[10px] text-teal-700">
+                        Перетащите другую фрезеровку из вкладки «Фрезеровки» справа или переключите тип:
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() =>
-                            onApplyFrontStyleAll(selectedMod.frontStyle ?? 'profile-classic')
-                          }
-                          className="text-blue-600 hover:underline"
-                        >
-                          Ко всем
-                        </button>
-                      )}
-                    </div>
-                    <select
-                      value={selectedMod.frontStyle ?? 'profile-classic'}
-                      onChange={(e) =>
-                        onUpdateModule(
-                          selectedMod.id,
-                          { frontStyle: e.target.value as FrontStyle },
-                          true,
-                        )
-                      }
-                      className="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900"
-                    >
-                      <option value="profile-classic">
-                        Фрезеровка (каталог профилей)
-                      </option>
-                      <option value="flat">Гладкий 18 мм</option>
-                    </select>
-
-                    {(selectedMod.frontStyle ?? 'profile-classic') === 'profile-classic' && (
-                      <div className="mt-2 space-y-1.5">
-                        <div className="text-[10px] font-medium text-slate-600">Каталог фрезеровок:</div>
-                        <select
-                          value={selectedMod.frontProfileId ?? 'fiesta-classic'}
-                          onChange={(e) =>
                             onUpdateModule(
                               selectedMod.id,
-                              { frontProfileId: e.target.value },
+                              {
+                                frontStyle:
+                                  selectedMod.frontStyle === 'flat'
+                                    ? 'profile-classic'
+                                    : 'flat',
+                              },
                               true,
                             )
                           }
-                          className="w-full rounded border border-teal-300 bg-teal-50/50 px-2 py-1 text-xs font-medium text-teal-900"
+                          className="rounded bg-teal-700 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-teal-600"
                         >
-                          {FACADE_PROFILES.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({p.thicknessMm} мм)
-                            </option>
-                          ))}
-                        </select>
-                        <div className="rounded bg-teal-50/90 p-1.5 text-[10px] leading-tight text-teal-800 border border-teal-200/80">
-                          <div className="font-semibold text-teal-900">
-                            {FACADE_PROFILES.find((p) => p.id === (selectedMod.frontProfileId ?? 'fiesta-classic'))?.name ?? 'Профиль'}
-                          </div>
-                          <div className="mt-0.5">
-                            {FACADE_PROFILES.find((p) => p.id === (selectedMod.frontProfileId ?? 'fiesta-classic'))?.description}
-                          </div>
-                        </div>
-
-                        {onOpenShowroom && (
-                          <button
-                            type="button"
-                            onClick={onOpenShowroom}
-                            className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-600 transition-colors"
-                          >
-                            🛋 Открыть шоурум и свет
-                          </button>
-                        )}
+                          {selectedMod.frontStyle === 'flat'
+                            ? 'Сделать фрезерованным'
+                            : 'Сделать гладким'}
+                        </button>
                       </div>
+                    </div>
+
+                    {onOpenShowroom && (
+                      <button
+                        type="button"
+                        onClick={onOpenShowroom}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-100 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-200 transition-colors"
+                      >
+                        🛋 Открыть шоурум света
+                      </button>
                     )}
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  DimEndStyle,
   DrawingCallout,
   DrawingConfig,
   DrawingDimension,
@@ -32,8 +33,44 @@ export const GostArrowHead: React.FC<{
 };
 
 /**
+ * Draws a 45° architectural/GOST dimension tick mark centered at (x, y).
+ */
+export const GostTickMark: React.FC<{
+  x: number;
+  y: number;
+  ux: number;
+  uy: number;
+  color?: string;
+  len?: number;
+  strokeWidthMm?: number;
+}> = ({ x, y, ux, uy, color = '#1d4ed8', len = 2.4, strokeWidthMm = 0.34 }) => {
+  const tx = (ux + uy) * 0.70710678;
+  const ty = (uy - ux) * 0.70710678;
+  const half = Math.max(0.95, len * 0.56);
+  return (
+    <line
+      x1={x - tx * half}
+      y1={y - ty * half}
+      x2={x + tx * half}
+      y2={y + ty * half}
+      stroke={color}
+      strokeWidth={strokeWidthMm}
+      strokeLinecap="round"
+    />
+  );
+};
+
+function normalizeGostTextAngleDeg(dy: number, dx: number): number {
+  let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  if (deg > 90) deg -= 180;
+  if (deg <= -90) deg += 180;
+  if (Math.abs(Math.abs(deg) - 90) < 0.05) deg = -90;
+  return deg;
+}
+
+/**
  * Renders a single GOST linear dimension with extension lines protruding 1.6mm past the dim line,
- * sharp closed arrowheads, and centered dimension text placed cleanly along the measured edge.
+ * sharp closed arrowheads (or 45° ticks), and bold centered dimension text without white blobs.
  */
 export const GostLinearDimSvg: React.FC<{
   dimKey?: string;
@@ -50,6 +87,8 @@ export const GostLinearDimSvg: React.FC<{
   fontSizeMm?: number;
   fontItalic?: boolean;
   arrowLenMm?: number;
+  endStyle?: DimEndStyle;
+  textFlip?: boolean;
   selected?: boolean;
   onSelectAndStartDrag?: (e: React.PointerEvent) => void;
   onDelete?: () => void;
@@ -68,6 +107,8 @@ export const GostLinearDimSvg: React.FC<{
   fontSizeMm = 2.35,
   fontItalic = true,
   arrowLenMm = 2.2,
+  endStyle = 'arrow',
+  textFlip = false,
   selected = false,
   onSelectAndStartDrag,
   onDelete,
@@ -90,7 +131,7 @@ export const GostLinearDimSvg: React.FC<{
   const dx = tx2 - tx1;
   const dy = ty2 - ty1;
   const len = Math.hypot(dx, dy);
-  if (len < 0.8) return null;
+  if (len < 0.55) return null;
 
   const ux = dx / len;
   const uy = dy / len;
@@ -116,19 +157,24 @@ export const GostLinearDimSvg: React.FC<{
   const ex2 = extLen2 > 0.2 ? ax2 + (extDir2X / extLen2) * protrude : ax2;
   const ey2 = extLen2 > 0.2 ? ay2 + (extDir2Y / extLen2) * protrude : ay2;
 
-  let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
-  if (deg > 90) deg -= 180;
-  if (deg <= -90) deg += 180;
-
+  const deg = normalizeGostTextAngleDeg(dy, dx);
   const mx = (ax1 + ax2) * 0.5;
   const my = (ay1 + ay2) * 0.5;
   const rad = (deg * Math.PI) / 180;
   const upX = Math.sin(rad);
   const upY = -Math.cos(rad);
-  const outsideText = len < 7.5;
-  const textPosX = outsideText ? ax2 + ux * 4.2 + upX * 1.0 : mx + upX * 1.0;
-  const textPosY = outsideText ? ay2 + uy * 4.2 + upY * 1.0 : my + upY * 1.0;
+  const outsideText = !textFlip && len < 7.5;
+  const textSign = textFlip ? -1 : 1;
+  const textDist = textFlip ? 1.05 + fontSizeMm * 0.78 : 1.05;
+  const textPosX = outsideText
+    ? ax2 + ux * 4.2 + upX * textDist
+    : mx + upX * textDist * textSign;
+  const textPosY = outsideText
+    ? ay2 + uy * 4.2 + upY * textDist
+    : my + upY * textDist * textSign;
   const renderColor = selected ? '#ea580c' : color;
+  const tickStroke = Math.max(0.28, thinStrokeMm * 2.15);
+  const compactInwardArrows = textFlip && len < arrowLenMm * 2.4;
 
   return (
     <g
@@ -168,12 +214,26 @@ export const GostLinearDimSvg: React.FC<{
       {extLen2 > 0.3 && (
         <line x1={x2} y1={y2} x2={ex2} y2={ey2} stroke={renderColor} strokeWidth={thinStrokeMm} opacity={0.85} />
       )}
-      <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={renderColor} strokeWidth={thinStrokeMm * 1.15} />
+      <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={renderColor} strokeWidth={thinStrokeMm * 1.2} />
       {outsideText && (
         <line x1={ax2} y1={ay2} x2={ax2 + ux * 7.0} y2={ay2 + uy * 7.0} stroke={renderColor} strokeWidth={thinStrokeMm} />
       )}
-      <GostArrowHead x={ax1} y={ay1} ux={-ux} uy={-uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
-      <GostArrowHead x={ax2} y={ay2} ux={ux} uy={uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
+      {endStyle === 'tick' ? (
+        <>
+          <GostTickMark x={ax1} y={ay1} ux={ux} uy={uy} color={renderColor} len={arrowLenMm} strokeWidthMm={tickStroke} />
+          <GostTickMark x={ax2} y={ay2} ux={ux} uy={uy} color={renderColor} len={arrowLenMm} strokeWidthMm={tickStroke} />
+        </>
+      ) : compactInwardArrows ? (
+        <>
+          <GostArrowHead x={ax1} y={ay1} ux={ux} uy={uy} color={renderColor} len={Math.min(arrowLenMm, 1.75)} halfW={Math.min(arrowLenMm, 1.75) * 0.21} />
+          <GostArrowHead x={ax2} y={ay2} ux={-ux} uy={-uy} color={renderColor} len={Math.min(arrowLenMm, 1.75)} halfW={Math.min(arrowLenMm, 1.75) * 0.21} />
+        </>
+      ) : (
+        <>
+          <GostArrowHead x={ax1} y={ay1} ux={-ux} uy={-uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
+          <GostArrowHead x={ax2} y={ay2} ux={ux} uy={uy} color={renderColor} len={arrowLenMm} halfW={arrowLenMm * 0.2} />
+        </>
+      )}
       <g transform={`translate(${textPosX}, ${textPosY}) rotate(${deg})`}>
         <text
           x={0}
@@ -182,7 +242,7 @@ export const GostLinearDimSvg: React.FC<{
           fill={renderColor}
           fontSize={fontSizeMm}
           fontFamily="JetBrains Mono, monospace"
-          fontWeight={600}
+          fontWeight={800}
           fontStyle={fontItalic ? 'italic' : 'normal'}
         >
           {text}
@@ -237,6 +297,8 @@ export const GostUserDimensionSvg: React.FC<{
   const fontMm = lineSettings?.textFontSizeMm ?? 2.35;
   const fontItalic = lineSettings?.textItalic ?? true;
   const arrowLen = lineSettings?.arrowLenMm ?? 2.2;
+  const endStyle: DimEndStyle = lineSettings?.dimEndStyle ?? 'arrow';
+  const tickStroke = Math.max(0.28, thinMm * 2.15);
   const effScale = dim.paperPerRealMm ?? paperPerRealMm;
 
   const calcRealDistMm = (
@@ -254,6 +316,9 @@ export const GostUserDimensionSvg: React.FC<{
 
   if (dim.kind === 'linear') {
     const label = dim.customText || `${calcRealDistMm(pts[0], pts[1], dim.axisLock ?? 'auto')}`;
+    const isFlipped = Boolean(
+      dim.textFlip || dim.interiorMeta?.role === 'thickness' || dim.interiorMeta?.role === 'callout',
+    );
     return (
       <GostLinearDimSvg
         x1={pts[0].sx}
@@ -269,6 +334,8 @@ export const GostUserDimensionSvg: React.FC<{
         fontSizeMm={fontMm}
         fontItalic={fontItalic}
         arrowLenMm={arrowLen}
+        endStyle={endStyle}
+        textFlip={isFlipped}
         selected={selected}
         onSelectAndStartDrag={onSelectAndStartDrag}
         onDelete={onDelete}
@@ -368,12 +435,10 @@ export const GostUserDimensionSvg: React.FC<{
           if (segLen < 0.7) return null;
           const sux = segDx / segLen;
           const suy = segDy / segLen;
-          let deg = (Math.atan2(segDy, segDx) * 180) / Math.PI;
-          if (deg > 90) deg -= 180;
-          if (deg <= -90) deg += 180;
+          const deg = normalizeGostTextAngleDeg(segDy, segDx);
           const rad = (deg * Math.PI) / 180;
-          const mx = (a.lx + b.lx) * 0.5 + Math.sin(rad) * 1.0;
-          const my = (a.ly + b.ly) * 0.5 - Math.cos(rad) * 1.0;
+          const mx = (a.lx + b.lx) * 0.5 + Math.sin(rad) * 1.05;
+          const my = (a.ly + b.ly) * 0.5 - Math.cos(rad) * 1.05;
           const val = calcRealDistMm(a.orig, b.orig, lock);
 
           return (
@@ -389,9 +454,18 @@ export const GostUserDimensionSvg: React.FC<{
                   opacity={0.35}
                 />
               )}
-              <line x1={a.lx} y1={a.ly} x2={b.lx} y2={b.ly} stroke={activeColor} strokeWidth={thinMm * 1.15} />
-              <GostArrowHead x={a.lx} y={a.ly} ux={-sux} uy={-suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
-              <GostArrowHead x={b.lx} y={b.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+              <line x1={a.lx} y1={a.ly} x2={b.lx} y2={b.ly} stroke={activeColor} strokeWidth={thinMm * 1.2} />
+              {endStyle === 'tick' ? (
+                <>
+                  <GostTickMark x={a.lx} y={a.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} strokeWidthMm={tickStroke} />
+                  <GostTickMark x={b.lx} y={b.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} strokeWidthMm={tickStroke} />
+                </>
+              ) : (
+                <>
+                  <GostArrowHead x={a.lx} y={a.ly} ux={-sux} uy={-suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+                  <GostArrowHead x={b.lx} y={b.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+                </>
+              )}
               <g transform={`translate(${mx}, ${my}) rotate(${deg})`}>
                 <text
                   x={0}
@@ -400,7 +474,7 @@ export const GostUserDimensionSvg: React.FC<{
                   fill={activeColor}
                   fontSize={fontMm}
                   fontFamily="JetBrains Mono, monospace"
-                  fontWeight={600}
+                  fontWeight={800}
                   fontStyle={fontItalic ? 'italic' : 'normal'}
                 >
                   {val}
@@ -450,9 +524,7 @@ export const GostUserDimensionSvg: React.FC<{
 
     const first = projPts[0];
     const last = projPts[projPts.length - 1];
-    let deg = (Math.atan2(uy, ux) * 180) / Math.PI;
-    if (deg > 90) deg -= 180;
-    if (deg <= -90) deg += 180;
+    const deg = normalizeGostTextAngleDeg(uy, ux);
 
     return (
       <g
@@ -491,7 +563,7 @@ export const GostUserDimensionSvg: React.FC<{
             />
           );
         })}
-        <line x1={first.lx} y1={first.ly} x2={last.lx} y2={last.ly} stroke={activeColor} strokeWidth={thinMm * 1.15} />
+        <line x1={first.lx} y1={first.ly} x2={last.lx} y2={last.ly} stroke={activeColor} strokeWidth={thinMm * 1.2} />
         <circle cx={first.lx} cy={first.ly} r={0.75} fill="#ffffff" stroke={activeColor} strokeWidth={thinMm * 1.3} />
         <text
           x={first.lx}
@@ -500,7 +572,7 @@ export const GostUserDimensionSvg: React.FC<{
           fill={activeColor}
           fontSize={fontMm * 0.9}
           fontFamily="JetBrains Mono, monospace"
-          fontWeight={600}
+          fontWeight={800}
         >
           0
         </text>
@@ -513,7 +585,11 @@ export const GostUserDimensionSvg: React.FC<{
           const val = calcRealDistMm(first.orig, pp.orig, lock);
           return (
             <g key={`bstep-${i}`}>
-              <GostArrowHead x={pp.lx} y={pp.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+              {endStyle === 'tick' ? (
+                <GostTickMark x={pp.lx} y={pp.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} strokeWidthMm={tickStroke} />
+              ) : (
+                <GostArrowHead x={pp.lx} y={pp.ly} ux={sux} uy={suy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
+              )}
               <g transform={`translate(${pp.lx - sux * 2.0}, ${pp.ly - suy * 2.0 - 1.3}) rotate(${deg})`}>
                 <text
                   x={0}
@@ -522,7 +598,7 @@ export const GostUserDimensionSvg: React.FC<{
                   fill={activeColor}
                   fontSize={fontMm}
                   fontFamily="JetBrains Mono, monospace"
-                  fontWeight={600}
+                  fontWeight={800}
                   fontStyle={fontItalic ? 'italic' : 'normal'}
                 >
                   {val}
@@ -560,8 +636,8 @@ export const GostUserDimensionSvg: React.FC<{
         onDoubleClick={onDelete}
       >
         <circle cx={center.sx} cy={center.sy} r={0.42} fill={activeColor} />
-        <line x1={center.sx} y1={center.sy} x2={tipEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
-        <line x1={tipEndX} y1={tipEndY} x2={shelfEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.1} />
+        <line x1={center.sx} y1={center.sy} x2={tipEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.15} />
+        <line x1={tipEndX} y1={tipEndY} x2={shelfEndX} y2={tipEndY} stroke={activeColor} strokeWidth={thinMm * 1.15} />
         <GostArrowHead x={rim.sx} y={rim.sy} ux={ux} uy={uy} color={activeColor} len={arrowLen} halfW={arrowLen * 0.2} />
         <text
           x={(tipEndX + shelfEndX) * 0.5}
@@ -570,7 +646,7 @@ export const GostUserDimensionSvg: React.FC<{
           fill={activeColor}
           fontSize={fontMm}
           fontFamily="JetBrains Mono, monospace"
-          fontWeight={600}
+          fontWeight={800}
           fontStyle={fontItalic ? 'italic' : 'normal'}
         >
           {rReal}
@@ -626,7 +702,7 @@ export const GostUserDimensionSvg: React.FC<{
         fill={activeColor}
         fontSize={fontMm}
         fontFamily="JetBrains Mono, monospace"
-        fontWeight={600}
+        fontWeight={800}
         fontStyle={fontItalic ? 'italic' : 'normal'}
       >
         {dReal}

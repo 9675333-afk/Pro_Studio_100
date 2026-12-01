@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react';
+import { PanelRightClose, PanelRightOpen, Plus, Search, ZoomIn } from 'lucide-react';
 import {
   MODULE_CATEGORY_LABELS,
   MODULE_TEMPLATES,
@@ -13,10 +13,18 @@ import {
   RoomFeatureTemplate,
 } from '../types/furniture';
 import { formatCurrency } from '../utils/costCalculator';
+import {
+  MILLING_CATALOG_ITEMS,
+  MillingCatalogItem,
+  MillingPreviewModal,
+  getMillingThumbnails,
+} from './MillingPreviewModal';
 
 interface RightSidebarProps {
   selectedId: string | null;
   selectedType: 'module' | 'feature' | null;
+  selectedModuleName?: string;
+  hasSelectedModuleWithFacades?: boolean;
   priceConfig: PriceConfig;
   onAddModule: (templateId: string) => void;
   onAddFeature: (templateId: string) => void;
@@ -25,6 +33,7 @@ interface RightSidebarProps {
     slot: 'body' | 'front' | 'top',
     applyToAll: boolean,
   ) => void;
+  onApplyMilling: (profileId: string, applyToAll: boolean) => void;
 }
 
 function ModuleThumbnail({ tpl }: { tpl: ModuleTemplate }) {
@@ -58,6 +67,29 @@ function ModuleThumbnail({ tpl }: { tpl: ModuleTemplate }) {
           )}
           {tpl.hasOven && (
             <rect x="13" y="14" width="22" height="16" rx="1" fill="#334155" />
+          )}
+        </>
+      )}
+    </svg>
+  );
+}
+
+function MillingFallbackSvg({ item }: { item: MillingCatalogItem }) {
+  return (
+    <svg viewBox="0 0 48 56" className="h-full w-full bg-slate-100 p-1">
+      <rect x="4" y="4" width="40" height="48" rx="1.5" fill="#e7dfd5" stroke="#0f766e" strokeWidth="1.4" />
+      {item.id !== 'flat' && (
+        <>
+          <rect x="11" y="11" width="26" height="34" rx="1" fill="#dcd2c5" stroke="#0f766e" strokeWidth="1" />
+          {item.id === 'neo-classic' && (
+            <rect x="14" y="14" width="20" height="28" fill="none" stroke="#0f766e" strokeWidth="0.8" />
+          )}
+          {item.id === 'modern-line' && (
+            <>
+              <line x1="15" y1="4" x2="15" y2="52" stroke="#0f766e" strokeWidth="0.9" />
+              <line x1="24" y1="4" x2="24" y2="52" stroke="#0f766e" strokeWidth="0.9" />
+              <line x1="33" y1="4" x2="33" y2="52" stroke="#0f766e" strokeWidth="0.9" />
+            </>
           )}
         </>
       )}
@@ -119,16 +151,22 @@ function FeatureThumbnail({ tpl }: { tpl: RoomFeatureTemplate }) {
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   selectedId,
   selectedType,
+  selectedModuleName,
+  hasSelectedModuleWithFacades = false,
   priceConfig,
   onAddModule,
   onAddFeature,
   onApplyMaterial,
+  onApplyMilling,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
-  const [activeTab, setActiveTab] = useState<'furniture' | 'parts' | 'room' | 'materials'>('furniture');
+  const [activeTab, setActiveTab] = useState<'furniture' | 'parts' | 'room' | 'millings' | 'materials'>('furniture');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ModuleCategory>('all');
   const [search, setSearch] = useState('');
   const [materialSlot, setMaterialSlot] = useState<'front' | 'body' | 'top'>('front');
+  const [inspectedMilling, setInspectedMilling] = useState<MillingCatalogItem | null>(null);
+
+  const millingThumbnails = useMemo(() => getMillingThumbnails(), []);
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -159,15 +197,24 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     );
   }, [search]);
 
+  const filteredMillings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return MILLING_CATALOG_ITEMS.filter(
+      (p) => !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q),
+    );
+  }, [search]);
+
   const clearDragGlobals = () => {
     const win = window as unknown as {
       __pro100DragTpl?: string;
       __pro100DragFeat?: string;
       __pro100DragMat?: string;
+      __pro100DragMilling?: string;
     };
     win.__pro100DragTpl = undefined;
     win.__pro100DragFeat = undefined;
     win.__pro100DragMat = undefined;
+    win.__pro100DragMilling = undefined;
   };
 
   if (collapsed) {
@@ -176,261 +223,343 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          title="Развернуть библиотеку"
+          title="Развернуть панель библиотеки"
           className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100"
         >
-          <ChevronLeft className="h-4 w-4" />
+          <PanelRightOpen className="h-4 w-4" />
         </button>
       </div>
     );
   }
 
   return (
-    <aside className="relative z-20 flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
-      {/* Top Tabs */}
-      <div className="flex items-center justify-between gap-1 border-b border-slate-200 px-2 py-1.5">
-        <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-0.5 overflow-x-auto">
-          {(
-            [
-              ['furniture', 'Мебель'],
-              ['parts', 'Детали'],
-              ['room', 'Проёмы'],
-              ['materials', 'Текстуры'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                activeTab === id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          title="Свернуть библиотеку"
-          className="rounded p-1 text-slate-500 hover:bg-slate-100 shrink-0"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-
-      {/* Search & Filter */}
-      <div className="border-b border-slate-100 p-2.5 flex flex-col gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={
-              activeTab === 'materials'
-                ? 'Поиск декора или ЛДСП...'
-                : activeTab === 'room'
-                  ? 'Окна, двери, коммуникации...'
-                  : 'Поиск модуля в каталоге...'
-            }
-            className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
-          />
+    <>
+      <aside className="relative z-20 flex w-[336px] shrink-0 flex-col border-l border-slate-200 bg-white">
+        {/* Panel Title & Dedicated Collapse Control */}
+        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Библиотека
+          </span>
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            title="Свернуть панель библиотеки"
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 transition-colors"
+          >
+            <PanelRightClose className="h-3.5 w-3.5" />
+            <span>Свернуть</span>
+          </button>
         </div>
 
-        {activeTab === 'furniture' && (
-          <div className="flex flex-wrap gap-1">
+        {/* Full-Width Section Tabs (no overflow, no confusing arrows) */}
+        <div className="border-b border-slate-200 px-2 py-1.5">
+          <div className="flex items-center justify-between gap-0.5 rounded-md bg-slate-100 p-0.5">
             {(
               [
-                ['all', 'Все'],
-                ['kitchen-base', 'Низ'],
-                ['kitchen-wall', 'Верх'],
-                ['tall-wardrobe', 'Шкафы'],
-                ['living-cabinet', 'Корпус'],
-              ] as Array<['all' | ModuleCategory, string]>
-            ).map(([cat, label]) => (
+                ['furniture', 'Мебель'],
+                ['parts', 'Детали'],
+                ['room', 'Проёмы'],
+                ['millings', 'Фрезеровки'],
+                ['materials', 'Текстуры'],
+              ] as const
+            ).map(([id, label]) => (
               <button
-                key={cat}
+                key={id}
                 type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  categoryFilter === cat
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                onClick={() => setActiveTab(id)}
+                className={`flex-1 rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap text-center ${
+                  activeTab === id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {label}
               </button>
             ))}
           </div>
-        )}
+        </div>
 
-        {activeTab === 'materials' && (
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-slate-500">Клик назначит на:</span>
-            <div className="flex rounded bg-slate-100 p-0.5">
+        {/* Search & Filter */}
+        <div className="border-b border-slate-100 p-2.5 flex flex-col gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                activeTab === 'materials'
+                  ? 'Поиск декора или ЛДСП...'
+                  : activeTab === 'millings'
+                    ? 'Поиск фрезеровки фасада...'
+                    : activeTab === 'room'
+                      ? 'Окна, двери, коммуникации...'
+                      : 'Поиск модуля в каталоге...'
+              }
+              className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          {activeTab === 'furniture' && (
+            <div className="flex flex-wrap gap-1">
               {(
                 [
-                  ['front', 'Фасад'],
-                  ['body', 'Корпус'],
-                  ['top', 'Столеш.'],
-                ] as const
-              ).map(([slot, label]) => (
+                  ['all', 'Все'],
+                  ['kitchen-base', 'Низ'],
+                  ['kitchen-wall', 'Верх'],
+                  ['tall-wardrobe', 'Шкафы'],
+                  ['living-cabinet', 'Корпус'],
+                ] as Array<['all' | ModuleCategory, string]>
+              ).map(([cat, label]) => (
                 <button
-                  key={slot}
+                  key={cat}
                   type="button"
-                  onClick={() => setMaterialSlot(slot)}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                    materialSlot === slot
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    categoryFilter === cat
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* Catalog List */}
-      <div className="cad-scroll flex-1 overflow-y-auto p-2.5">
-        {activeTab === 'materials' ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-[11px] text-slate-500 px-0.5">
-              Перетащите текстуру прямо на фасад, корпус или столешницу нужного 3D-модуля (Shift — на весь проект).
-            </p>
-            <div className="grid grid-cols-1 gap-1.5">
-              {filteredMaterials.map((mat) => {
-                const price = priceConfig.materialPrices[mat.id] ?? mat.defaultPricePerSqm;
-                return (
-                  <div
-                    key={mat.id}
-                    draggable
-                    onDragStart={(e) => {
-                      clearDragGlobals();
-                      e.dataTransfer.setData('application/x-pro100-material', mat.id);
-                      e.dataTransfer.effectAllowed = 'copy';
-                      (window as unknown as { __pro100DragMat?: string }).__pro100DragMat = mat.id;
-                    }}
-                    onDragEnd={clearDragGlobals}
-                    onClick={(e) => {
-                      onApplyMaterial(mat.id, materialSlot, e.shiftKey);
-                    }}
-                    className="flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/40 transition-colors"
+          {activeTab === 'materials' && (
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-500">Клик назначит на:</span>
+              <div className="flex rounded bg-slate-100 p-0.5">
+                {(
+                  [
+                    ['front', 'Фасад'],
+                    ['body', 'Корпус'],
+                    ['top', 'Столеш.'],
+                  ] as const
+                ).map(([slot, label]) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setMaterialSlot(slot)}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      materialSlot === slot
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Catalog List */}
+        <div className="cad-scroll flex-1 overflow-y-auto p-2.5">
+          {activeTab === 'millings' ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-[11px] text-slate-500 px-0.5 leading-snug">
+                Перетащите фрезеровку на фасад модуля для замены (Shift — на все). Нажмите на превью, чтобы увеличить и рассмотреть профиль.
+              </p>
+              <div className="grid grid-cols-1 gap-2">
+                {filteredMillings.map((item) => {
+                  const thumbUrl = millingThumbnails[item.id];
+                  return (
                     <div
-                      className="h-9 w-9 shrink-0 rounded border border-slate-300"
-                      style={{
-                        background:
-                          mat.pattern === 'wood'
-                            ? `repeating-linear-gradient(90deg, ${mat.color}, ${mat.color} 4px, ${mat.secondaryColor} 5px)`
-                            : mat.pattern === 'stone'
-                              ? `linear-gradient(135deg, ${mat.color} 0%, ${mat.secondaryColor} 100%)`
-                              : mat.color,
+                      key={item.id}
+                      draggable
+                      onDragStart={(e) => {
+                        clearDragGlobals();
+                        e.dataTransfer.setData('application/x-pro100-milling', item.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                        (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling = item.id;
                       }}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-slate-900">{mat.name}</div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-0.5">
-                        <span>{mat.categoryLabel}</span>
-                        <span className="font-mono-num font-medium text-slate-700">
-                          {formatCurrency(price)}/м²
+                      onDragEnd={clearDragGlobals}
+                      onClick={() => setInspectedMilling(item)}
+                      title="Нажмите для увеличения · Перетащите на модуль для замены фасада"
+                      className="group flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-teal-500 hover:bg-teal-50/40 transition-colors"
+                    >
+                      <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt={item.name}
+                            draggable={false}
+                            className="h-full w-full object-cover pointer-events-none"
+                          />
+                        ) : (
+                          <MillingFallbackSvg item={item} />
+                        )}
+                        <span className="pointer-events-none absolute right-1 bottom-1 flex h-4 w-4 items-center justify-center rounded bg-slate-900/70 text-white opacity-80 group-hover:bg-teal-700 group-hover:opacity-100 transition-colors">
+                          <ZoomIn className="h-2.5 w-2.5" />
                         </span>
                       </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold text-slate-900">
+                          {item.name}
+                        </div>
+                        <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                          {item.description}
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-[11px]">
+                          <span className="font-mono-num font-medium text-teal-700">
+                            {item.thicknessMm} мм{item.frameWidthMm > 0 ? ` · рамка ${item.frameWidthMm} мм` : ''}
+                          </span>
+                          <span className="text-[10px] font-medium text-slate-400 group-hover:text-teal-700">
+                            Увеличить
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : activeTab === 'materials' ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-[11px] text-slate-500 px-0.5">
+                Перетащите текстуру прямо на фасад, корпус или столешницу нужного 3D-модуля (Shift — на весь проект).
+              </p>
+              <div className="grid grid-cols-1 gap-1.5">
+                {filteredMaterials.map((mat) => {
+                  const price = priceConfig.materialPrices[mat.id] ?? mat.defaultPricePerSqm;
+                  return (
+                    <div
+                      key={mat.id}
+                      draggable
+                      onDragStart={(e) => {
+                        clearDragGlobals();
+                        e.dataTransfer.setData('application/x-pro100-material', mat.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                        (window as unknown as { __pro100DragMat?: string }).__pro100DragMat = mat.id;
+                      }}
+                      onDragEnd={clearDragGlobals}
+                      onClick={(e) => {
+                        onApplyMaterial(mat.id, materialSlot, e.shiftKey);
+                      }}
+                      className="flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/40 transition-colors"
+                    >
+                      <div
+                        className="h-9 w-9 shrink-0 rounded border border-slate-300"
+                        style={{
+                          background:
+                            mat.pattern === 'wood'
+                              ? `repeating-linear-gradient(90deg, ${mat.color}, ${mat.color} 4px, ${mat.secondaryColor} 5px)`
+                              : mat.pattern === 'stone'
+                                ? `linear-gradient(135deg, ${mat.color} 0%, ${mat.secondaryColor} 100%)`
+                                : mat.color,
+                        }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium text-slate-900">{mat.name}</div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 mt-0.5">
+                          <span>{mat.categoryLabel}</span>
+                          <span className="font-mono-num font-medium text-slate-700">
+                            {formatCurrency(price)}/м²
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {(!selectedId || selectedType !== 'module') && (
+                <p className="mt-1 text-[11px] text-amber-700">
+                  Перетащите карточку декора мышкой прямо на нужный 3D-модуль на сцене.
+                </p>
+              )}
+            </div>
+          ) : activeTab === 'room' ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-[11px] text-slate-500 px-0.5">
+                Перетащите окна, двери и коммуникации к стене — они прилипнут и повернутся автоматически (включая косые стены).
+              </p>
+              {filteredFeatures.map((feat) => (
+                <div
+                  key={feat.id}
+                  draggable
+                  onDragStart={(e) => {
+                    clearDragGlobals();
+                    e.dataTransfer.setData('application/x-pro100-feature', feat.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    (window as unknown as { __pro100DragFeat?: string }).__pro100DragFeat = feat.id;
+                  }}
+                  onDragEnd={clearDragGlobals}
+                  className="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-emerald-500 hover:bg-emerald-50/30 transition-colors cursor-grab active:cursor-grabbing"
+                >
+                  <FeatureThumbnail tpl={feat} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-slate-900">{feat.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{feat.description}</div>
+                    <div className="font-mono-num text-[11px] text-emerald-700 mt-0.5">
+                      {feat.defaultDims.w} × {feat.defaultDims.h} × {feat.defaultDims.d} мм
                     </div>
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => onAddFeature(feat.id)}
+                    title="Добавить в комнату"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-600 hover:bg-emerald-600 hover:text-white transition-colors"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
             </div>
-            {(!selectedId || selectedType !== 'module') && (
-              <p className="mt-1 text-[11px] text-amber-700">
-                Перетащите карточку декора мышкой прямо на нужный 3D-модуль на сцене.
+          ) : (
+            <div className="flex flex-col gap-2">
+              <p className="text-[11px] text-slate-500 px-0.5">
+                Перетащите блок на 3D-сетку или нажмите «+» для добавления в комнату.
               </p>
-            )}
-          </div>
-        ) : activeTab === 'room' ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-[11px] text-slate-500 px-0.5">
-              Перетащите окна, двери и коммуникации к стене — они прилипнут и повернутся автоматически (включая косые стены).
-            </p>
-            {filteredFeatures.map((feat) => (
-              <div
-                key={feat.id}
-                draggable
-                onDragStart={(e) => {
-                  clearDragGlobals();
-                  e.dataTransfer.setData('application/x-pro100-feature', feat.id);
-                  e.dataTransfer.effectAllowed = 'copy';
-                  (window as unknown as { __pro100DragFeat?: string }).__pro100DragFeat = feat.id;
-                }}
-                onDragEnd={clearDragGlobals}
-                className="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-emerald-500 hover:bg-emerald-50/30 transition-colors cursor-grab active:cursor-grabbing"
-              >
-                <FeatureThumbnail tpl={feat} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-semibold text-slate-900">{feat.name}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{feat.description}</div>
-                  <div className="font-mono-num text-[11px] text-emerald-700 mt-0.5">
-                    {feat.defaultDims.w} × {feat.defaultDims.h} × {feat.defaultDims.d} мм
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onAddFeature(feat.id)}
-                  title="Добавить в комнату"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-600 hover:bg-emerald-600 hover:text-white transition-colors"
+              {filteredTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  draggable
+                  onDragStart={(e) => {
+                    clearDragGlobals();
+                    e.dataTransfer.setData('application/x-pro100-template', tpl.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl = tpl.id;
+                  }}
+                  onDragEnd={clearDragGlobals}
+                  className="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-grab active:cursor-grabbing"
                 >
-                  <Plus className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <p className="text-[11px] text-slate-500 px-0.5">
-              Перетащите блок на 3D-сетку или нажмите «+» для добавления в комнату.
-            </p>
-            {filteredTemplates.map((tpl) => (
-              <div
-                key={tpl.id}
-                draggable
-                onDragStart={(e) => {
-                  clearDragGlobals();
-                  e.dataTransfer.setData('application/x-pro100-template', tpl.id);
-                  e.dataTransfer.effectAllowed = 'copy';
-                  (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl = tpl.id;
-                }}
-                onDragEnd={clearDragGlobals}
-                className="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-grab active:cursor-grabbing"
-              >
-                <ModuleThumbnail tpl={tpl} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-semibold text-slate-900">{tpl.name}</div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {MODULE_CATEGORY_LABELS[tpl.category]}
+                  <ModuleThumbnail tpl={tpl} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-slate-900">{tpl.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {MODULE_CATEGORY_LABELS[tpl.category]}
+                    </div>
+                    <div className="font-mono-num text-[11px] text-slate-600 mt-0.5">
+                      {tpl.defaultDims.w} × {tpl.defaultDims.h} × {tpl.defaultDims.d} мм
+                    </div>
                   </div>
-                  <div className="font-mono-num text-[11px] text-slate-600 mt-0.5">
-                    {tpl.defaultDims.w} × {tpl.defaultDims.h} × {tpl.defaultDims.d} мм
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAddModule(tpl.id)}
+                    title="Добавить в сцену"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white transition-colors"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onAddModule(tpl.id)}
-                  title="Добавить в сцену"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white transition-colors"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </aside>
+              ))}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <MillingPreviewModal
+        item={inspectedMilling}
+        hasSelectedModuleWithFacades={hasSelectedModuleWithFacades}
+        selectedModuleName={selectedModuleName}
+        onApplySelected={(profileId) => onApplyMilling(profileId, false)}
+        onApplyAll={(profileId) => onApplyMilling(profileId, true)}
+        onClose={() => setInspectedMilling(null)}
+      />
+    </>
   );
 };

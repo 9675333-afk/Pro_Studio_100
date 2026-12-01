@@ -6,6 +6,20 @@ export interface RadialCommandItem {
   sub?: string;
 }
 
+export const UNIFIED_RADIAL_COMMANDS: RadialCommandItem[] = [
+  { id: 'dim:linear', label: 'Линейный', sub: '3 шага' },
+  { id: 'dim:reverse', label: 'Наоборот', sub: 'от линии' },
+  { id: 'dim:chain', label: 'Цепной', sub: 'ряд' },
+  { id: 'dim:baseline', label: 'От базы', sub: 'ГОСТ' },
+  { id: 'dim:radial', label: 'Радиус R', sub: 'дуга' },
+  { id: 'dim:diameter', label: 'Диаметр Ø', sub: 'сечение' },
+  { id: 'dim:rapid-overall', label: 'Габарит', sub: 'быстро' },
+  { id: 'dim:rapid-interior', label: 'Наполн.', sub: 'внутри' },
+  { id: 'sec:local', label: 'Сечение', sub: 'местное' },
+  { id: 'sec:plane', label: 'Разрез', sub: 'плоскость' },
+  { id: 'sec:settings', label: 'Меню', sub: 'настройки' },
+];
+
 interface RadialPieMenuProps {
   x: number;
   y: number;
@@ -24,13 +38,21 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
   onClose,
 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const size = 236;
+  const size = items.length > 9 ? 284 : 236;
   const cx = size * 0.5;
   const cy = size * 0.5;
-  const rInner = 34;
-  const rOuter = 108;
+  const rInner = items.length > 9 ? 36 : 34;
+  const rOuter = items.length > 9 ? 134 : 108;
   const count = items.length;
   const sliceAngle = (Math.PI * 2) / count;
+  const clampedLeft =
+    typeof window !== 'undefined'
+      ? Math.max(8, Math.min(window.innerWidth - size - 8, x - cx))
+      : x - cx;
+  const clampedTop =
+    typeof window !== 'undefined'
+      ? Math.max(8, Math.min(window.innerHeight - size - 8, y - cy))
+      : y - cy;
 
   const describeSector = (idx: number) => {
     const startA = -Math.PI * 0.5 + idx * sliceAngle - sliceAngle * 0.5;
@@ -67,8 +89,8 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
       <div
         className="absolute drop-shadow-2xl"
         style={{
-          left: x - cx,
-          top: y - cy,
+          left: clampedLeft,
+          top: clampedTop,
           width: size,
           height: size,
         }}
@@ -77,7 +99,7 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
           <circle cx={cx} cy={cy} r={rOuter + 2} fill="rgba(15, 23, 42, 0.08)" />
           {items.map((item, idx) => {
             const midA = -Math.PI * 0.5 + idx * sliceAngle;
-            const rLabel = (rInner + rOuter) * 0.52;
+            const rLabel = (rInner + rOuter) * (items.length > 9 ? 0.545 : 0.52);
             const lx = cx + Math.cos(midA) * rLabel;
             const ly = cy + Math.sin(midA) * rLabel;
             const isActive = item.id === activeId;
@@ -103,7 +125,7 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
                   x={lx}
                   y={ly + (item.sub ? -1.5 : 3)}
                   textAnchor="middle"
-                  fontSize={10.5}
+                  fontSize={items.length > 9 ? 9.5 : 10.5}
                   fontWeight={700}
                   fill={isHovered ? '#ffffff' : isActive ? '#1d4ed8' : '#0f172a'}
                 >
@@ -112,9 +134,9 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
                 {item.sub && (
                   <text
                     x={lx}
-                    y={ly + 9.5}
+                    y={ly + 8.5}
                     textAnchor="middle"
-                    fontSize={8.5}
+                    fontSize={items.length > 9 ? 7.8 : 8.5}
                     fill={isHovered ? '#dbeafe' : '#64748b'}
                   >
                     {item.sub}
