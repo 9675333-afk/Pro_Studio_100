@@ -101,6 +101,7 @@ interface SceneViewportProps {
     partRole: 'body' | 'front' | 'top' | 'hardware',
     shiftKey: boolean,
   ) => void;
+  onDropMilling?: (profileId: string, targetModuleId: string, shiftKey: boolean) => void;
   onAddCustomDimension: (
     p1: { x: number; y: number; z: number },
     p2: { x: number; y: number; z: number },
@@ -660,7 +661,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           grp.remove(child);
           child.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments || (obj as THREE.Line).isLine) {
-              (obj as THREE.Mesh).geometry?.dispose();
+              if (!obj.userData?.isSharedGeo) {
+                (obj as THREE.Mesh).geometry?.dispose();
+              }
               if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
                 const mat = (obj as THREE.Mesh).material;
                 if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
@@ -806,7 +809,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             modulesGroup.remove(grp);
             grp.traverse((obj) => {
               if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-                (obj as THREE.Mesh).geometry?.dispose();
+                if (!obj.userData?.isSharedGeo) {
+                  (obj as THREE.Mesh).geometry?.dispose();
+                }
               }
             });
             moduleMeshes.delete(id);
@@ -821,6 +826,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             mod.h,
             mod.d,
             mod.thickness,
+            mod.frontStyle ?? 'profile-classic',
+            mod.frontProfileId ?? 'fiesta-classic',
             mod.bodyMaterialId,
             mod.frontMaterialId,
             mod.topMaterialId,
@@ -841,7 +848,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               modulesGroup.remove(grp);
               grp.traverse((obj) => {
                 if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-                  (obj as THREE.Mesh).geometry?.dispose();
+                  if (!obj.userData?.isSharedGeo) {
+                    (obj as THREE.Mesh).geometry?.dispose();
+                  }
                 }
               });
             }
@@ -3873,11 +3882,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       const dragTpl = (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl;
       const dragFeat = (window as unknown as { __pro100DragFeat?: string }).__pro100DragFeat;
       const dragMat = (window as unknown as { __pro100DragMat?: string }).__pro100DragMat;
+      const dragMilling = (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling;
 
       const hasTpl = e.dataTransfer.types.includes('application/x-pro100-template') || Boolean(dragTpl);
       const hasFeat = e.dataTransfer.types.includes('application/x-pro100-feature') || Boolean(dragFeat);
       const hasMat = e.dataTransfer.types.includes('application/x-pro100-material') || Boolean(dragMat);
-      if (!hasTpl && !hasFeat && !hasMat) return;
+      const hasMilling = e.dataTransfer.types.includes('application/x-pro100-milling') || Boolean(dragMilling);
+      if (!hasTpl && !hasFeat && !hasMat && !hasMilling) return;
 
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
@@ -3924,17 +3935,21 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         return;
       }
 
-      if (hasMat) {
+      if (hasMat || hasMilling) {
         const hit = findMeshHitForMaterial(e.clientX, e.clientY);
         if (hit) {
           const mod = props.modules.find((m) => m.id === hit.moduleId);
-          const roleLabel =
-            hit.partRole === 'top'
-              ? 'Столешница'
-              : hit.partRole === 'body'
-                ? 'Корпус'
-                : 'Фасад';
-          setMaterialDropHint(mod ? `${mod.name} → ${roleLabel}` : null);
+          if (hasMilling) {
+            setMaterialDropHint(mod ? `${mod.name} → Фрезеровка фасада` : null);
+          } else {
+            const roleLabel =
+              hit.partRole === 'top'
+                ? 'Столешница'
+                : hit.partRole === 'body'
+                  ? 'Корпус'
+                  : 'Фасад';
+            setMaterialDropHint(mod ? `${mod.name} → ${roleLabel}` : null);
+          }
         } else {
           setMaterialDropHint(null);
         }
@@ -3994,6 +4009,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           props.onDropMaterial(materialId, hit.moduleId, hit.partRole, e.shiftKey);
         }
         (window as unknown as { __pro100DragMat?: string }).__pro100DragMat = undefined;
+      }
+
+      const millingId =
+        e.dataTransfer.getData('application/x-pro100-milling') ||
+        (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling;
+      if (millingId) {
+        const hit = findMeshHitForMaterial(e.clientX, e.clientY);
+        if (hit) {
+          props.onDropMilling?.(millingId, hit.moduleId, e.shiftKey);
+        }
+        (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling = undefined;
       }
       eng.requestRender();
     };

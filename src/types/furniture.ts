@@ -284,6 +284,8 @@ export interface DrawingDimension {
   paperPerRealMm?: number; // accurate scale override (e.g. inside magnified Node A)
   extDir?: { ux: number; uy: number }; // unit screen direction of extension lines (for neat iso alignment)
   isInterior?: boolean;
+  textFlip?: boolean;
+  interiorMeta?: { role?: 'gap' | 'thickness' | 'callout' | string; [key: string]: unknown };
   customText?: string;
 }
 
@@ -326,6 +328,8 @@ export type GostLineTypeId =
   | 'break-thin'
   | 'auxiliary';
 
+export type DimEndStyle = 'arrow' | 'tick';
+
 export interface DrawingLineSettings {
   thinLinePx: number;
   mainLinePx: number;
@@ -336,6 +340,7 @@ export interface DrawingLineSettings {
   textFontSizeMm: number;
   textItalic: boolean;
   arrowLenMm: number;
+  dimEndStyle?: DimEndStyle;
   dimColor: string;
   useRadialMenu: boolean;
   calloutFontSizeMm?: number;

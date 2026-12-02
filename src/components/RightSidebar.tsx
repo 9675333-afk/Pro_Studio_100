@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { PanelRightClose, PanelRightOpen, Plus, Search, ZoomIn } from 'lucide-react';
+import { Check, PanelRightClose, PanelRightOpen, Plus, Search, ZoomIn } from 'lucide-react';
 import {
-  MODULE_CATEGORY_LABELS,
   MODULE_TEMPLATES,
   ROOM_FEATURE_TEMPLATES,
 } from '../data/catalog';
@@ -19,6 +18,7 @@ import {
   MillingPreviewModal,
   getMillingThumbnails,
 } from './MillingPreviewModal';
+import { ModulePreviewModal, getModuleThumbnails } from './ModulePreviewModal';
 
 interface RightSidebarProps {
   selectedId: string | null;
@@ -165,8 +165,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const [search, setSearch] = useState('');
   const [materialSlot, setMaterialSlot] = useState<'front' | 'body' | 'top'>('front');
   const [inspectedMilling, setInspectedMilling] = useState<MillingCatalogItem | null>(null);
+  const [inspectedModule, setInspectedModule] = useState<ModuleTemplate | null>(null);
 
   const millingThumbnails = useMemo(() => getMillingThumbnails(), []);
+  const moduleThumbnails = useMemo(() => getModuleThumbnails(), []);
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -361,7 +363,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           {activeTab === 'millings' ? (
             <div className="flex flex-col gap-2">
               <p className="text-[11px] text-slate-500 px-0.5 leading-snug">
-                Перетащите фрезеровку на фасад модуля для замены (Shift — на все). Нажмите на превью, чтобы увеличить и рассмотреть профиль.
+                Перетащите фрезеровку на фасад модуля или нажмите ✓ для замены геометрии (Shift — на все). Клик по карточке — 3D-осмотр.
               </p>
               <div className="grid grid-cols-1 gap-2">
                 {filteredMillings.map((item) => {
@@ -378,7 +380,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                       }}
                       onDragEnd={clearDragGlobals}
                       onClick={() => setInspectedMilling(item)}
-                      title="Нажмите для увеличения · Перетащите на модуль для замены фасада"
+                      title="Нажмите для увеличения · Перетащите на модуль для замены геометрии фасада"
                       className="group flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-teal-500 hover:bg-teal-50/40 transition-colors"
                     >
                       <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
@@ -413,6 +415,22 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                           </span>
                         </div>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onApplyMilling(item.id, e.shiftKey || !hasSelectedModuleWithFacades);
+                        }}
+                        title={
+                          hasSelectedModuleWithFacades
+                            ? `Заменить геометрию фасада у «${selectedModuleName || 'модуля'}» (Shift — у всех)`
+                            : 'Применить геометрию ко всем фасадам проекта'
+                        }
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-teal-700 hover:border-teal-600 hover:bg-teal-600 hover:text-white transition-colors"
+                      >
+                        <Check className="h-4 w-4" />
+                      </button>
                     </div>
                   );
                 })}
@@ -511,42 +529,73 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              <p className="text-[11px] text-slate-500 px-0.5">
-                Перетащите блок на 3D-сетку или нажмите «+» для добавления в комнату.
+              <p className="text-[11px] text-slate-500 px-0.5 leading-snug">
+                Перетащите модуль на 3D-сетку или нажмите «+». Нажмите на превью, чтобы увеличить и осмотреть модель в 3D.
               </p>
-              {filteredTemplates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  draggable
-                  onDragStart={(e) => {
-                    clearDragGlobals();
-                    e.dataTransfer.setData('application/x-pro100-template', tpl.id);
-                    e.dataTransfer.effectAllowed = 'copy';
-                    (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl = tpl.id;
-                  }}
-                  onDragEnd={clearDragGlobals}
-                  className="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-grab active:cursor-grabbing"
-                >
-                  <ModuleThumbnail tpl={tpl} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-slate-900">{tpl.name}</div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {MODULE_CATEGORY_LABELS[tpl.category]}
-                    </div>
-                    <div className="font-mono-num text-[11px] text-slate-600 mt-0.5">
-                      {tpl.defaultDims.w} × {tpl.defaultDims.h} × {tpl.defaultDims.d} мм
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onAddModule(tpl.id)}
-                    title="Добавить в сцену"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white transition-colors"
+              {filteredTemplates.map((tpl) => {
+                const thumbUrl = moduleThumbnails[tpl.id];
+                return (
+                  <div
+                    key={tpl.id}
+                    draggable
+                    onDragStart={(e) => {
+                      clearDragGlobals();
+                      e.dataTransfer.setData('application/x-pro100-template', tpl.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                      (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl = tpl.id;
+                    }}
+                    onDragEnd={clearDragGlobals}
+                    onClick={() => setInspectedModule(tpl)}
+                    title="Нажмите для 3D-увеличения · Перетащите на сцену или нажмите «+»"
+                    className="group flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/30 transition-colors"
                   >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                    <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={tpl.name}
+                          draggable={false}
+                          className="h-full w-full object-cover pointer-events-none"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center p-1">
+                          <ModuleThumbnail tpl={tpl} />
+                        </div>
+                      )}
+                      <span className="pointer-events-none absolute right-1 bottom-1 flex h-4 w-4 items-center justify-center rounded bg-slate-900/70 text-white opacity-80 group-hover:bg-blue-600 group-hover:opacity-100 transition-colors">
+                        <ZoomIn className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold text-slate-900">{tpl.name}</div>
+                      <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                        {tpl.description}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px]">
+                        <span className="font-mono-num font-medium text-blue-700">
+                          {tpl.defaultDims.w}×{tpl.defaultDims.h}×{tpl.defaultDims.d}
+                        </span>
+                        <span className="text-[10px] font-medium text-slate-400 group-hover:text-blue-600">
+                          Увеличить
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onAddModule(tpl.id);
+                      }}
+                      title="Добавить в сцену"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white transition-colors"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -559,6 +608,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         onApplySelected={(profileId) => onApplyMilling(profileId, false)}
         onApplyAll={(profileId) => onApplyMilling(profileId, true)}
         onClose={() => setInspectedMilling(null)}
+      />
+
+      <ModulePreviewModal
+        template={inspectedModule}
+        onAddModule={onAddModule}
+        onClose={() => setInspectedModule(null)}
       />
     </>
   );

@@ -10,6 +10,7 @@ import { RoomModal } from './components/RoomModal';
 import { SceneViewport, SceneViewportHandle } from './components/SceneViewport';
 import { TopToolbar } from './components/TopToolbar';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from './data/catalog';
+import { FACADE_PROFILE_MAP } from './data/facadeProfiles';
 import { MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
 import { PROJECT_PRESETS } from './data/presets';
 import {
@@ -1290,6 +1291,45 @@ export default function App() {
     [modules, room, pushHistory, handleUpdateModule, notify],
   );
 
+  const handleApplyMilling = useCallback(
+    (profileId: string, applyToAll: boolean, targetModuleId?: string) => {
+      const targetMod = targetModuleId
+        ? modules.find((m) => m.id === targetModuleId) ?? null
+        : selectedModule;
+      const isFlat = profileId === 'flat';
+      const patch: Partial<SceneModule> = isFlat
+        ? { frontStyle: 'flat' }
+        : { frontStyle: 'profile-classic', frontProfileId: profileId };
+      const label = isFlat
+        ? 'Гладкий фасад 18 мм'
+        : FACADE_PROFILE_MAP[profileId]?.name ?? 'Фрезеровка';
+
+      if (applyToAll) {
+        if (modules.length === 0) return;
+        const next = modules.map((m) =>
+          m.doorCount > 0 || m.drawerCount > 0 ? { ...m, ...patch } : m,
+        );
+        setModules(next);
+        pushHistory(room, next);
+        notify(`Геометрия фасада «${label}» применена ко всем модулям с фасадами`);
+      } else if (targetMod) {
+        if (targetMod.doorCount === 0 && targetMod.drawerCount === 0) {
+          notify(`У модуля «${targetMod.name}» нет фасадов`);
+          return;
+        }
+        handleUpdateModule(targetMod.id, patch, true);
+        if (targetModuleId) {
+          setSelectedId(targetMod.id);
+          setSelectedType('module');
+        }
+        notify(`Геометрия фасада «${label}» → ${targetMod.name}`);
+      } else {
+        notify('Выделите модуль с фасадом или примените ко всем');
+      }
+    },
+    [modules, selectedModule, room, pushHistory, handleUpdateModule, notify],
+  );
+
   const handleSelectPreset = useCallback(
     (presetId: string) => {
       const p = PROJECT_PRESETS.find((x) => x.id === presetId);
@@ -1703,6 +1743,9 @@ export default function App() {
               addFeatureFromTemplate(tplId, x, y, z, rotY)
             }
             onDropMaterial={handleDropMaterial}
+            onDropMilling={(profileId, targetModId, shiftKey) =>
+              handleApplyMilling(profileId, shiftKey, targetModId)
+            }
             onAddCustomDimension={handleAddCustomDimension}
             onAddCustomDimensionsBatch={handleAddCustomDimensionsBatch}
             onUpdateCustomDimension={handleUpdateCustomDimension}
@@ -1729,10 +1772,15 @@ export default function App() {
         <RightSidebar
           selectedId={selectedId}
           selectedType={selectedType}
+          selectedModuleName={selectedModule?.name}
+          hasSelectedModuleWithFacades={Boolean(
+            selectedModule && (selectedModule.doorCount > 0 || selectedModule.drawerCount > 0),
+          )}
           priceConfig={priceConfig}
           onAddModule={(tplId) => addModuleFromTemplate(tplId)}
           onAddFeature={(tplId) => addFeatureFromTemplate(tplId)}
           onApplyMaterial={handleApplyMaterial}
+          onApplyMilling={(profileId, applyToAll) => handleApplyMilling(profileId, applyToAll)}
         />
       </div>
 
@@ -1877,17 +1925,29 @@ export default function App() {
             frontProfileId: profileId,
             ...(materialId ? { frontMaterialId: materialId } : {}),
           };
+          const profName = FACADE_PROFILE_MAP[profileId]?.shortName ?? profileId;
           if (!applyToAll && selectedModule) {
+            if (selectedModule.doorCount === 0 && selectedModule.drawerCount === 0) {
+              notify(`У модуля «${selectedModule.name}» нет фасадов`);
+              return;
+            }
             handleUpdateModule(selectedModule.id, patch, true);
-            notify('Профиль фрезеровки и отделка применены к модулю');
+            notify(
+              materialId
+                ? `Геометрия «${profName}» и декор применены к «${selectedModule.name}»`
+                : `Геометрия фасада «${profName}» применена к «${selectedModule.name}»`,
+            );
           } else if (modules.length > 0) {
-            const next = modules.map((m) => ({
-              ...m,
-              ...patch,
-            }));
+            const next = modules.map((m) =>
+              m.doorCount > 0 || m.drawerCount > 0 ? { ...m, ...patch } : m,
+            );
             setModules(next);
             pushHistory(room, next);
-            notify('Профиль фрезеровки применен ко всем модулям проекта');
+            notify(
+              materialId
+                ? `Геометрия «${profName}» и декор применены ко всем модулям`
+                : `Геометрия фасада «${profName}» применена ко всем модулям с фасадами`,
+            );
           }
         }}
         onClose={() => setShowroomModalOpen(false)}

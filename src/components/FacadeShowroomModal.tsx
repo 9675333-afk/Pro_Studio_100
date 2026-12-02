@@ -193,6 +193,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
   );
   const [autoRotate, setAutoRotate] = useState(false);
   const [showEdges, setShowEdges] = useState(false);
+  const [applyMaterialToo, setApplyMaterialToo] = useState(false);
 
   // Refs synced to Three.js animation loop (never remounting WebGL on UI changes)
   const selectedIdRef = useRef(selectedId);
@@ -213,6 +214,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       if (currentMaterialId && MATERIAL_MAP[currentMaterialId]) {
         setMaterialId(currentMaterialId);
       }
+      setApplyMaterialToo(false);
       inspectRotTargetRef.current = { x: 0, y: 0 };
     }
   }, [open, currentProfileId, currentMaterialId]);
@@ -1547,24 +1549,47 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
             </div>
 
             {/* Apply Actions */}
-            <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="space-y-2.5 pt-2 border-t border-slate-800">
+              <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2 text-[11px] text-slate-300 cursor-pointer hover:border-slate-700">
+                <input
+                  type="checkbox"
+                  checked={applyMaterialToo}
+                  onChange={(e) => setApplyMaterialToo(e.target.checked)}
+                  className="mt-0.5 accent-teal-500 rounded cursor-pointer"
+                />
+                <span className="leading-snug">
+                  Также заменить текстуру фасада на «{activeMaterial.name}»
+                  <span className="block text-[10px] text-slate-500">
+                    Если выключено — меняется только геометрия фрезеровки
+                  </span>
+                </span>
+              </label>
+
               {selectedModule ? (
                 <>
                   <button
                     type="button"
                     onClick={() => {
-                      onSelectProfile(selectedId, materialId, false);
+                      onSelectProfile(
+                        selectedId,
+                        applyMaterialToo ? materialId : undefined,
+                        false,
+                      );
                       onClose();
                     }}
                     className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg hover:bg-teal-500 transition-colors"
                   >
                     <Check className="h-4 w-4" />
-                    Применить к модулю «{selectedModule.name}»
+                    Заменить геометрию на «{selectedModule.name}»
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      onSelectProfile(selectedId, materialId, true);
+                      onSelectProfile(
+                        selectedId,
+                        applyMaterialToo ? materialId : undefined,
+                        true,
+                      );
                       onClose();
                     }}
                     className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-750 hover:text-white transition-colors"
@@ -1576,13 +1601,17 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onSelectProfile(selectedId, materialId, true);
+                    onSelectProfile(
+                      selectedId,
+                      applyMaterialToo ? materialId : undefined,
+                      true,
+                    );
                     onClose();
                   }}
                   className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg hover:bg-teal-500 transition-colors"
                 >
                   <Check className="h-4 w-4" />
-                  Применить профиль ко всем модулям
+                  Применить геометрию ко всем модулям
                 </button>
               )}
             </div>
