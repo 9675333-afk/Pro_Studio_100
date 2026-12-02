@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomBar } from './components/BottomBar';
 import { CostModal } from './components/CostModal';
-import { DrawingSettingsModal } from './components/drawing/DrawingSettingsModal';
 import { DrawingSheetModal } from './components/DrawingSheetModal';
 import { FacadeShowroomModal } from './components/FacadeShowroomModal';
 import { LeftSidebar } from './components/LeftSidebar';
@@ -12,7 +11,6 @@ import { SceneViewport, SceneViewportHandle } from './components/SceneViewport';
 import { TopToolbar } from './components/TopToolbar';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from './data/catalog';
 import { MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
-import { FACADE_PROFILE_MAP } from './data/facadeProfiles';
 import { PROJECT_PRESETS } from './data/presets';
 import {
   CameraViewMode,
@@ -39,11 +37,36 @@ import {
 import { calculateBOM, exportBOMtoCSV } from './utils/costCalculator';
 import { mergeLineSettings } from './utils/drawingDefaults';
 import { getRoomBounds, snapToNearestWall } from './utils/roomGeometry';
-import { createDefaultSectionConfig, rebuildModuleInteriorDimensions } from './utils/sectionMath';
+import { createDefaultSectionConfig } from './utils/sectionMath';
 import { findAllCollidingIds, getEffectiveFootprint, snapPosition } from './utils/snapEngine';
+import { playToolExitClick } from './utils/soundFx';
 
 const AUTOSAVE_KEY = 'pro100_web_autosave_v1';
 const RECENT_ORDERS_KEY = 'pro100_web_recent_orders_v1';
+const LAST_RENDER_MODE_KEY = 'pro100_last_render_mode_v1';
+
+const VALID_RENDER_MODES: RenderMode[] = [
+  'wireframe',
+  'sketch',
+  'hidden-line',
+  'color',
+  'color-contours',
+  'textured',
+  'translucent',
+  'realistic',
+];
+
+function loadSavedRenderMode(): RenderMode {
+  try {
+    const raw = localStorage.getItem(LAST_RENDER_MODE_KEY) as RenderMode | null;
+    if (raw && VALID_RENDER_MODES.includes(raw)) {
+      return raw === 'hidden-line' ? 'sketch' : raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'textured';
+}
 
 function loadRecentOrders(): string[] {
   try {
@@ -366,7 +389,7 @@ export default function App() {
   );
 
   const [cameraMode, setCameraMode] = useState<CameraViewMode>('perspective');
-  const [renderMode, setRenderMode] = useState<RenderMode>('textured');
+  const [renderMode, setRenderMode] = useState<RenderMode>(() => loadSavedRenderMode());
   const [gridStepMm, setGridStepMm] = useState<GridStepMm>(50);
   const [magneticSnap, setMagneticSnap] = useState(true);
   const [collisionDetection, setCollisionDetection] = useState(true);
@@ -382,12 +405,6 @@ export default function App() {
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [drawingModalOpen, setDrawingModalOpen] = useState(false);
-  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [settingsInitialSubPanel, setSettingsInitialSubPanel] = useState<'none' | 'text' | 'dims'>('none');
-  const openSharedSettings = useCallback((panel: 'none' | 'text' | 'dims' = 'none') => {
-    setSettingsInitialSubPanel(panel);
-    setSettingsModalOpen(true);
-  }, []);
   const [drawingDocType, setDrawingDocType] = useState<DrawingDocType>('agreement');
   const [drawingConfigs, setDrawingConfigs] = useState<DrawingConfigsByDoc>(() =>
     mergeDrawingConfigs(
@@ -503,12 +520,7 @@ export default function App() {
         room: { ...nextRoom, polygon: nextRoom.polygon?.map((p) => ({ ...p })) },
         modules: nextModules.map((m) => ({ ...m })),
         roomFeatures: nextFeatures.map((f) => ({ ...f })),
-        customDimensions: nextDims.map((d) => ({
-          ...d,
-          p1: { ...d.p1 },
-          p2: { ...d.p2 },
-          interiorMeta: d.interiorMeta ? { ...d.interiorMeta } : undefined,
-        })),
+        customDimensions: nextDims.map((d) => ({ ...d, p1: { ...d.p1 }, p2: { ...d.p2 } })),
       };
     },
     [roomFeatures, customDimensions],
@@ -521,12 +533,7 @@ export default function App() {
       room: { ...room, polygon: room.polygon?.map((p) => ({ ...p })) },
       modules: modules.map((m) => ({ ...m })),
       roomFeatures: roomFeatures.map((f) => ({ ...f })),
-      customDimensions: customDimensions.map((d) => ({
-        ...d,
-        p1: { ...d.p1 },
-        p2: { ...d.p2 },
-        interiorMeta: d.interiorMeta ? { ...d.interiorMeta } : undefined,
-      })),
+      customDimensions: customDimensions.map((d) => ({ ...d, p1: { ...d.p1 }, p2: { ...d.p2 } })),
     };
   }, [room, modules, roomFeatures, customDimensions]);
 
@@ -860,13 +867,8 @@ export default function App() {
   );
 
   const handleMoveModuleLive = useCallback((id: string, x: number, y: number, z: number) => {
-    const existing = modules.find((m) => m.id === id);
     setModules((prev) => prev.map((m) => (m.id === id ? { ...m, x, y, z } : m)));
-    if (existing) {
-      const movedMod = { ...existing, x, y, z };
-      setCustomDimensions((prevDims) => rebuildModuleInteriorDimensions(movedMod, prevDims));
-    }
-  }, [modules]);
+  }, []);
 
   const handleMoveFeatureLive = useCallback(
     (id: string, x: number, y: number, z: number, rotationY?: number) => {
@@ -882,32 +884,25 @@ export default function App() {
   const handleUpdateModule = useCallback(
     (id: string, patch: Partial<SceneModule>, commitHistory = true) => {
       const bounds = getRoomBounds(room);
-      let updatedMod: SceneModule | null = null;
-      const next = modules.map((m) => {
-        if (m.id !== id) return m;
-        const merged = { ...m, ...patch };
-        const { effW, effD } = getEffectiveFootprint(merged.w, merged.d, merged.rotationY);
-        merged.x = Math.round(
-          Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, merged.x)),
-        );
-        merged.z = Math.round(
-          Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, merged.z)),
-        );
-        merged.y = Math.round(Math.max(0, Math.min(Math.max(0, room.height - merged.h), merged.y)));
-        updatedMod = merged;
-        return merged;
+      setModules((prev) => {
+        const next = prev.map((m) => {
+          if (m.id !== id) return m;
+          const merged = { ...m, ...patch };
+          const { effW, effD } = getEffectiveFootprint(merged.w, merged.d, merged.rotationY);
+          merged.x = Math.round(
+            Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, merged.x)),
+          );
+          merged.z = Math.round(
+            Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, merged.z)),
+          );
+          merged.y = Math.round(Math.max(0, Math.min(Math.max(0, room.height - merged.h), merged.y)));
+          return merged;
+        });
+        if (commitHistory) pushHistory(room, next);
+        return next;
       });
-      setModules(next);
-      let nextDims = customDimensions;
-      if (updatedMod) {
-        nextDims = rebuildModuleInteriorDimensions(updatedMod, customDimensions);
-        if (nextDims !== customDimensions) {
-          setCustomDimensions(nextDims);
-        }
-      }
-      if (commitHistory) pushHistory(room, next, roomFeatures, nextDims);
     },
-    [room, modules, roomFeatures, customDimensions, pushHistory],
+    [room, pushHistory],
   );
 
   const handleUpdateFeature = useCallback(
@@ -980,21 +975,64 @@ export default function App() {
     }
   }, [selectedModule, selectedFeature, modules, roomFeatures, room, gridStepMm, magneticSnap, pushHistory]);
 
+  const handleDuplicateModule = useCallback(
+    (id: string) => {
+      const target = modules.find((m) => m.id === id);
+      if (!target) return;
+      const { effW } = getEffectiveFootprint(target.w, target.d, target.rotationY);
+      const copy: SceneModule = {
+        ...target,
+        id: makeUniqueId('mod'),
+        x: target.x + effW,
+        locked: false,
+      };
+      const snapped = snapPosition(copy, modules, room, {
+        gridStepMm,
+        magneticSnap,
+        clampToRoom: true,
+      });
+      copy.x = snapped.x;
+      copy.y = snapped.y;
+      copy.z = snapped.z;
+      const next = [...modules, copy];
+      setModules(next);
+      setSelectedId(copy.id);
+      setSelectedType('module');
+      pushHistory(room, next);
+    },
+    [modules, room, gridStepMm, magneticSnap, pushHistory],
+  );
+
+  const handleToggleDimensionTool = useCallback(
+    (active?: boolean) => {
+      setDimensionToolActive((prev) => (active === undefined ? !prev : active));
+      if (active === true || (active === undefined && !dimensionToolActive)) {
+        setShowDimensions(true);
+      }
+    },
+    [dimensionToolActive],
+  );
+
+  const handleChangeRenderMode = useCallback((mode: RenderMode) => {
+    setRenderMode(mode);
+    try {
+      localStorage.setItem(LAST_RENDER_MODE_KEY, mode);
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
+
   const handleDeleteModule = useCallback(
     (id: string) => {
       const next = modules.filter((m) => m.id !== id);
-      const nextDims = customDimensions.filter((d) => d.moduleId !== id);
       setModules(next);
-      if (nextDims.length !== customDimensions.length) {
-        setCustomDimensions(nextDims);
-      }
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedType(null);
       }
-      pushHistory(room, next, roomFeatures, nextDims);
+      pushHistory(room, next);
     },
-    [modules, customDimensions, selectedId, room, roomFeatures, pushHistory],
+    [modules, selectedId, room, pushHistory],
   );
 
   const handleDeleteFeature = useCallback(
@@ -1252,60 +1290,6 @@ export default function App() {
     [modules, room, pushHistory, handleUpdateModule, notify],
   );
 
-  const handleApplyMilling = useCallback(
-    (profileId: string, applyToAll: boolean) => {
-      const isFlat = profileId === 'flat';
-      const prof = isFlat ? null : FACADE_PROFILE_MAP[profileId];
-      if (!isFlat && !prof) return;
-      const patch = isFlat
-        ? { frontStyle: 'flat' as const }
-        : { frontStyle: 'profile-classic' as const, frontProfileId: profileId };
-      const label = isFlat ? 'Гладкий фасад 18 мм' : `Фрезеровка «${prof!.name}»`;
-
-      if (applyToAll || !selectedModule) {
-        const next = modules.map((m) => ({ ...m, ...patch }));
-        setModules(next);
-        pushHistory(room, next);
-        notify(`${label} применена ко всем модулям`);
-      } else {
-        handleUpdateModule(selectedModule.id, patch, true);
-        notify(`${label} → ${selectedModule.name}`);
-      }
-    },
-    [modules, room, selectedModule, pushHistory, handleUpdateModule, notify],
-  );
-
-  const handleDropMilling = useCallback(
-    (
-      profileId: string,
-      targetModuleId: string,
-      shiftKey: boolean,
-    ) => {
-      const isFlat = profileId === 'flat';
-      const prof = isFlat ? null : FACADE_PROFILE_MAP[profileId];
-      if (!isFlat && !prof) return;
-      const target = modules.find((m) => m.id === targetModuleId);
-      if (!target) return;
-      const patch = isFlat
-        ? { frontStyle: 'flat' as const }
-        : { frontStyle: 'profile-classic' as const, frontProfileId: profileId };
-      const label = isFlat ? 'Гладкий фасад 18 мм' : `Фрезеровка «${prof!.name}»`;
-
-      if (shiftKey) {
-        const next = modules.map((m) => ({ ...m, ...patch }));
-        setModules(next);
-        pushHistory(room, next);
-        notify(`${label} применена ко всем модулям`);
-      } else {
-        handleUpdateModule(targetModuleId, patch, true);
-        setSelectedId(targetModuleId);
-        setSelectedType('module');
-        notify(`${label} → ${target.name}`);
-      }
-    },
-    [modules, room, pushHistory, handleUpdateModule, notify],
-  );
-
   const handleSelectPreset = useCallback(
     (presetId: string) => {
       const p = PROJECT_PRESETS.find((x) => x.id === presetId);
@@ -1456,6 +1440,7 @@ export default function App() {
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT';
       if (isEditingInput) return;
+      if (drawingModalOpen || showroomModalOpen || roomModalOpen || costModalOpen) return;
 
       const modKey = e.ctrlKey || e.metaKey;
 
@@ -1541,10 +1526,14 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (dimensionToolActive) {
+          setDimensionToolActive(false);
+          playToolExitClick();
+          return;
+        }
         setSelectedId(null);
         setSelectedType(null);
         setMoveDialogOpen(false);
-        setDimensionToolActive(false);
         return;
       }
 
@@ -1580,6 +1569,11 @@ export default function App() {
     selectedEntity,
     selectedType,
     verticalDragMode,
+    dimensionToolActive,
+    drawingModalOpen,
+    showroomModalOpen,
+    roomModalOpen,
+    costModalOpen,
     modules,
     room,
     gridStepMm,
@@ -1626,10 +1620,11 @@ export default function App() {
         showDimensions={showDimensions}
         onToggleShowDimensions={() => setShowDimensions((v) => !v)}
         dimensionToolActive={dimensionToolActive}
-        onToggleDimensionTool={() => setDimensionToolActive((v) => !v)}
-        onOpenDimSettings={() => openSharedSettings('dims')}
+        dimToolMode={dimToolMode}
+        onChangeDimToolMode={setDimToolMode}
+        onToggleDimensionTool={handleToggleDimensionTool}
         renderMode={renderMode}
-        onChangeRenderMode={setRenderMode}
+        onChangeRenderMode={handleChangeRenderMode}
         hasSelection={Boolean(selectedEntity)}
         onRotateSelected={handleRotateSelected}
         onOpenMoveDialog={() => setMoveDialogOpen((v) => !v)}
@@ -1681,6 +1676,7 @@ export default function App() {
             selectedType={selectedType}
             cameraMode={cameraMode}
             renderMode={renderMode}
+            onChangeRenderMode={handleChangeRenderMode}
             gridStepMm={gridStepMm}
             magneticSnap={magneticSnap}
             collisionDetection={collisionDetection}
@@ -1691,13 +1687,9 @@ export default function App() {
             dimensionToolActive={dimensionToolActive}
             dimToolMode={dimToolMode}
             onChangeDimToolMode={setDimToolMode}
-            onToggleDimensionTool={(active) =>
-              setDimensionToolActive((prev) => (active === undefined ? !prev : active))
-            }
+            onToggleDimensionTool={handleToggleDimensionTool}
             useRadialMenu={drawingLineSettings.useRadialMenu}
             onToggleRadialMenu={handleToggleRadialMenu}
-            lineSettings={drawingLineSettings}
-            onOpenSettings={(panel) => openSharedSettings(panel ?? 'none')}
             section={section}
             savedSectionCount={savedSections.length}
             onUpdateSection={handleUpdateSection}
@@ -1711,37 +1703,13 @@ export default function App() {
               addFeatureFromTemplate(tplId, x, y, z, rotY)
             }
             onDropMaterial={handleDropMaterial}
-            onDropMilling={handleDropMilling}
             onAddCustomDimension={handleAddCustomDimension}
             onAddCustomDimensionsBatch={handleAddCustomDimensionsBatch}
             onUpdateCustomDimension={handleUpdateCustomDimension}
             onDeleteCustomDimension={handleDeleteCustomDimension}
             onDeleteModule={handleDeleteModule}
             onDeleteFeature={handleDeleteFeature}
-            onDuplicateModule={(id) => {
-              const target = modules.find((m) => m.id === id);
-              if (!target) return;
-              const { effW } = getEffectiveFootprint(target.w, target.d, target.rotationY);
-              const copy: SceneModule = {
-                ...target,
-                id: makeUniqueId('mod'),
-                x: target.x + effW,
-                locked: false,
-              };
-              const snapped = snapPosition(copy, modules, room, {
-                gridStepMm,
-                magneticSnap,
-                clampToRoom: true,
-              });
-              copy.x = snapped.x;
-              copy.y = snapped.y;
-              copy.z = snapped.z;
-              const next = [...modules, copy];
-              setModules(next);
-              setSelectedId(copy.id);
-              setSelectedType('module');
-              pushHistory(room, next);
-            }}
+            onDuplicateModule={handleDuplicateModule}
             onRotateModule={(id, deltaDeg) => {
               const target = modules.find((m) => m.id === id);
               if (!target) return;
@@ -1761,15 +1729,10 @@ export default function App() {
         <RightSidebar
           selectedId={selectedId}
           selectedType={selectedType}
-          selectedModuleName={selectedModule?.name}
-          hasSelectedModuleWithFacades={Boolean(
-            selectedModule && (selectedModule.doorCount > 0 || selectedModule.drawerCount > 0),
-          )}
           priceConfig={priceConfig}
           onAddModule={(tplId) => addModuleFromTemplate(tplId)}
           onAddFeature={(tplId) => addFeatureFromTemplate(tplId)}
           onApplyMaterial={handleApplyMaterial}
-          onApplyMilling={handleApplyMilling}
         />
       </div>
 
@@ -1787,8 +1750,6 @@ export default function App() {
         collidingCount={collidingIds.size}
         section={section}
         savedSectionCount={savedSections.length}
-        showDimensions={showDimensions}
-        onToggleShowDimensions={() => setShowDimensions((v) => !v)}
         onToggleSectionEnabled={handleToggleSectionEnabled}
         onUpdateSection={handleUpdateSection}
         onAlignSectionToCamera={() => handleAlignSectionToCamera()}
@@ -1866,7 +1827,6 @@ export default function App() {
           setDrawingCallouts((prev) => prev.filter((c) => c.id !== id))
         }
         activeSection={section}
-        onUpdateSection={handleUpdateSection}
         savedSections={savedSections}
         selectedSectionId={selectedDrawingSectionId}
         onSelectSectionId={setSelectedDrawingSectionId}
@@ -1884,30 +1844,46 @@ export default function App() {
           )
         }
         onRestoreDeletedSheets={() => setDeletedSheetKeys([])}
+        selectedModuleId={selectedType === 'module' ? selectedId : null}
+        onSelectModule={(id) => {
+          setSelectedId(id);
+          setSelectedType(id ? 'module' : null);
+        }}
         onUpdateModule={handleUpdateModule}
+        onDuplicateModule={handleDuplicateModule}
+        onDeleteModule={handleDeleteModule}
+        dimToolMode={dimToolMode}
+        onChangeDimToolMode={setDimToolMode}
+        dimensionToolActive={dimensionToolActive}
+        onToggleDimensionTool={handleToggleDimensionTool}
+        showDimensions={showDimensions}
+        onToggleShowDimensions={() => setShowDimensions((v) => !v)}
         onAddCustomDimension={handleAddCustomDimension}
         onAddCustomDimensionsBatch={handleAddCustomDimensionsBatch}
+        onUpdateCustomDimension={handleUpdateCustomDimension}
         onDeleteCustomDimension={handleDeleteCustomDimension}
-        onOpenSettings={(panel) => openSharedSettings(panel ?? 'none')}
         onClose={() => setDrawingModalOpen(false)}
       />
 
       <FacadeShowroomModal
         open={showroomModalOpen}
         currentProfileId={selectedModule?.frontProfileId ?? 'fiesta-classic'}
-        onSelectProfile={(profileId) => {
-          if (selectedModule) {
-            handleUpdateModule(
-              selectedModule.id,
-              { frontStyle: 'profile-classic', frontProfileId: profileId },
-              true,
-            );
-            notify('Выбранный профиль фрезеровки применен к модулю');
+        currentMaterialId={selectedModule?.frontMaterialId ?? 'mdf-fiesta-teal'}
+        priceConfig={priceConfig}
+        selectedModule={selectedModule}
+        onSelectProfile={(profileId, materialId, applyToAll) => {
+          const patch: Partial<SceneModule> = {
+            frontStyle: 'profile-classic',
+            frontProfileId: profileId,
+            ...(materialId ? { frontMaterialId: materialId } : {}),
+          };
+          if (!applyToAll && selectedModule) {
+            handleUpdateModule(selectedModule.id, patch, true);
+            notify('Профиль фрезеровки и отделка применены к модулю');
           } else if (modules.length > 0) {
             const next = modules.map((m) => ({
               ...m,
-              frontStyle: 'profile-classic' as const,
-              frontProfileId: profileId,
+              ...patch,
             }));
             setModules(next);
             pushHistory(room, next);
@@ -1924,14 +1900,6 @@ export default function App() {
         priceConfig={priceConfig}
         onUpdatePriceConfig={setPriceConfig}
         onClose={() => setCostModalOpen(false)}
-      />
-
-      <DrawingSettingsModal
-        open={settingsModalOpen}
-        initialSubPanel={settingsInitialSubPanel}
-        settings={drawingLineSettings}
-        onChange={setDrawingLineSettings}
-        onClose={() => setSettingsModalOpen(false)}
       />
     </div>
   );

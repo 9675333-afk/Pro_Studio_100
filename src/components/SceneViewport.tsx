@@ -2,10 +2,8 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Sliders, X } from 'lucide-react';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from '../data/catalog';
 import { MATERIAL_MAP } from '../data/materials';
-import { FACADE_PROFILE_MAP } from '../data/facadeProfiles';
 import {
   buildFurnitureGroup,
   buildRoomFeatureGroup,
@@ -22,7 +20,6 @@ import {
   CameraViewMode,
   CustomDimension,
   DimToolMode,
-  DrawingLineSettings,
   GridStepMm,
   LocalCutShape,
   RenderMode,
@@ -37,24 +34,24 @@ import {
   clipPolygonByHalfSpace,
   computeBoxPlaneIntersection,
   computeInteriorFillChain,
-  computeNeighborInteriorDims,
+  computeNeighborInteriorFillDims,
   computeRapidModuleOverallDim,
   computeRowLevelOverallDims,
   getEffectiveSectionPlane,
-  getScaledProfileRings,
   InteriorCrossedElement,
-  InteriorFillSegment,
-  NeighborInteriorDimBatch,
+  NeighborInteriorModulePlan,
   RowLevelOverallDimItem,
 } from '../utils/sectionMath';
+import { UNIFIED_DIM_TOOLS, UNIFIED_DIM_TOOL_MAP, getUnifiedRadialCommands } from '../utils/dimTools';
 import {
   playDimensionCascadeNote,
   playDimensionCompleteChime,
   playInteriorCascadeNote,
   playInteriorCompleteChime,
+  playToolExitClick,
 } from '../utils/soundFx';
 import { findAllCollidingIds, getModuleBounds, snapPosition } from '../utils/snapEngine';
-import { RadialPieMenu, UNIFIED_RADIAL_COMMANDS } from './drawing/RadialPieMenu';
+import { RadialPieMenu } from './drawing/RadialPieMenu';
 
 const MM_TO_M = 0.001;
 const M_TO_MM = 1000;
@@ -74,6 +71,7 @@ interface SceneViewportProps {
   selectedType: 'module' | 'feature' | null;
   cameraMode: CameraViewMode;
   renderMode: RenderMode;
+  onChangeRenderMode?: (mode: RenderMode) => void;
   gridStepMm: GridStepMm;
   magneticSnap: boolean;
   collisionDetection: boolean;
@@ -85,8 +83,6 @@ interface SceneViewportProps {
   dimToolMode?: DimToolMode;
   onChangeDimToolMode?: (mode: DimToolMode) => void;
   onToggleDimensionTool?: (active?: boolean) => void;
-  lineSettings?: DrawingLineSettings;
-  onOpenSettings?: (panel?: 'dims' | 'text') => void;
   useRadialMenu?: boolean;
   onToggleRadialMenu?: () => void;
   section: SectionConfig;
@@ -103,11 +99,6 @@ interface SceneViewportProps {
     materialId: string,
     targetModuleId: string,
     partRole: 'body' | 'front' | 'top' | 'hardware',
-    shiftKey: boolean,
-  ) => void;
-  onDropMilling: (
-    profileId: string,
-    targetModuleId: string,
     shiftKey: boolean,
   ) => void;
   onAddCustomDimension: (
@@ -145,6 +136,10 @@ interface RapidDragState {
   startWorldMm: { x: number; y: number; z: number };
   hitNormalWorld: { x: number; y: number; z: number };
   dragPlane: THREE.Plane;
+  lastInteriorSegCount: number;
+  lastCascadeKey: string;
+  cascadeAnimStart: number;
+  cascadeSoundIdx: number;
 }
 
 interface DimSlideDragState {
@@ -165,64 +160,34 @@ interface ContextMenuState {
   hitNormal?: { x: number; y: number; z: number };
 }
 
-const DIM_MODE_OPTIONS: Array<{ id: DimToolMode; label: string; short: string }> = [
-  { id: 'linear', label: 'Линейный (3 шага)', short: 'Линейный' },
-  { id: 'reverse', label: 'Линейный наоборот', short: 'Наоборот' },
-  { id: 'chain', label: 'Цепной размер', short: 'Цепной' },
-  { id: 'baseline', label: 'От общей базы', short: 'От базы' },
-  { id: 'radial', label: 'Радиальный (R)', short: 'Радиус R' },
-  { id: 'diameter', label: 'Диаметральный (Ø)', short: 'Диаметр Ø' },
-  { id: 'rapid-overall', label: 'Быстрый габарит модуля', short: 'Быстр. габарит' },
-  { id: 'rapid-interior', label: 'Быстрый размер наполнения', short: 'Наполнение' },
-];
-
-
+const DIM_MODE_OPTIONS = UNIFIED_DIM_TOOLS;
+const SCENE_RADIAL_COMMANDS = getUnifiedRadialCommands('3d');
 
 function makeGostDimTextSprite(
   text: string,
   colorCss = '#1d4ed8',
   scaleFactor = 1,
-  maxAnisotropy = 4,
-  italic = true,
 ): THREE.Sprite {
-  const cw = Math.max(192, Math.min(640, Math.ceil(text.length * 44 + 72)));
-  const ch = 96;
   const canvas = document.createElement('canvas');
-  canvas.width = cw;
-  canvas.height = ch;
+  canvas.width = 256;
+  canvas.height = 72;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, cw, ch);
-
-  ctx.font = `${italic ? 'italic ' : ''}800 54px "JetBrains Mono", "Plus Jakarta Sans", monospace`;
-
-  const textColor =
-    colorCss === '#1d4ed8' || colorCss === '#2563eb'
-      ? '#1d4ed8'
-      : colorCss === '#ea580c'
-        ? '#c2410c'
-        : colorCss === '#047857'
-          ? '#065f46'
-          : colorCss;
-
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = 'italic 700 32px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = textColor;
-  ctx.fillText(text, cw * 0.5, ch * 0.5 + 1);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 6.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.strokeText(text, 128, 37);
+  ctx.fillStyle = colorCss;
+  ctx.fillText(text, 128, 37);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.anisotropy = Math.min(4, maxAnisotropy);
   const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
   const sprite = new THREE.Sprite(mat);
-  const baseH = 0.088 * scaleFactor;
-  const baseW = (cw / ch) * baseH;
-  sprite.scale.set(baseW, baseH, 1);
-  sprite.userData.isDimSprite = true;
-  sprite.userData.baseScaleX = baseW;
-  sprite.userData.baseScaleY = baseH;
+  sprite.scale.set(0.28 * scaleFactor, 0.08 * scaleFactor, 1);
   sprite.renderOrder = 22;
   return sprite;
 }
@@ -233,7 +198,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
     const [webglError, setWebglError] = useState<string | null>(null);
     const [hoverState, setHoverState] = useState<'none' | 'grab' | 'crosshair'>('none');
     const [materialDropHint, setMaterialDropHint] = useState<string | null>(null);
-    const [millingDropHint, setMillingDropHint] = useState<string | null>(null);
     const [dimDraftInfo, setDimDraftInfo] = useState<{
       step: 1 | 2 | 3;
       distMm?: number;
@@ -249,34 +213,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       moduleId: string;
       crossedElements: InteriorCrossedElement[];
       offsetVec: { x: number; y: number; z: number };
-      groupId?: string;
-      axis?: 'x' | 'y' | 'z';
-      sign?: 1 | -1;
-      bayIndex?: number;
-      startFrac?: number;
+      neighbors: NeighborInteriorModulePlan[];
+      occludedByFront?: boolean;
     } | null>(null);
-
-    const [pendingNeighborInteriorPrompt, setPendingNeighborInteriorPrompt] = useState<{
-      clientX: number;
-      clientY: number;
-      anchorModuleId: string;
-      axis: 'x' | 'y' | 'z';
-      sign: 1 | -1;
-      bayIndex: number;
-      neighbors: NeighborInteriorDimBatch[];
-      queuedCrossedPrompt?: {
-        clientX: number;
-        clientY: number;
-        moduleId: string;
-        crossedElements: InteriorCrossedElement[];
-        offsetVec: { x: number; y: number; z: number };
-        groupId: string;
-        axis: 'x' | 'y' | 'z';
-        sign: 1 | -1;
-        bayIndex: number;
-        startFrac: number;
-      } | null;
-    } | null>(null);
+    const [interiorIncludeCrossed, setInteriorIncludeCrossed] = useState<boolean>(true);
 
     const [pendingRowLevelPrompt, setPendingRowLevelPrompt] = useState<{
       clientX: number;
@@ -330,19 +270,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         axis: 'w' | 'h' | 'd';
       } | null;
       rapidInteriorPreview: {
-        segments: InteriorFillSegment[];
-        liveTail: InteriorFillSegment | null;
-        fullSegments: InteriorFillSegment[];
+        segments: Array<{ p1: { x: number; y: number; z: number }; p2: { x: number; y: number; z: number }; lengthMm: number }>;
+        liveTail: { p1: { x: number; y: number; z: number }; p2: { x: number; y: number; z: number }; lengthMm: number } | null;
         crossedElements: InteriorCrossedElement[];
-        fullCrossedElements: InteriorCrossedElement[];
-        firstSizeAppeared: boolean;
-        axis: 'x' | 'y' | 'z';
-        sign: 1 | -1;
-        bayIndex: number;
-        startFrac: number;
         offsetVec: { x: number; y: number; z: number };
         probeStart: { x: number; y: number; z: number };
         probeEnd: { x: number; y: number; z: number };
+        animStart?: number;
       } | null;
       cascadeAnims: Array<{
         moduleId: string;
@@ -353,10 +287,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         startTime: number;
         duration: number;
         playedSound: boolean;
-        animMode?: 'offset' | 'draw';
-        labelText?: string;
-        colorHex?: number;
-        colorCss?: string;
       }>;
       cascadeRafId: number;
       rapidDrag: RapidDragState | null;
@@ -708,27 +638,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           }
 
           eng.controls.update();
-
-          // Keep 3D dimension labels consistently legible regardless of camera distance/zoom
-          const tmpSpritePos = new THREE.Vector3();
-          const adaptDimSprite = (obj: THREE.Object3D) => {
-            if (obj.userData?.isDimSprite) {
-              const bx = (obj.userData.baseScaleX as number) || 0.28;
-              const by = (obj.userData.baseScaleY as number) || 0.09;
-              let adapt = 1;
-              if (eng.activeCam instanceof THREE.PerspectiveCamera) {
-                obj.getWorldPosition(tmpSpritePos);
-                const dist = tmpSpritePos.distanceTo(eng.activeCam.position);
-                adapt = THREE.MathUtils.clamp(dist / 2.5, 0.72, 1.95);
-              } else {
-                adapt = THREE.MathUtils.clamp(1 / Math.max(0.25, eng.orthoCam.zoom), 0.75, 1.95);
-              }
-              obj.scale.set(bx * adapt, by * adapt, 1);
-            }
-          };
-          dimsGroup.traverse(adaptDimSprite);
-          customDimsGroup.traverse(adaptDimSprite);
-
           renderer.render(scene, eng.activeCam);
 
           const done = () => {
@@ -896,10 +805,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           if (!activeModIds.has(id)) {
             modulesGroup.remove(grp);
             grp.traverse((obj) => {
-              if (
-                ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) &&
-                !obj.userData.isSharedGeo
-              ) {
+              if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
                 (obj as THREE.Mesh).geometry?.dispose();
               }
             });
@@ -915,8 +821,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             mod.h,
             mod.d,
             mod.thickness,
-            mod.frontStyle ?? 'profile-classic',
-            mod.frontProfileId ?? 'fiesta-classic',
             mod.bodyMaterialId,
             mod.frontMaterialId,
             mod.topMaterialId,
@@ -936,10 +840,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             if (grp) {
               modulesGroup.remove(grp);
               grp.traverse((obj) => {
-                if (
-                  ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) &&
-                  !obj.userData.isSharedGeo
-                ) {
+                if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
                   (obj as THREE.Mesh).geometry?.dispose();
                 }
               });
@@ -1043,15 +944,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             const w = selEntity.w * MM_TO_M;
             const h = selEntity.h * MM_TO_M;
             const d = selEntity.d * MM_TO_M;
-            const ls = propsRef.current.lineSettings;
-            const endStyle = ls?.dimEndStyle ?? 'arrow';
-            const fontScale = (ls?.textFontSizeMm ?? 2.35) / 2.35;
-            const fontItalic = ls?.textItalic ?? true;
-            const arrowLenM = Math.max(0.024, (ls?.arrowLenMm ?? 2.2) * 0.02);
-            const autoDimColorCss = ls?.dimColor || '#1d4ed8';
-            const autoDimColorHex = parseInt(autoDimColorCss.replace('#', ''), 16) || 0x1d4ed8;
-            const colorHex = selectedType === 'feature' ? 0x047857 : autoDimColorHex;
-            const colorCss = selectedType === 'feature' ? '#047857' : autoDimColorCss;
+            const colorHex = selectedType === 'feature' ? 0x047857 : 0x1d4ed8;
+            const colorCss = selectedType === 'feature' ? '#047857' : '#1d4ed8';
             const upVec = new THREE.Vector3(0, 1, 0);
 
             const addAutoGostDim = (
@@ -1083,43 +977,21 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               dimGroup.add(mainLine, ext1, ext2);
 
               const dir = new THREE.Vector3().subVectors(b2, b1).normalize();
-              const termMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
-              if (endStyle === 'tick') {
-                const refPerp = extN.lengthSq() > 0.01 ? extN.clone().normalize() : new THREE.Vector3(0, 1, 0);
-                const slashDir = dir.clone().add(refPerp).normalize();
-                const tickGeo = new THREE.CylinderGeometry(0.0032, 0.0032, arrowLenM * 1.15, 6);
-                const t1 = new THREE.Mesh(tickGeo, termMat);
-                t1.position.copy(b1);
-                t1.quaternion.setFromUnitVectors(upVec, slashDir);
-                t1.renderOrder = 20;
-                t1.userData.disposeMaterial = true;
-                const t2 = new THREE.Mesh(tickGeo.clone(), termMat);
-                t2.position.copy(b2);
-                t2.quaternion.setFromUnitVectors(upVec, slashDir);
-                t2.renderOrder = 20;
-                dimGroup.add(t1, t2);
-              } else {
-                const arrowGeo = new THREE.ConeGeometry(arrowLenM * 0.22, arrowLenM, 8);
-                arrowGeo.translate(0, -arrowLenM * 0.5, 0);
-                const arr2 = new THREE.Mesh(arrowGeo, termMat);
-                arr2.position.copy(b2);
-                arr2.quaternion.setFromUnitVectors(upVec, dir);
-                arr2.renderOrder = 20;
-                arr2.userData.disposeMaterial = true;
-                const arr1 = new THREE.Mesh(arrowGeo.clone(), termMat);
-                arr1.position.copy(b1);
-                arr1.quaternion.setFromUnitVectors(upVec, dir.clone().negate());
-                arr1.renderOrder = 20;
-                dimGroup.add(arr1, arr2);
-              }
+              const arrowGeo = new THREE.ConeGeometry(0.01, 0.044, 8);
+              arrowGeo.translate(0, -0.022, 0);
+              const arrowMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+              const arr2 = new THREE.Mesh(arrowGeo, arrowMat);
+              arr2.position.copy(b2);
+              arr2.quaternion.setFromUnitVectors(upVec, dir);
+              arr2.renderOrder = 20;
+              arr2.userData.disposeMaterial = true;
+              const arr1 = new THREE.Mesh(arrowGeo.clone(), arrowMat);
+              arr1.position.copy(b1);
+              arr1.quaternion.setFromUnitVectors(upVec, dir.clone().negate());
+              arr1.renderOrder = 20;
+              dimGroup.add(arr1, arr2);
 
-              const sp = makeGostDimTextSprite(
-                textStr,
-                colorCss,
-                fontScale,
-                renderer.capabilities.getMaxAnisotropy(),
-                fontItalic,
-              );
+              const sp = makeGostDimTextSprite(textStr, colorCss);
               sp.position.copy(b1).add(b2).multiplyScalar(0.5).add(textOffset);
               dimGroup.add(sp);
             };
@@ -1162,21 +1034,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       };
 
       const updateCustomDims = (previewEnd: { x: number; y: number; z: number } | null = null) => {
-        const { customDimensions, showDimensions } = propsRef.current;
+        const { customDimensions, showDimensions, renderMode, section, modules } = propsRef.current;
         const eng = engineRef.current;
         disposeGroupChildren(customDimsGroup);
-
-        const ls = propsRef.current.lineSettings;
-        const endStyle = ls?.dimEndStyle ?? 'arrow';
-        const fontScale = (ls?.textFontSizeMm ?? 2.35) / 2.35;
-        const fontItalic = ls?.textItalic ?? true;
-        const baseArrowLenM = Math.max(0.024, (ls?.arrowLenMm ?? 2.2) * 0.02);
-        const defaultDimColorCss = ls?.dimColor || '#1d4ed8';
-        const defaultDimColorHex = parseInt(defaultDimColorCss.replace('#', ''), 16) || 0x1d4ed8;
-        const maxAniso = renderer.capabilities.getMaxAnisotropy();
-
-        const makeText = (txt: string, css: string, sMult = 1) =>
-          makeGostDimTextSprite(txt, css, fontScale * sMult, maxAniso, fontItalic);
 
         const hitCylGeoMat = new THREE.MeshBasicMaterial({ visible: false });
         const upY = new THREE.Vector3(0, 1, 0);
@@ -1185,30 +1045,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           tip: THREE.Vector3,
           dirUnit: THREE.Vector3,
           colorHex: number,
-          lenM = baseArrowLenM,
+          lenM = 0.044,
         ) => {
-          if (endStyle === 'tick') {
-            const camDir = new THREE.Vector3(0, 0, -1);
-            if (eng?.activeCam) eng.activeCam.getWorldDirection(camDir);
-            let perp = new THREE.Vector3().crossVectors(dirUnit, camDir);
-            if (perp.lengthSq() < 1e-4) {
-              perp = new THREE.Vector3().crossVectors(dirUnit, new THREE.Vector3(0, 1, 0));
-            }
-            if (perp.lengthSq() < 1e-4) {
-              perp = new THREE.Vector3(1, 0, 0);
-            }
-            perp.normalize();
-            const slashDir = dirUnit.clone().add(perp).normalize();
-            const tickGeo = new THREE.CylinderGeometry(0.0032, 0.0032, lenM * 1.15, 6);
-            const tickMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
-            const tMesh = new THREE.Mesh(tickGeo, tickMat);
-            tMesh.position.copy(tip);
-            tMesh.quaternion.setFromUnitVectors(upY, slashDir);
-            tMesh.renderOrder = 20;
-            tMesh.userData.disposeMaterial = true;
-            customDimsGroup.add(tMesh);
-            return;
-          }
           const arrowGeo = new THREE.ConeGeometry(lenM * 0.21, lenM, 8);
           arrowGeo.translate(0, -lenM * 0.5, 0);
           const arrowMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
@@ -1243,11 +1081,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
               const left = camRight.clone().negate();
               left.y = 0;
-              if (left.lengthSq() > 0.01) return left.normalize().multiplyScalar(0.076);
+              if (left.lengthSq() > 0.01) return left.normalize().multiplyScalar(0.062);
             }
-            return new THREE.Vector3(-0.076, 0, 0);
+            return new THREE.Vector3(-0.062, 0, 0);
           }
-          return new THREE.Vector3(0, 0.044, 0);
+          return new THREE.Vector3(0, 0.036, 0);
         };
 
         const drawGostLinear = (
@@ -1260,7 +1098,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           customText?: string,
           dimId?: string,
           isSelected = false,
-          textFlip = false,
         ) => {
           const raw1 = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M, p1.z * MM_TO_M);
           const raw2 = new THREE.Vector3(p2.x * MM_TO_M, p2.y * MM_TO_M, p2.z * MM_TO_M);
@@ -1325,40 +1162,22 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             customDimsGroup.add(ext1, ext2);
           }
 
-          const outsideText = !textFlip && segLenM < 0.095;
-          const compactInwardArrows = textFlip && segLenM < 0.095;
-          if (endStyle === 'tick') {
-            addArrow(v1, uDir, colorHex, baseArrowLenM);
-            addArrow(v2, uDir, colorHex, baseArrowLenM);
-          } else if (compactInwardArrows) {
-            addArrow(v1, uDir, colorHex, Math.min(baseArrowLenM, 0.032));
-            addArrow(v2, uDir.clone().negate(), colorHex, Math.min(baseArrowLenM, 0.032));
-          } else if (!outsideText) {
-            addArrow(v1, uDir.clone().negate(), colorHex, baseArrowLenM);
-            addArrow(v2, uDir, colorHex, baseArrowLenM);
+          // Sharp GOST arrowheads (pointing outward for normal spans, inward outside if very short)
+          const outsideText = segLenM < 0.085;
+          if (!outsideText) {
+            addArrow(v1, uDir.clone().negate(), colorHex);
+            addArrow(v2, uDir, colorHex);
           } else {
-            addArrow(v1, uDir, colorHex, Math.min(baseArrowLenM, 0.036));
-            addArrow(v2, uDir.clone().negate(), colorHex, Math.min(baseArrowLenM, 0.036));
-            const tailEnd = v2.clone().addScaledVector(uDir, 0.12);
-            const tailLine = new THREE.Line(
-              new THREE.BufferGeometry().setFromPoints([v2, tailEnd]),
-              mat.clone(),
-            );
-            tailLine.renderOrder = 19;
-            tailLine.userData.disposeMaterial = true;
-            customDimsGroup.add(tailLine);
+            addArrow(v1, uDir, colorHex, 0.034);
+            addArrow(v2, uDir.clone().negate(), colorHex, 0.034);
           }
 
           addHitCylinder(v1, v2, dimId);
 
           const lift = computeTextLiftDir(uDir);
-          const mid = outsideText
-            ? v2.clone().addScaledVector(uDir, 0.072).add(lift)
-            : textFlip
-              ? v1.clone().add(v2).multiplyScalar(0.5).addScaledVector(lift, -0.92)
-              : v1.clone().add(v2).multiplyScalar(0.5).add(lift);
+          const mid = v1.clone().add(v2).multiplyScalar(0.5).add(outsideText ? lift.clone().multiplyScalar(1.15) : lift);
           const label = customText || `${distMm}`;
-          const sprite = makeText(label, colorCss);
+          const sprite = makeGostDimTextSprite(label, colorCss);
           sprite.position.copy(mid);
           if (dimId) sprite.userData.customDimId = dimId;
           customDimsGroup.add(sprite);
@@ -1441,7 +1260,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             addArrow(b.onLine, segDir, colorHex);
             addHitCylinder(a.onLine, b.onLine, dimId);
 
-            const sp = makeText(`${distMm}`, colorCss);
+            const sp = makeGostDimTextSprite(`${distMm}`, colorCss);
             sp.position.copy(a.onLine).add(b.onLine).multiplyScalar(0.5).add(lift);
             if (dimId) sp.userData.customDimId = dimId;
             customDimsGroup.add(sp);
@@ -1526,7 +1345,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           customDimsGroup.add(zeroMesh);
 
           const lift = computeTextLiftDir(uDir);
-          const zeroSp = makeText('0', colorCss, 0.9);
+          const zeroSp = makeGostDimTextSprite('0', colorCss, 0.9);
           zeroSp.position.copy(first.onLine).add(lift);
           customDimsGroup.add(zeroSp);
 
@@ -1543,7 +1362,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 pp.pt.z - first.pt.z,
               ),
             );
-            const sp = makeText(`${val}`, colorCss);
+            const sp = makeGostDimTextSprite(`${val}`, colorCss);
             sp.position.copy(pp.onLine).addScaledVector(sDir, -0.052).add(lift);
             if (dimId) sp.userData.customDimId = dimId;
             customDimsGroup.add(sp);
@@ -1605,7 +1424,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             addHitCylinder(c, tipEnd, dimId);
             addHitCylinder(tipEnd, shelfEnd, dimId);
 
-            const sp = makeText(label, colorCss);
+            const sp = makeGostDimTextSprite(label, colorCss);
             sp.position.copy(tipEnd).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
             if (dimId) sp.userData.customDimId = dimId;
             customDimsGroup.add(sp);
@@ -1656,7 +1475,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             addHitCylinder(opp, leadEnd, dimId);
             addHitCylinder(leadEnd, shelfEnd, dimId);
 
-            const sp = makeText(label, colorCss);
+            const sp = makeGostDimTextSprite(label, colorCss);
             sp.position.copy(leadEnd).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
             if (dimId) sp.userData.customDimId = dimId;
             customDimsGroup.add(sp);
@@ -1668,20 +1487,20 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           colorHex: number,
           colorCss: string,
           offsetVec?: { x: number; y: number; z: number },
-          offsetMm = 140,
+          offsetMm = 30,
           customText?: string,
           dimId?: string,
         ) => {
           const anchor = new THREE.Vector3(p1.x * MM_TO_M, p1.y * MM_TO_M, p1.z * MM_TO_M);
           const offDir = offsetVec
             ? new THREE.Vector3(offsetVec.x, offsetVec.y, offsetVec.z).normalize()
-            : new THREE.Vector3(1, 0.3, 0).normalize();
-          const elbow = anchor.clone().addScaledVector(offDir, Math.max(40, offsetMm) * MM_TO_M);
+            : new THREE.Vector3(1, 0.25, 0).normalize();
+          const elbow = anchor.clone().addScaledVector(offDir, Math.max(18, offsetMm) * MM_TO_M);
           const shelfHorizSign = offDir.x >= -0.05 ? 1 : -1;
-          const shelfEnd = elbow.clone().add(new THREE.Vector3(shelfHorizSign * 0.13, 0, 0));
+          const shelfEnd = elbow.clone().add(new THREE.Vector3(shelfHorizSign * 0.055, 0, 0));
 
           const dot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.011, 8, 8),
+            new THREE.SphereGeometry(0.0085, 8, 8),
             new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false }),
           );
           dot.position.copy(anchor);
@@ -1701,22 +1520,31 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           addHitCylinder(anchor, elbow, dimId);
           addHitCylinder(elbow, shelfEnd, dimId);
 
-          const sp = makeText(customText || '16', colorCss);
-          sp.position.copy(elbow).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.032, 0));
+          const sp = makeGostDimTextSprite(customText || '16', colorCss, 0.88);
+          sp.position.copy(elbow).add(shelfEnd).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.022, 0));
           if (dimId) sp.userData.customDimId = dimId;
           customDimsGroup.add(sp);
         };
 
         const activeDimId = selectedDimIdRef.current;
+        const viewShowsInternals =
+          renderMode === 'translucent' || renderMode === 'wireframe' || Boolean(section.enabled);
+        const modById = new Map(modules.map((m) => [m.id, m]));
 
         if (showDimensions) {
           for (const d of customDimensions) {
+            if (d.isInterior && !viewShowsInternals && d.moduleId) {
+              const hostMod = modById.get(d.moduleId);
+              if (hostMod && (hostMod.doorCount > 0 || hostMod.drawerCount > 0)) {
+                continue;
+              }
+            }
             const isSel = activeDimId === d.id;
-            const colorHex = isSel ? 0xea580c : defaultDimColorHex;
-            const colorCss = isSel ? '#ea580c' : defaultDimColorCss;
+            const colorHex = isSel ? 0xea580c : 0x1d4ed8;
+            const colorCss = isSel ? '#ea580c' : '#1d4ed8';
 
             if (d.kind === 'callout') {
-              drawGostCallout(d.p1, colorHex, colorCss, d.offsetVec, d.offsetMm ?? 140, d.customText, d.id);
+              drawGostCallout(d.p1, colorHex, colorCss, d.offsetVec, d.offsetMm ?? 30, d.customText, d.id);
               continue;
             }
 
@@ -1742,9 +1570,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               continue;
             }
 
-            const isFlipped = Boolean(
-              d.textFlip || d.interiorMeta?.role === 'thickness' || d.interiorMeta?.role === 'callout',
-            );
             drawGostLinear(
               d.p1,
               d.p2,
@@ -1755,7 +1580,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               d.customText?.replace(/\s*мм$/i, ''),
               d.id,
               isSel,
-              isFlipped,
             );
           }
         }
@@ -1845,10 +1669,22 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             probeLine.userData.disposeMaterial = true;
             customDimsGroup.add(probeLine);
 
-            // Render interior clear-gap intervals strictly inside carcass behind facades
-            for (const seg of ri.segments) {
-              drawGostLinear(seg.p1, seg.p2, 0x1d4ed8, '#1d4ed8', ri.offsetVec, 0, `${seg.lengthMm}`);
-            }
+            // Render each gapped clear-space dimension along shelf boundary with sequential cascade reveal
+            const nowAnim = performance.now();
+            const baseAnim = ri.animStart ?? nowAnim - 1000;
+            ri.segments.forEach((seg, idx) => {
+              const tStart = baseAnim + idx * 65;
+              if (nowAnim < tStart) return;
+              const isAppearing = nowAnim < tStart + 140;
+              drawGostLinear(
+                seg.p1,
+                seg.p2,
+                isAppearing ? 0xea580c : 0x1d4ed8,
+                isAppearing ? '#ea580c' : '#1d4ed8',
+                ri.offsetVec,
+                0,
+              );
+            });
             if (ri.liveTail) {
               drawGostLinear(
                 ri.liveTail.p1,
@@ -1857,44 +1693,19 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 '#ea580c',
                 ri.offsetVec,
                 0,
-                `${ri.liveTail.lengthMm}`,
               );
-            }
-            // Faint guide preview for remaining full-span intervals that auto-complete on release
-            if (ri.firstSizeAppeared && ri.fullSegments.length > ri.segments.length) {
-              const rest = ri.fullSegments.slice(ri.segments.length);
-              for (const seg of rest) {
-                drawGostLinear(seg.p1, seg.p2, 0x60a5fa, '#2563eb', ri.offsetVec, 0, `${seg.lengthMm}`);
-              }
             }
           }
 
-          // Smooth sequential cascade animation for row-level and interior dimensions
+          // Smooth sequential cascade animation for row-level chain dimensions
           if (eng.cascadeAnims.length > 0) {
             const now = performance.now();
             for (const anim of eng.cascadeAnims) {
               if (now < anim.startTime) continue;
               const t = Math.min(1, (now - anim.startTime) / anim.duration);
               const eased = 1 - Math.pow(1 - t, 3);
-              if (anim.animMode === 'draw') {
-                const curP2 = {
-                  x: Math.round(anim.p1.x + (anim.p2.x - anim.p1.x) * Math.max(0.08, eased)),
-                  y: Math.round(anim.p1.y + (anim.p2.y - anim.p1.y) * Math.max(0.08, eased)),
-                  z: Math.round(anim.p1.z + (anim.p2.z - anim.p1.z) * Math.max(0.08, eased)),
-                };
-                drawGostLinear(
-                  anim.p1,
-                  curP2,
-                  anim.colorHex ?? 0x1d4ed8,
-                  anim.colorCss ?? '#1d4ed8',
-                  anim.offsetVec,
-                  0,
-                  anim.labelText,
-                );
-              } else {
-                const curOff = Math.max(8, Math.round(anim.targetOffsetMm * eased));
-                drawGostLinear(anim.p1, anim.p2, 0x2563eb, '#2563eb', anim.offsetVec, curOff);
-              }
+              const curOff = Math.max(8, Math.round(anim.targetOffsetMm * eased));
+              drawGostLinear(anim.p1, anim.p2, 0x2563eb, '#2563eb', anim.offsetVec, curOff);
             }
           }
         }
@@ -2348,7 +2159,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const buildLocalCutHatchForMesh = (mesh: THREE.Mesh) => {
             const dims = mesh.userData.boxDimsMm as { w: number; h: number; d: number } | undefined;
             if (!dims) return;
-            const frontProfileId = mesh.userData.frontProfileId as string | undefined;
             const hx = dims.w * 0.5 * MM_TO_M;
             const hy = dims.h * 0.5 * MM_TO_M;
             const hz = dims.d * 0.5 * MM_TO_M;
@@ -2356,152 +2166,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             const boxR = Math.hypot(hx, hy, hz);
             if (meshCenter.distanceTo(centerM) > boxR + radiusM + 0.02) return;
 
-            const buildProfileCapShaderMat = () => {
-              const invMat = mesh.matrixWorld.clone().invert();
-              const ringCountMax = 16;
-              const ringD = new Float32Array(ringCountMax);
-              const ringH = new Float32Array(ringCountMax);
-              let ringCount = 0;
-
-              if (frontProfileId) {
-                const scaled = getScaledProfileRings(dims.w, dims.h, dims.d, frontProfileId);
-                ringCount = Math.min(ringCountMax, scaled.length);
-                for (let i = 0; i < ringCount; i++) {
-                  ringD[i] = scaled[i].d * MM_TO_M;
-                  ringH[i] = scaled[i].h * MM_TO_M;
-                }
-              }
-
-              return new THREE.ShaderMaterial({
-                side: THREE.DoubleSide,
-                polygonOffset: true,
-                polygonOffsetFactor: -1,
-                polygonOffsetUnits: -1,
-                uniforms: {
-                  uBoxInvMat: { value: invMat },
-                  uHalfExtents: { value: new THREE.Vector3(hx, hy, hz) },
-                  uWireframeOnly: { value: renderMode === 'wireframe' ? 1.0 : 0.0 },
-                  uHasProfile: { value: frontProfileId ? 1.0 : 0.0 },
-                  uRingCount: { value: ringCount },
-                  uRingD: { value: ringD },
-                  uRingH: { value: ringH },
-                },
-                vertexShader: `
-                  varying vec3 vWorldPos;
-                  void main() {
-                    vec4 wp = modelMatrix * vec4(position, 1.0);
-                    vWorldPos = wp.xyz;
-                    gl_Position = projectionMatrix * viewMatrix * wp;
-                  }
-                `,
-                fragmentShader: `
-                  uniform mat4 uBoxInvMat;
-                  uniform vec3 uHalfExtents;
-                  uniform float uWireframeOnly;
-                  uniform float uHasProfile;
-                  uniform int uRingCount;
-                  uniform float uRingD[16];
-                  uniform float uRingH[16];
-                  varying vec3 vWorldPos;
-
-                  float evalProfileZ(float distFromEdge) {
-                    if (uRingCount <= 0) return uHalfExtents.z;
-                    float hVal = uRingH[uRingCount - 1];
-                    if (distFromEdge <= uRingD[0]) {
-                      hVal = uRingH[0];
-                    } else {
-                      for (int i = 0; i < 15; i++) {
-                        if (i >= uRingCount - 1) break;
-                        float dA = uRingD[i];
-                        float dB = uRingD[i + 1];
-                        if (distFromEdge <= dB + 0.0001) {
-                          float span = dB - dA;
-                          if (span <= 0.00015) {
-                            hVal = (distFromEdge >= dB) ? uRingH[i + 1] : uRingH[i];
-                          } else {
-                            float t = clamp((distFromEdge - dA) / span, 0.0, 1.0);
-                            hVal = mix(uRingH[i], uRingH[i + 1], t);
-                          }
-                          break;
-                        }
-                      }
-                    }
-                    return -uHalfExtents.z + hVal;
-                  }
-
-                  void main() {
-                    vec3 localP = (uBoxInvMat * vec4(vWorldPos, 1.0)).xyz;
-                    vec3 d = uHalfExtents - abs(localP);
-                    float minXY = min(d.x, d.y);
-                    if (minXY < -0.0004 || localP.z < -uHalfExtents.z - 0.0004 || localP.z > uHalfExtents.z + 0.0004) {
-                      discard;
-                    }
-
-                    float minD = min(minXY, min(d.z, localP.z + uHalfExtents.z));
-                    if (uHasProfile > 0.5) {
-                      float distFromEdge = max(0.0, minXY);
-                      float zFront = evalProfileZ(distFromEdge);
-                      float dFront = zFront - localP.z;
-                      if (dFront < -0.0003) discard;
-
-                      float dBack = localP.z + uHalfExtents.z;
-                      float dStepWall = 1.0;
-                      for (int i = 0; i < 15; i++) {
-                        if (i >= uRingCount - 1) break;
-                        if (abs(uRingD[i + 1] - uRingD[i]) <= 0.00025) {
-                          float zLow = -uHalfExtents.z + min(uRingH[i], uRingH[i + 1]) - 0.0006;
-                          float zHigh = -uHalfExtents.z + max(uRingH[i], uRingH[i + 1]) + 0.0006;
-                          if (localP.z >= zLow && localP.z <= zHigh) {
-                            dStepWall = min(dStepWall, abs(distFromEdge - uRingD[i]));
-                          }
-                        }
-                      }
-                      minD = min(min(minXY, dBack), min(dFront, dStepWall));
-                    } else if (minD < -0.0005) {
-                      discard;
-                    }
-
-                    float edge = step(minD, 0.0020);
-                    if (uWireframeOnly > 0.5) {
-                      if (edge < 0.5) discard;
-                      gl_FragColor = vec4(0.06, 0.09, 0.16, 1.0);
-                      return;
-                    }
-                    float diag = fract((vWorldPos.x + vWorldPos.y + vWorldPos.z) * 28.0);
-                    float hatch = step(diag, 0.22);
-                    vec3 col = mix(vec3(0.95, 0.96, 0.98), vec3(0.08, 0.14, 0.24), max(hatch, edge));
-                    gl_FragColor = vec4(col, 1.0);
-                  }
-                `,
-              });
-            };
-
             if (section.localShape === 'box') {
-              if (frontProfileId) {
-                // Exact profiled cutaway caps on the 6 inward-facing box planes
-                const capShaderMat = buildProfileCapShaderMat();
-                const boxFaces: Array<{ pos: THREE.Vector3; rx: number; ry: number }> = [
-                  { pos: new THREE.Vector3(centerM.x - radiusM, centerM.y, centerM.z), rx: 0, ry: Math.PI / 2 },
-                  { pos: new THREE.Vector3(centerM.x + radiusM, centerM.y, centerM.z), rx: 0, ry: -Math.PI / 2 },
-                  { pos: new THREE.Vector3(centerM.x, centerM.y - radiusM, centerM.z), rx: -Math.PI / 2, ry: 0 },
-                  { pos: new THREE.Vector3(centerM.x, centerM.y + radiusM, centerM.z), rx: Math.PI / 2, ry: 0 },
-                  { pos: new THREE.Vector3(centerM.x, centerM.y, centerM.z - radiusM), rx: 0, ry: 0 },
-                  { pos: new THREE.Vector3(centerM.x, centerM.y, centerM.z + radiusM), rx: 0, ry: Math.PI },
-                ];
-                const planeGeo = new THREE.PlaneGeometry(radiusM * 2, radiusM * 2);
-                boxFaces.forEach((bf) => {
-                  const cap = new THREE.Mesh(planeGeo, capShaderMat);
-                  cap.position.copy(bf.pos);
-                  cap.rotation.set(bf.rx, bf.ry, 0);
-                  cap.raycast = noopRay;
-                  cap.renderOrder = 5;
-                  cap.userData.disposeMaterial = true;
-                  sectionCapGroup.add(cap);
-                });
-                return;
-              }
-
-              // 6 inward-facing cube faces for regular rectangular boards
+              // 6 inward-facing cube faces
               const faces: Array<{ pt: THREE.Vector3; n: THREE.Vector3 }> = [
                 { pt: new THREE.Vector3(centerM.x - radiusM, centerM.y, centerM.z), n: new THREE.Vector3(1, 0, 0) },
                 { pt: new THREE.Vector3(centerM.x + radiusM, centerM.y, centerM.z), n: new THREE.Vector3(-1, 0, 0) },
@@ -2602,8 +2268,49 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 sectionCapGroup.add(loop);
               }
             } else {
-              // Sphere or Cylinder OBB/profile-clipped 45-deg cross-section hatch surface
-              const capShaderMat = buildProfileCapShaderMat();
+              // Sphere or Cylinder OBB-clipped 45-deg cross-section hatch surface
+              const invMat = mesh.matrixWorld.clone().invert();
+              const capShaderMat = new THREE.ShaderMaterial({
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+                uniforms: {
+                  uBoxInvMat: { value: invMat },
+                  uHalfExtents: { value: new THREE.Vector3(hx, hy, hz) },
+                  uWireframeOnly: { value: renderMode === 'wireframe' ? 1.0 : 0.0 },
+                },
+                vertexShader: `
+                  varying vec3 vWorldPos;
+                  void main() {
+                    vec4 wp = modelMatrix * vec4(position, 1.0);
+                    vWorldPos = wp.xyz;
+                    gl_Position = projectionMatrix * viewMatrix * wp;
+                  }
+                `,
+                fragmentShader: `
+                  uniform mat4 uBoxInvMat;
+                  uniform vec3 uHalfExtents;
+                  uniform float uWireframeOnly;
+                  varying vec3 vWorldPos;
+                  void main() {
+                    vec3 localP = (uBoxInvMat * vec4(vWorldPos, 1.0)).xyz;
+                    vec3 d = uHalfExtents - abs(localP);
+                    float minD = min(min(d.x, d.y), d.z);
+                    if (minD < -0.0005) discard;
+                    float edge = step(minD, 0.0024);
+                    if (uWireframeOnly > 0.5) {
+                      if (edge < 0.5) discard;
+                      gl_FragColor = vec4(0.06, 0.09, 0.16, 1.0);
+                      return;
+                    }
+                    float diag = fract((vWorldPos.x + vWorldPos.y + vWorldPos.z) * 28.0);
+                    float hatch = step(diag, 0.22);
+                    vec3 col = mix(vec3(0.95, 0.96, 0.98), vec3(0.08, 0.14, 0.24), max(hatch, edge));
+                    gl_FragColor = vec4(col, 1.0);
+                  }
+                `,
+              });
 
               const addCapPart = (geo: THREE.BufferGeometry, pos: THREE.Vector3, rotX = 0) => {
                 const cap = new THREE.Mesh(geo, capShaderMat);
@@ -2616,16 +2323,16 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               };
 
               if (section.localShape === 'sphere') {
-                addCapPart(new THREE.SphereGeometry(radiusM, 36, 24), centerM);
+                addCapPart(new THREE.SphereGeometry(radiusM, 28, 20), centerM);
               } else {
-                addCapPart(new THREE.CylinderGeometry(radiusM, radiusM, radiusM * 2, 36, 1, true), centerM);
+                addCapPart(new THREE.CylinderGeometry(radiusM, radiusM, radiusM * 2, 32, 1, true), centerM);
                 addCapPart(
-                  new THREE.CircleGeometry(radiusM, 36),
+                  new THREE.CircleGeometry(radiusM, 32),
                   new THREE.Vector3(centerM.x, centerM.y + radiusM, centerM.z),
                   -Math.PI / 2,
                 );
                 addCapPart(
-                  new THREE.CircleGeometry(radiusM, 36),
+                  new THREE.CircleGeometry(radiusM, 32),
                   new THREE.Vector3(centerM.x, centerM.y - radiusM, centerM.z),
                   Math.PI / 2,
                 );
@@ -3056,10 +2763,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       };
 
       let rmbDownPos: { x: number; y: number } | null = null;
+      let rmbDownTime = 0;
 
       const onPointerDown = (e: PointerEvent) => {
         if (e.button === 2) {
           rmbDownPos = { x: e.clientX, y: e.clientY };
+          rmbDownTime = performance.now();
           return;
         }
         if (e.button !== 0) return;
@@ -3174,12 +2883,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           // Rapid Overall / Rapid Interior Drag Tools
           if (mode === 'rapid-overall' || mode === 'rapid-interior') {
             setPendingRowLevelPrompt(null);
-            setPendingNeighborInteriorPrompt(null);
-            setPendingInteriorPrompt(null);
             const hit = findHitEntity(e.clientX, e.clientY);
             if (!hit || hit.entityType !== 'module') {
               setSelectedDimId(null);
-              propsRef.current.onToggleDimensionTool?.(false);
               eng.updateCustomDims(null);
               return;
             }
@@ -3202,6 +2908,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 z: hit.normal.z,
               },
               dragPlane,
+              lastInteriorSegCount: 0,
+              lastCascadeKey: '',
+              cascadeAnimStart: 0,
+              cascadeSoundIdx: 0,
             };
             eng.controls.enabled = false;
             renderer.domElement.setPointerCapture(e.pointerId);
@@ -3431,20 +3141,43 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 eng.rapidDrag.startWorldMm,
                 curWorldMm,
               );
+              const totalSegs = res.segments.length;
+              if (res.axisDirKey && totalSegs > 0 && res.axisDirKey !== eng.rapidDrag.lastCascadeKey) {
+                eng.rapidDrag.lastCascadeKey = res.axisDirKey;
+                eng.rapidDrag.cascadeAnimStart = performance.now();
+                eng.rapidDrag.cascadeSoundIdx = 0;
+                if (eng.cascadeRafId) cancelAnimationFrame(eng.cascadeRafId);
+
+                const stepReveal = () => {
+                  const currentEng = engineRef.current;
+                  if (!currentEng || !currentEng.rapidDrag || currentEng.rapidDrag.mode !== 'interior') {
+                    return;
+                  }
+                  const elapsed = performance.now() - currentEng.rapidDrag.cascadeAnimStart;
+                  const targetCount = Math.min(totalSegs, Math.floor(elapsed / 65) + 1);
+                  while (currentEng.rapidDrag.cascadeSoundIdx < targetCount) {
+                    playInteriorCascadeNote(currentEng.rapidDrag.cascadeSoundIdx, totalSegs);
+                    currentEng.rapidDrag.cascadeSoundIdx += 1;
+                  }
+                  currentEng.updateCustomDims(null);
+                  if (elapsed < totalSegs * 65 + 150) {
+                    currentEng.cascadeRafId = requestAnimationFrame(stepReveal);
+                  } else {
+                    currentEng.cascadeRafId = 0;
+                  }
+                };
+                eng.cascadeRafId = requestAnimationFrame(stepReveal);
+              } else if (!res.axisDirKey) {
+                eng.rapidDrag.lastCascadeKey = '';
+              }
               eng.rapidInteriorPreview = {
                 segments: res.segments,
                 liveTail: res.liveTail,
-                fullSegments: res.fullSegments,
                 crossedElements: res.crossedElements,
-                fullCrossedElements: res.fullCrossedElements,
-                firstSizeAppeared: res.firstSizeAppeared,
-                axis: res.axis,
-                sign: res.sign,
-                bayIndex: res.bayIndex,
-                startFrac: res.startFrac,
                 offsetVec: res.offsetVec,
                 probeStart: res.snappedStartWorld,
                 probeEnd: res.snappedEndWorld,
+                animStart: eng.rapidDrag.cascadeAnimStart,
               };
               eng.rapidOverallPreview = null;
             }
@@ -3672,140 +3405,64 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               });
             }
           } else if (rDrag.mode === 'interior' && eng.rapidInteriorPreview) {
+            if (eng.cascadeRafId) {
+              cancelAnimationFrame(eng.cascadeRafId);
+              eng.cascadeRafId = 0;
+            }
             const ri = eng.rapidInteriorPreview;
-            if (ri.firstSizeAppeared && ri.fullSegments.length > 0) {
-              const groupId = `int_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-              const anchorPayload = ri.fullSegments.map((seg) => ({
+            const list = [...ri.segments];
+            if (ri.liveTail && ri.liveTail.lengthMm >= 10) list.push(ri.liveTail);
+            if (list.length > 0) {
+              const payload = list.map((seg) => ({
                 p1: seg.p1,
                 p2: seg.p2,
                 kind: 'linear' as const,
                 offsetVec: ri.offsetVec,
                 offsetMm: 0,
                 moduleId: rDrag.mod.id,
-                customText: `${seg.lengthMm}`,
-                interiorMeta: {
-                  groupId,
-                  axis: ri.axis,
-                  sign: ri.sign,
-                  bayIndex: ri.bayIndex,
-                  startFrac: ri.startFrac,
-                  role: 'gap' as const,
-                },
+                isInterior: true,
               }));
+              if (propsRef.current.onAddCustomDimensionsBatch) {
+                const createdIds = propsRef.current.onAddCustomDimensionsBatch(payload);
+                if (Array.isArray(createdIds) && createdIds[0]) {
+                  setSelectedDimId(createdIds[0]);
+                }
+              } else {
+                payload.forEach((d) =>
+                  propsRef.current.onAddCustomDimension(d.p1, d.p2, {
+                    kind: d.kind,
+                    offsetVec: d.offsetVec,
+                    offsetMm: d.offsetMm,
+                    moduleId: d.moduleId,
+                    isInterior: true,
+                  }),
+                );
+              }
+              playInteriorCompleteChime();
 
-              const neighbors = computeNeighborInteriorDims(
+              const neighbors = computeNeighborInteriorFillDims(
                 rDrag.mod,
                 propsRef.current.modules,
-                ri.axis,
-                ri.sign,
-                ri.bayIndex,
+                ri.probeStart,
+                ri.probeEnd,
               );
-
-              const queuedCrossed =
-                ri.fullCrossedElements.length > 0
-                  ? {
-                      clientX: e.clientX,
-                      clientY: e.clientY,
-                      moduleId: rDrag.mod.id,
-                      crossedElements: ri.fullCrossedElements,
-                      offsetVec: ri.offsetVec,
-                      groupId,
-                      axis: ri.axis,
-                      sign: ri.sign,
-                      bayIndex: ri.bayIndex,
-                      startFrac: ri.startFrac,
-                    }
-                  : null;
-
-              const showPostCommitDialogs = () => {
-                if (neighbors.length > 0) {
-                  setPendingNeighborInteriorPrompt({
-                    clientX: e.clientX,
-                    clientY: e.clientY,
-                    anchorModuleId: rDrag.mod.id,
-                    axis: ri.axis,
-                    sign: ri.sign,
-                    bayIndex: ri.bayIndex,
-                    neighbors,
-                    queuedCrossedPrompt: queuedCrossed,
-                  });
-                } else if (queuedCrossed) {
-                  setPendingInteriorPrompt(queuedCrossed);
-                }
-              };
-
-              if (anchorPayload.length === 1) {
-                playInteriorCascadeNote(0, 1);
-                if (propsRef.current.onAddCustomDimensionsBatch) {
-                  const createdIds = propsRef.current.onAddCustomDimensionsBatch(anchorPayload);
-                  if (Array.isArray(createdIds) && createdIds[0]) {
-                    setSelectedDimId(createdIds[0]);
-                  }
-                } else {
-                  anchorPayload.forEach((d) =>
-                    propsRef.current.onAddCustomDimension(d.p1, d.p2, d),
-                  );
-                }
-                showPostCommitDialogs();
-              } else {
-                // Animate all intervals auto-completing along the dragged direction with pleasant interior sound
-                if (eng.cascadeRafId) cancelAnimationFrame(eng.cascadeRafId);
-                const nowStart = performance.now();
-                eng.cascadeAnims = anchorPayload.map((it, idx) => ({
-                  moduleId: it.moduleId,
-                  p1: it.p1,
-                  p2: it.p2,
-                  offsetVec: it.offsetVec,
-                  targetOffsetMm: 0,
-                  startTime: nowStart + idx * 95,
-                  duration: 240,
-                  playedSound: false,
-                  animMode: 'draw' as const,
-                  labelText: it.customText,
-                  colorHex: 0x1d4ed8,
-                  colorCss: '#1d4ed8',
-                }));
-
-                const tickInteriorAnchor = () => {
-                  const currentEng = engineRef.current;
-                  if (!currentEng) return;
-                  const now = performance.now();
-                  let allDone = true;
-
-                  currentEng.cascadeAnims.forEach((anim, idx) => {
-                    if (now >= anim.startTime && !anim.playedSound) {
-                      anim.playedSound = true;
-                      playInteriorCascadeNote(idx, currentEng.cascadeAnims.length);
-                    }
-                    if (now < anim.startTime + anim.duration) {
-                      allDone = false;
-                    }
-                  });
-
-                  currentEng.updateCustomDims(null);
-
-                  if (!allDone) {
-                    currentEng.cascadeRafId = requestAnimationFrame(tickInteriorAnchor);
-                  } else {
-                    currentEng.cascadeAnims = [];
-                    currentEng.cascadeRafId = 0;
-                    playInteriorCompleteChime();
-                    if (propsRef.current.onAddCustomDimensionsBatch) {
-                      const createdIds = propsRef.current.onAddCustomDimensionsBatch(anchorPayload);
-                      if (Array.isArray(createdIds) && createdIds[0]) {
-                        setSelectedDimId(createdIds[0]);
-                      }
-                    } else {
-                      anchorPayload.forEach((d) =>
-                        propsRef.current.onAddCustomDimension(d.p1, d.p2, d),
-                      );
-                    }
-                    currentEng.updateCustomDims(null);
-                    showPostCommitDialogs();
-                  }
-                };
-
-                eng.cascadeRafId = requestAnimationFrame(tickInteriorAnchor);
+              const { renderMode: curRenderMode, section: curSection } = propsRef.current;
+              const isOpaqueFront =
+                curRenderMode !== 'translucent' &&
+                curRenderMode !== 'wireframe' &&
+                !curSection.enabled &&
+                (rDrag.mod.doorCount > 0 || rDrag.mod.drawerCount > 0);
+              if (neighbors.length > 0 || ri.crossedElements.length > 0 || isOpaqueFront) {
+                setInteriorIncludeCrossed(ri.crossedElements.length > 0);
+                setPendingInteriorPrompt({
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  moduleId: rDrag.mod.id,
+                  crossedElements: ri.crossedElements,
+                  offsetVec: ri.offsetVec,
+                  neighbors,
+                  occludedByFront: isOpaqueFront,
+                });
               }
             }
           }
@@ -3828,6 +3485,21 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
       };
 
+      const cancelActiveDimDraft = (eng: NonNullable<typeof engineRef.current>) => {
+        eng.dimStartPoint = null;
+        eng.dimEndPoint = null;
+        eng.dimChainPts = [];
+        eng.dimOffsetVec = null;
+        eng.dimOffsetMm = 0;
+        eng.dimOffsetLocked = false;
+        eng.rapidDrag = null;
+        eng.rapidOverallPreview = null;
+        eng.rapidInteriorPreview = null;
+        eng.dimCursorMesh.visible = false;
+        setDimDraftInfo({ step: 1 });
+        eng.updateCustomDims(null);
+      };
+
       const onContextMenu = (e: MouseEvent) => {
         e.preventDefault();
         const eng = engineRef.current;
@@ -3839,27 +3511,47 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           Math.hypot(e.clientX - rmbDownPos.x, e.clientY - rmbDownPos.y) > 6
         ) {
           rmbDownPos = null;
+          rmbDownTime = 0;
           return;
         }
+        const heldMs = rmbDownTime ? performance.now() - rmbDownTime : 0;
         rmbDownPos = null;
+        rmbDownTime = 0;
 
-        // If finishing a chain/baseline/reverse dimension in progress, commit it
-        if (propsRef.current.dimensionToolActive && eng.dimChainPts.length >= 2) {
-          const pts = [...eng.dimChainPts];
-          const mode = propsRef.current.dimToolMode ?? 'chain';
-          propsRef.current.onAddCustomDimension(pts[0], pts[pts.length - 1], {
-            kind: mode as 'chain' | 'baseline' | 'reverse',
-            points: pts,
-            offsetVec: eng.dimOffsetVec ?? { x: 0, y: 1, z: 0 },
-            offsetMm: eng.dimOffsetMm || 100,
-          });
-          eng.dimChainPts = [];
-          eng.dimOffsetVec = null;
-          eng.dimOffsetMm = 0;
-          eng.dimOffsetLocked = false;
-          setDimDraftInfo({ step: 1 });
-          eng.updateCustomDims(null);
-          return;
+        // Smart Zero-Reach Dimension Workflow on Quick RMB:
+        // 1) If finishing a chain/baseline/reverse with >= 2 pts -> commit it
+        // 2) Else if mid-draft -> cancel current draft step back to step 1
+        // 3) Else (idle) -> exit dimension mode cleanly (Hold RMB >240ms or Shift+RMB opens menu)
+        if (propsRef.current.dimensionToolActive) {
+          if (eng.dimChainPts.length >= 2) {
+            const pts = [...eng.dimChainPts];
+            const mode = propsRef.current.dimToolMode ?? 'chain';
+            propsRef.current.onAddCustomDimension(pts[0], pts[pts.length - 1], {
+              kind: mode as 'chain' | 'baseline' | 'reverse',
+              points: pts,
+              offsetVec: eng.dimOffsetVec ?? { x: 0, y: 1, z: 0 },
+              offsetMm: eng.dimOffsetMm || 100,
+            });
+            cancelActiveDimDraft(eng);
+            return;
+          }
+
+          const hasDraft = Boolean(
+            eng.dimStartPoint || eng.dimEndPoint || eng.dimChainPts.length > 0,
+          );
+          if (!e.shiftKey && heldMs <= 240) {
+            if (hasDraft) {
+              cancelActiveDimDraft(eng);
+              playToolExitClick();
+            } else {
+              cancelActiveDimDraft(eng);
+              setPendingInteriorPrompt(null);
+              setPendingRowLevelPrompt(null);
+              propsRef.current.onToggleDimensionTool?.(false);
+              playToolExitClick();
+            }
+            return;
+          }
         }
 
         // Hit-test for context target: dim first, then module/feature, else room/empty
@@ -3915,11 +3607,24 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
       };
 
+      const onDblClick = () => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        if (propsRef.current.dimensionToolActive) {
+          cancelActiveDimDraft(eng);
+          setPendingInteriorPrompt(null);
+          setPendingRowLevelPrompt(null);
+          propsRef.current.onToggleDimensionTool?.(false);
+          playToolExitClick();
+        }
+      };
+
       renderer.domElement.addEventListener('pointerdown', onPointerDown);
       renderer.domElement.addEventListener('pointermove', onPointerMove);
       renderer.domElement.addEventListener('pointerup', onPointerUp);
       renderer.domElement.addEventListener('pointercancel', onPointerUp);
       renderer.domElement.addEventListener('contextmenu', onContextMenu);
+      renderer.domElement.addEventListener('dblclick', onDblClick);
 
       const resizeObserver = new ResizeObserver(() => {
         const eng = engineRef.current;
@@ -3964,6 +3669,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
         renderer.domElement.removeEventListener('pointercancel', onPointerUp);
         renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+        renderer.domElement.removeEventListener('dblclick', onDblClick);
         renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
         controls.dispose();
@@ -4011,7 +3717,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       props.collisionDetection,
       props.showDimensions,
       props.renderMode,
-      props.lineSettings,
     ]);
 
     useEffect(() => {
@@ -4020,7 +3725,14 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
     useEffect(() => {
       engineRef.current?.updateCustomDims(null);
-    }, [props.customDimensions, selectedDimId, props.showDimensions, props.lineSettings]);
+    }, [
+      props.customDimensions,
+      selectedDimId,
+      props.showDimensions,
+      props.renderMode,
+      props.section.enabled,
+      props.modules,
+    ]);
 
     useEffect(() => {
       const eng = engineRef.current;
@@ -4161,13 +3873,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       const dragTpl = (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl;
       const dragFeat = (window as unknown as { __pro100DragFeat?: string }).__pro100DragFeat;
       const dragMat = (window as unknown as { __pro100DragMat?: string }).__pro100DragMat;
-      const dragMilling = (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling;
 
       const hasTpl = e.dataTransfer.types.includes('application/x-pro100-template') || Boolean(dragTpl);
       const hasFeat = e.dataTransfer.types.includes('application/x-pro100-feature') || Boolean(dragFeat);
       const hasMat = e.dataTransfer.types.includes('application/x-pro100-material') || Boolean(dragMat);
-      const hasMilling = e.dataTransfer.types.includes('application/x-pro100-milling') || Boolean(dragMilling);
-      if (!hasTpl && !hasFeat && !hasMat && !hasMilling) return;
+      if (!hasTpl && !hasFeat && !hasMat) return;
 
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
@@ -4215,7 +3925,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       }
 
       if (hasMat) {
-        setMillingDropHint(null);
         const hit = findMeshHitForMaterial(e.clientX, e.clientY);
         if (hit) {
           const mod = props.modules.find((m) => m.id === hit.moduleId);
@@ -4230,32 +3939,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           setMaterialDropHint(null);
         }
       }
-
-      if (hasMilling) {
-        setMaterialDropHint(null);
-        const hit = findMeshHitForMaterial(e.clientX, e.clientY);
-        if (hit) {
-          const mod = props.modules.find((m) => m.id === hit.moduleId);
-          const profName =
-            dragMilling === 'flat'
-              ? 'Гладкий 18 мм (без фрезеровки)'
-              : dragMilling
-                ? FACADE_PROFILE_MAP[dragMilling]?.name
-                : null;
-          if (mod && profName) {
-            const hasFacades = mod.doorCount > 0 || mod.drawerCount > 0;
-            setMillingDropHint(
-              hasFacades
-                ? `${mod.name} → ${profName} (Shift — на все модули)`
-                : `У «${mod.name}» нет фасадов (Shift — применить ко всем)`,
-            );
-          } else {
-            setMillingDropHint(null);
-          }
-        } else {
-          setMillingDropHint(null);
-        }
-      }
     };
 
     const handleDragLeave = () => {
@@ -4264,7 +3947,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       eng.ghostMesh.visible = false;
       eng.updateSnapGuides([]);
       setMaterialDropHint(null);
-      setMillingDropHint(null);
       eng.requestRender();
     };
 
@@ -4276,7 +3958,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       eng.ghostMesh.visible = false;
       eng.updateSnapGuides([]);
       setMaterialDropHint(null);
-      setMillingDropHint(null);
 
       const templateId =
         e.dataTransfer.getData('application/x-pro100-template') ||
@@ -4314,17 +3995,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
         (window as unknown as { __pro100DragMat?: string }).__pro100DragMat = undefined;
       }
-
-      const millingId =
-        e.dataTransfer.getData('application/x-pro100-milling') ||
-        (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling;
-      if (millingId && (millingId === 'flat' || FACADE_PROFILE_MAP[millingId])) {
-        const hit = findMeshHitForMaterial(e.clientX, e.clientY);
-        if (hit) {
-          props.onDropMilling(millingId, hit.moduleId, e.shiftKey);
-        }
-        (window as unknown as { __pro100DragMilling?: string }).__pro100DragMilling = undefined;
-      }
       eng.requestRender();
     };
 
@@ -4354,70 +4024,37 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           </div>
         )}
 
-        {millingDropHint && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-teal-300 bg-teal-700 px-3 py-1.5 text-xs font-medium text-white shadow-md">
-            Замена фасада: {millingDropHint}
-          </div>
-        )}
-
-        {props.dimensionToolActive && (
-          <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-lg border border-orange-300 bg-white/95 px-2.5 py-1.5 text-[11px] font-medium text-slate-800 shadow-lg backdrop-blur-xs">
-            {DIM_MODE_OPTIONS.map((opt) => {
-              const active = (props.dimToolMode ?? 'linear') === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={active ? 'Нажмите ещё раз чтобы выйти из режима' : opt.label}
-                  onClick={() => {
-                    if (active) {
-                      props.onToggleDimensionTool?.(false);
-                    } else {
-                      props.onChangeDimToolMode?.(opt.id);
-                    }
-                  }}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                    active ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
-                  }`}
-                >
-                  {opt.short}
-                </button>
-              );
-            })}
-            <span className="ml-1 border-l border-slate-200 pl-2 text-[10px] text-slate-500">
-              {(props.dimToolMode ?? 'linear') === 'rapid-overall'
-                ? 'Тяните от грани модуля (клик мимо — выход)'
-                : (props.dimToolMode ?? 'linear') === 'rapid-interior'
-                  ? 'Тяните внутри корпуса, отпустите после 1-го размера (клик мимо — выход)'
-                  : dimDraftInfo?.step === 3
-                    ? 'Клик 3 — вынос размера'
-                    : dimDraftInfo?.step === 2
-                      ? `Длина: ${dimDraftInfo.distMm ?? 0} мм`
-                      : 'Укажите точки (ПКМ — меню)'}
-            </span>
-            <div className="ml-1 flex items-center gap-1 border-l border-slate-200 pl-2">
-              {props.onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={() => props.onOpenSettings?.('dims')}
-                  title="Параметры размеров (стрелки / засечки, шрифт, цвет)"
-                  className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-                >
-                  <Sliders className="h-3 w-3" />
-                </button>
-              )}
+        {props.dimensionToolActive && (() => {
+          const mode = props.dimToolMode ?? 'linear';
+          const def = UNIFIED_DIM_TOOL_MAP[mode] ?? UNIFIED_DIM_TOOLS[0];
+          const hint =
+            mode === 'rapid-overall' || mode === 'rapid-interior'
+              ? def.hint3D
+              : dimDraftInfo?.step === 3
+                ? 'Клик 3 — вынос размера (ПКМ — отмена)'
+                : dimDraftInfo?.step === 2
+                  ? `Длина: ${dimDraftInfo.distMm ?? 0} мм (ПКМ — сброс)`
+                  : def.hint3D;
+          return (
+            <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-orange-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800 shadow-lg">
+              <span className="rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                {def.short}
+              </span>
+              <span className="text-slate-600 whitespace-nowrap">{hint}</span>
               <button
                 type="button"
-                onClick={() => props.onToggleDimensionTool?.(false)}
-                title="Выйти из режима размеров (Esc)"
-                className="flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                onClick={() => {
+                  props.onToggleDimensionTool?.(false);
+                  playToolExitClick();
+                }}
+                title="Выйти в режим выбора (или ПКМ / 2×ЛКМ)"
+                className="ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
-                <X className="h-3 w-3" />
-                <span>Выйти</span>
+                Выход
               </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {selectedDimId && !props.dimensionToolActive && (
           <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-blue-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 shadow-md">
@@ -4594,9 +4231,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                         props.onToggleDimensionTool?.(false);
                         setContextMenu(null);
                       }}
-                      className="rounded bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                      className="text-[10px] font-semibold text-red-600 hover:underline"
                     >
-                      Выйти из размеров
+                      Отключить
                     </button>
                   )}
                 </div>
@@ -4824,7 +4461,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           <RadialPieMenu
             x={radialMenu.x}
             y={radialMenu.y}
-            items={UNIFIED_RADIAL_COMMANDS}
+            items={SCENE_RADIAL_COMMANDS}
             activeId={
               props.dimensionToolActive ? `dim:${props.dimToolMode ?? 'linear'}` : 'select'
             }
@@ -4875,216 +4512,299 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           />
         )}
 
-        {/* Rapid Interior Neighboring Modules Prompt with Cascade Animation + Sound */}
-        {pendingNeighborInteriorPrompt && (
-          <div
-            className="fixed z-50 w-76 rounded-xl border border-blue-200 bg-white p-3 text-xs text-slate-800 shadow-2xl"
-            style={{
-              left: Math.min(window.innerWidth - 320, Math.max(10, pendingNeighborInteriorPrompt.clientX + 12)),
-              top: Math.min(window.innerHeight - 170, Math.max(10, pendingNeighborInteriorPrompt.clientY - 12)),
-            }}
-          >
-            <div className="font-bold text-slate-900">
-              Проставить внутренние размеры в соседних модулях?
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Найдено соседних модулей: {pendingNeighborInteriorPrompt.neighbors.length}. Размеры проставятся внутри корпусов по такому же принципу.
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const q = pendingNeighborInteriorPrompt.queuedCrossedPrompt;
-                  setPendingNeighborInteriorPrompt(null);
-                  if (q) setPendingInteriorPrompt(q);
-                }}
-                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Нет
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const { neighbors, axis, sign, queuedCrossedPrompt } = pendingNeighborInteriorPrompt;
-                  setPendingNeighborInteriorPrompt(null);
-                  const eng = engineRef.current;
-                  if (!eng || neighbors.length === 0) {
-                    if (queuedCrossedPrompt) setPendingInteriorPrompt(queuedCrossedPrompt);
-                    return;
-                  }
-                  if (eng.cascadeRafId) cancelAnimationFrame(eng.cascadeRafId);
-
-                  const batchPayload: Array<Omit<CustomDimension, 'id'>> = [];
-                  const animList: typeof eng.cascadeAnims = [];
-                  const nowStart = performance.now();
-                  let stepIdx = 0;
-
-                  neighbors.forEach((n, nIdx) => {
-                    const nGroupId = `int_nb_${Date.now().toString(36)}_${nIdx}_${Math.random().toString(36).slice(2, 5)}`;
-                    n.result.fullSegments.forEach((seg) => {
-                      const item: Omit<CustomDimension, 'id'> = {
-                        p1: seg.p1,
-                        p2: seg.p2,
-                        kind: 'linear',
-                        offsetVec: n.result.offsetVec,
-                        offsetMm: 0,
-                        moduleId: n.moduleId,
-                        customText: `${seg.lengthMm}`,
-                        interiorMeta: {
-                          groupId: nGroupId,
-                          axis,
-                          sign,
-                          bayIndex: n.result.bayIndex,
-                          startFrac: 0,
-                          role: 'gap',
-                        },
-                      };
-                      batchPayload.push(item);
-                      animList.push({
-                        moduleId: n.moduleId,
-                        p1: seg.p1,
-                        p2: seg.p2,
-                        offsetVec: n.result.offsetVec,
-                        targetOffsetMm: 0,
-                        startTime: nowStart + stepIdx * 95,
-                        duration: 240,
-                        playedSound: false,
-                        animMode: 'draw',
-                        labelText: `${seg.lengthMm}`,
-                        colorHex: 0x1d4ed8,
-                        colorCss: '#1d4ed8',
-                      });
-                      stepIdx++;
-                    });
-                  });
-
-                  if (animList.length === 0) {
-                    if (queuedCrossedPrompt) setPendingInteriorPrompt(queuedCrossedPrompt);
-                    return;
-                  }
-
-                  eng.cascadeAnims = animList;
-
-                  const tickNeighborCascade = () => {
-                    const currentEng = engineRef.current;
-                    if (!currentEng) return;
-                    const now = performance.now();
-                    let allDone = true;
-
-                    currentEng.cascadeAnims.forEach((anim, idx) => {
-                      if (now >= anim.startTime && !anim.playedSound) {
-                        anim.playedSound = true;
-                        playInteriorCascadeNote(idx, currentEng.cascadeAnims.length);
-                      }
-                      if (now < anim.startTime + anim.duration) {
-                        allDone = false;
-                      }
-                    });
-
-                    currentEng.updateCustomDims(null);
-
-                    if (!allDone) {
-                      currentEng.cascadeRafId = requestAnimationFrame(tickNeighborCascade);
-                    } else {
-                      currentEng.cascadeAnims = [];
-                      currentEng.cascadeRafId = 0;
-                      playInteriorCompleteChime();
-                      if (propsRef.current.onAddCustomDimensionsBatch) {
-                        propsRef.current.onAddCustomDimensionsBatch(batchPayload);
-                      } else {
-                        batchPayload.forEach((b) =>
-                          propsRef.current.onAddCustomDimension(b.p1, b.p2, b),
-                        );
-                      }
-                      currentEng.updateCustomDims(null);
-                      if (queuedCrossedPrompt) {
-                        setPendingInteriorPrompt(queuedCrossedPrompt);
-                      }
-                    }
-                  };
-
-                  eng.cascadeRafId = requestAnimationFrame(tickNeighborCascade);
-                }}
-                className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
-              >
-                Да, проставить
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Rapid Interior Fill Crossed-Element Thickness Prompt (same chain, opposite side) */}
         {pendingInteriorPrompt && (
           <div
-            className="fixed z-50 w-76 rounded-xl border border-blue-200 bg-white p-3 text-xs text-slate-800 shadow-2xl"
+            className="fixed z-50 w-80 rounded-xl border border-teal-200 bg-white p-3 text-xs text-slate-800 shadow-2xl"
             style={{
-              left: Math.min(window.innerWidth - 320, Math.max(10, pendingInteriorPrompt.clientX + 12)),
-              top: Math.min(window.innerHeight - 170, Math.max(10, pendingInteriorPrompt.clientY - 12)),
+              left: Math.min(window.innerWidth - 332, Math.max(10, pendingInteriorPrompt.clientX + 12)),
+              top: Math.min(window.innerHeight - 200, Math.max(10, pendingInteriorPrompt.clientY - 12)),
             }}
           >
-            <div className="font-bold text-slate-900">
-              Проставить толщины пересечённых деталей?
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Пересечено полок / стоек: {pendingInteriorPrompt.crossedElements.length}. Разместить их размеры на этой же линии с противоположной стороны от просветов?
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => setPendingInteriorPrompt(null)}
-                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Нет
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const {
-                    crossedElements,
-                    moduleId,
-                    offsetVec,
-                    groupId,
-                    axis,
-                    sign,
-                    bayIndex,
-                    startFrac,
-                  } = pendingInteriorPrompt;
-                  const batch = crossedElements.map((el, idx) => ({
-                    p1: el.p1,
-                    p2: el.p2,
-                    kind: 'linear' as const,
-                    offsetVec,
-                    offsetMm: 0,
-                    textFlip: true,
-                    customText: `${el.thicknessMm}`,
-                    moduleId,
-                    interiorMeta:
-                      groupId && axis && sign
-                        ? {
-                            groupId,
-                            axis,
-                            sign,
-                            bayIndex: bayIndex ?? 0,
-                            startFrac: startFrac ?? 0,
-                            role: 'thickness' as const,
-                            calloutIndex: idx,
+            {pendingInteriorPrompt.neighbors.length > 0 ? (
+              <>
+                <div className="font-bold text-slate-900">
+                  Проставить внутренние размеры в соседних модулях?
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600">
+                  Найдено соседних модулей в ряду: <span className="font-semibold text-teal-700">{pendingInteriorPrompt.neighbors.length}</span>. Построить каскадно по их полкам и перегородкам?
+                </p>
+                {pendingInteriorPrompt.occludedByFront && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                    <span>Размеры за фасадами (включите «Прозрачный»)</span>
+                    {props.onChangeRenderMode && (
+                      <button
+                        type="button"
+                        onClick={() => props.onChangeRenderMode?.('translucent')}
+                        className="shrink-0 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700"
+                      >
+                        Прозрачный
+                      </button>
+                    )}
+                  </div>
+                )}
+                {pendingInteriorPrompt.crossedElements.length > 0 && (
+                  <label className="mt-2 flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={interiorIncludeCrossed}
+                      onChange={(e) => setInteriorIncludeCrossed(e.target.checked)}
+                    />
+                    <span>
+                      Вынести толщину пересечённых полок/стоек ({pendingInteriorPrompt.crossedElements.length})
+                    </span>
+                  </label>
+                )}
+                <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingInteriorPrompt(null)}
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Нет
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const promptData = pendingInteriorPrompt;
+                      const includeCrossed = interiorIncludeCrossed;
+                      setPendingInteriorPrompt(null);
+                      const eng = engineRef.current;
+                      if (!eng) return;
+
+                      // Build compact callouts tightly hugging the dimension line
+                      const calloutBatch: Array<Omit<CustomDimension, 'id'>> = [];
+                      if (includeCrossed) {
+                        const addCalloutsFor = (
+                          modId: string,
+                          elems: InteriorCrossedElement[],
+                        ) => {
+                          elems.forEach((el, idx) => {
+                            const ox = el.oppositeDirWorld.x;
+                            const oy = el.oppositeDirWorld.y + (idx % 2 === 0 ? 0.14 : 0.28);
+                            const oz = el.oppositeDirWorld.z;
+                            const len = Math.hypot(ox, oy, oz) || 1;
+                            calloutBatch.push({
+                              p1: el.mid,
+                              p2: el.p2,
+                              kind: 'callout',
+                              offsetVec: {
+                                x: Number((ox / len).toFixed(4)),
+                                y: Number((oy / len).toFixed(4)),
+                                z: Number((oz / len).toFixed(4)),
+                              },
+                              offsetMm: 26 + (idx % 2) * 14,
+                              customText: `${el.thicknessMm}`,
+                              moduleId: modId,
+                              isInterior: true,
+                            });
+                          });
+                        };
+                        addCalloutsFor(promptData.moduleId, promptData.crossedElements);
+                        promptData.neighbors.forEach((n) =>
+                          addCalloutsFor(n.moduleId, n.crossedElements),
+                        );
+                      }
+
+                      // Build staggered interior segments across all neighboring modules
+                      const animItems: typeof eng.cascadeAnims = [];
+                      const finalBatch: Array<Omit<CustomDimension, 'id'>> = [];
+                      const nowStart = performance.now();
+                      let segStep = 0;
+
+                      promptData.neighbors.forEach((n) => {
+                        n.segments.forEach((seg) => {
+                          animItems.push({
+                            moduleId: n.moduleId,
+                            p1: seg.p1,
+                            p2: seg.p2,
+                            offsetVec: n.offsetVec,
+                            targetOffsetMm: 0,
+                            startTime: nowStart + segStep * 65,
+                            duration: 150,
+                            playedSound: false,
+                          });
+                          finalBatch.push({
+                            p1: seg.p1,
+                            p2: seg.p2,
+                            kind: 'linear',
+                            offsetVec: n.offsetVec,
+                            offsetMm: 0,
+                            moduleId: n.moduleId,
+                            isInterior: true,
+                          });
+                          segStep += 1;
+                        });
+                      });
+
+                      if (animItems.length === 0) {
+                        if (calloutBatch.length > 0) {
+                          propsRef.current.onAddCustomDimensionsBatch?.(calloutBatch);
+                        }
+                        return;
+                      }
+
+                      if (eng.cascadeRafId) cancelAnimationFrame(eng.cascadeRafId);
+                      eng.cascadeAnims = animItems;
+
+                      const tickInteriorCascade = () => {
+                        const currentEng = engineRef.current;
+                        if (!currentEng) return;
+                        const now = performance.now();
+                        let allDone = true;
+
+                        currentEng.cascadeAnims.forEach((anim, idx) => {
+                          if (now >= anim.startTime && !anim.playedSound) {
+                            anim.playedSound = true;
+                            playInteriorCascadeNote(idx, currentEng.cascadeAnims.length);
                           }
-                        : undefined,
-                  }));
-                  if (props.onAddCustomDimensionsBatch) {
-                    props.onAddCustomDimensionsBatch(batch);
-                  } else {
-                    batch.forEach((b) =>
-                      props.onAddCustomDimension(b.p1, b.p2, b),
-                    );
-                  }
-                  setPendingInteriorPrompt(null);
-                }}
-                className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
-              >
-                Да, проставить
-              </button>
-            </div>
+                          if (now < anim.startTime + anim.duration) {
+                            allDone = false;
+                          }
+                        });
+
+                        currentEng.updateCustomDims(null);
+
+                        if (!allDone) {
+                          currentEng.cascadeRafId = requestAnimationFrame(tickInteriorCascade);
+                        } else {
+                          currentEng.cascadeAnims = [];
+                          currentEng.cascadeRafId = 0;
+                          playInteriorCompleteChime();
+                          const combined = [...finalBatch, ...calloutBatch];
+                          if (propsRef.current.onAddCustomDimensionsBatch) {
+                            propsRef.current.onAddCustomDimensionsBatch(combined);
+                          } else {
+                            combined.forEach((b) =>
+                              propsRef.current.onAddCustomDimension(b.p1, b.p2, {
+                                kind: b.kind,
+                                offsetVec: b.offsetVec,
+                                offsetMm: b.offsetMm,
+                                customText: b.customText,
+                                moduleId: b.moduleId,
+                                isInterior: true,
+                              }),
+                            );
+                          }
+                          currentEng.updateCustomDims(null);
+                        }
+                      };
+
+                      eng.cascadeRafId = requestAnimationFrame(tickInteriorCascade);
+                    }}
+                    className="rounded-md bg-teal-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                  >
+                    Да, каскадом
+                  </button>
+                </div>
+              </>
+            ) : pendingInteriorPrompt.crossedElements.length > 0 ? (
+              <>
+                <div className="font-bold text-slate-900">
+                  Проставить размеры пересечённых элементов?
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Пересечено полок / стоек: {pendingInteriorPrompt.crossedElements.length}. Вынести их толщину рядом с размерной линией?
+                </p>
+                {pendingInteriorPrompt.occludedByFront && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                    <span>Размеры за фасадами (нужен «Прозрачный» режим)</span>
+                    {props.onChangeRenderMode && (
+                      <button
+                        type="button"
+                        onClick={() => props.onChangeRenderMode?.('translucent')}
+                        className="shrink-0 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700"
+                      >
+                        Прозрачный
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingInteriorPrompt(null)}
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Нет
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { crossedElements, moduleId } = pendingInteriorPrompt;
+                      const batch = crossedElements.map((el, idx) => {
+                        const ox = el.oppositeDirWorld.x;
+                        const oy = el.oppositeDirWorld.y + (idx % 2 === 0 ? 0.14 : 0.28);
+                        const oz = el.oppositeDirWorld.z;
+                        const len = Math.hypot(ox, oy, oz) || 1;
+                        return {
+                          p1: el.mid,
+                          p2: el.p2,
+                          kind: 'callout' as const,
+                          offsetVec: {
+                            x: Number((ox / len).toFixed(4)),
+                            y: Number((oy / len).toFixed(4)),
+                            z: Number((oz / len).toFixed(4)),
+                          },
+                          offsetMm: 26 + (idx % 2) * 14,
+                          customText: `${el.thicknessMm}`,
+                          moduleId,
+                          isInterior: true,
+                        };
+                      });
+                      if (props.onAddCustomDimensionsBatch) {
+                        props.onAddCustomDimensionsBatch(batch);
+                      } else {
+                        batch.forEach((b) =>
+                          props.onAddCustomDimension(b.p1, b.p2, {
+                            kind: b.kind,
+                            offsetVec: b.offsetVec,
+                            offsetMm: b.offsetMm,
+                            customText: b.customText,
+                            moduleId: b.moduleId,
+                            isInterior: true,
+                          }),
+                        );
+                      }
+                      playInteriorCompleteChime();
+                      setPendingInteriorPrompt(null);
+                    }}
+                    className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                  >
+                    Да, вынести ({pendingInteriorPrompt.crossedElements.length})
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-bold text-slate-900">
+                  Внутренние размеры за фасадами
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600">
+                  Размеры проставлены на границе полок внутри модуля. В обычном режиме они скрыты фасадами — переключить на «Прозрачный»?
+                </p>
+                <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingInteriorPrompt(null)}
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Оставить как есть
+                  </button>
+                  {props.onChangeRenderMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onChangeRenderMode?.('translucent');
+                        setPendingInteriorPrompt(null);
+                      }}
+                      className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      Включить «Прозрачный»
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
 

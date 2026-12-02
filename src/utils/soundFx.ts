@@ -1,4 +1,4 @@
-// Pleasant Web Audio synthesizer for CAD dimension cascade animations
+// Pleasant Web Audio synthesizer for CAD dimension cascade animations & tool feedback
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -21,7 +21,7 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
-// Gentle C-major pentatonic frequencies (C5..A6) for warm marimba-like cascade notes
+// Gentle C-major pentatonic frequencies (C5..A6) for warm marimba-like overall dimension cascade
 const CASCADE_FREQS = [
   523.25, // C5
   587.33, // D5
@@ -35,6 +35,18 @@ const CASCADE_FREQS = [
   1760.0, // A6
 ];
 
+// Soft warm F-major9 / D-minor9 kalimba-wood notes for interior fill dimensions (distinct from overall)
+const INTERIOR_FREQS = [
+  587.33, // D5
+  698.46, // F5
+  880.0, // A5
+  1046.5, // C6
+  1318.51, // E6
+  1567.98, // G6
+  1760.0, // A6
+  2093.0, // C7
+];
+
 export function playDimensionCascadeNote(stepIndex: number, totalSteps = 1): void {
   const ctx = getAudioContext();
   if (!ctx) return;
@@ -42,11 +54,13 @@ export function playDimensionCascadeNote(stepIndex: number, totalSteps = 1): voi
     const now = ctx.currentTime;
     const freqIdx = Math.min(
       CASCADE_FREQS.length - 1,
-      totalSteps <= 1 ? 2 : Math.floor((stepIndex * (CASCADE_FREQS.length - 1)) / Math.max(1, totalSteps - 1)) % CASCADE_FREQS.length,
+      totalSteps <= 1
+        ? 2
+        : Math.floor((stepIndex * (CASCADE_FREQS.length - 1)) / Math.max(1, totalSteps - 1)) %
+            CASCADE_FREQS.length,
     );
     const freq = CASCADE_FREQS[Math.max(0, freqIdx)];
 
-    // Soft fundamental + gentle octave shimmer
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -83,7 +97,7 @@ export function playDimensionCompleteChime(): void {
   if (!ctx) return;
   try {
     const now = ctx.currentTime;
-    const notes = [783.99, 1046.5]; // G5 -> C6 soft settle chime
+    const notes = [783.99, 1046.5]; // G5 -> C6
     notes.forEach((freq, i) => {
       const start = now + i * 0.065;
       const osc = ctx.createOscillator();
@@ -103,71 +117,86 @@ export function playDimensionCompleteChime(): void {
   }
 }
 
-// Warm F-major9 / lydian kalimba-bell frequencies for interior filling cascade
-const INTERIOR_CASCADE_FREQS = [
-  349.23, // F4
-  440.0, // A4
-  523.25, // C5
-  659.25, // E5
-  698.46, // F5
-  783.99, // G5
-  880.0, // A5
-  1046.5, // C6
-  1174.66, // D6
-  1318.51, // E6
-];
-
+/**
+ * Distinct, gentle kalimba/glass-felt pulse for Interior Fill dimensions.
+ * Softer harmonic envelope and F-major9 intervals so it feels distinctly different from overall dims.
+ */
 export function playInteriorCascadeNote(stepIndex: number, totalSteps = 1): void {
   const ctx = getAudioContext();
   if (!ctx) return;
   try {
     const now = ctx.currentTime;
-    const freqIdx =
+    const freqIdx = Math.min(
+      INTERIOR_FREQS.length - 1,
       totalSteps <= 1
-        ? 2
-        : Math.min(
-            INTERIOR_CASCADE_FREQS.length - 1,
-            Math.floor(
-              (stepIndex * (INTERIOR_CASCADE_FREQS.length - 1)) / Math.max(1, totalSteps - 1),
-            ),
-          );
-    const freq = INTERIOR_CASCADE_FREQS[Math.max(0, freqIdx)];
+        ? 1
+        : Math.floor((stepIndex * (INTERIOR_FREQS.length - 1)) / Math.max(1, totalSteps - 1)) %
+            INTERIOR_FREQS.length,
+    );
+    const freq = INTERIOR_FREQS[Math.max(0, freqIdx)];
 
-    // Glassy kalimba-harp timbre: warm sine body + soft 2x/3x harmonic shimmer through lowpass filter
+    // Pure soft bell fundamental + gentle fifth-overtone wood resonance
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2800, now);
-    filter.frequency.exponentialRampToValueAtTime(900, now + 0.26);
+    filter.frequency.setValueAtTime(2400, now);
 
-    const oscBody = ctx.createOscillator();
-    oscBody.type = 'sine';
-    oscBody.frequency.setValueAtTime(freq, now);
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, now);
 
-    const oscBell = ctx.createOscillator();
-    oscBell.type = 'sine';
-    oscBell.frequency.setValueAtTime(freq * 2.5, now);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 1.5, now);
 
-    const bellGain = ctx.createGain();
-    bellGain.gain.setValueAtTime(0.14, now);
-    bellGain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+    const osc2Gain = ctx.createGain();
+    osc2Gain.gain.setValueAtTime(0.14, now);
 
-    const master = ctx.createGain();
-    master.gain.setValueAtTime(0.0001, now);
-    master.gain.linearRampToValueAtTime(0.055, now + 0.009);
-    master.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.045, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
 
-    oscBody.connect(filter);
-    oscBell.connect(bellGain);
-    bellGain.connect(filter);
-    filter.connect(master);
-    master.connect(ctx.destination);
+    osc1.connect(filter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
 
-    oscBody.start(now);
-    oscBell.start(now);
-    oscBody.stop(now + 0.3);
-    oscBell.stop(now + 0.3);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.18);
+    osc2.stop(now + 0.18);
   } catch {
-    // Ignore audio errors
+    // Ignore
+  }
+}
+
+/**
+ * Subtle tactile live tick while dragging the interior probe across each new shelf/divider.
+ */
+export function playInteriorLiveTick(segmentIndex: number): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const freq = INTERIOR_FREQS[Math.max(0, segmentIndex) % INTERIOR_FREQS.length];
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq * 1.25, now);
+    osc.frequency.exponentialRampToValueAtTime(freq, now + 0.045);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.032, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  } catch {
+    // Ignore
   }
 }
 
@@ -176,22 +205,47 @@ export function playInteriorCompleteChime(): void {
   if (!ctx) return;
   try {
     const now = ctx.currentTime;
-    const notes = [698.46, 880.0, 1046.5]; // F5 -> A5 -> C6 warm triad bloom
+    const notes = [880.0, 1046.5, 1318.51]; // A5 -> C6 -> E6 airy triad settle
     notes.forEach((freq, i) => {
-      const start = now + i * 0.055;
+      const start = now + i * 0.05;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(0.045, start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
+      gain.gain.linearRampToValueAtTime(0.038, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.34);
+      osc.stop(start + 0.24);
     });
   } catch {
-    // Ignore audio errors
+    // Ignore
+  }
+}
+
+/**
+ * Soft tactile click when exiting dimension placement mode back to Select.
+ */
+export function playToolExitClick(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(260, now + 0.045);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.028, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  } catch {
+    // Ignore
   }
 }

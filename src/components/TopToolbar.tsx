@@ -4,10 +4,10 @@ import {
   Box,
   Calculator,
   Camera,
-  Check,
   ChevronDown,
   Copy,
   Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -20,10 +20,8 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
-  Ruler,
   Save,
   ShieldAlert,
-  Sliders,
   Sparkles,
   Square,
   SunMedium,
@@ -31,8 +29,9 @@ import {
   Undo2,
 } from 'lucide-react';
 import { PROJECT_PRESETS } from '../data/presets';
-import { GridStepMm, RenderMode } from '../types/furniture';
+import { DimToolMode, GridStepMm, RenderMode } from '../types/furniture';
 import { formatCurrency } from '../utils/costCalculator';
+import { UNIFIED_DIM_TOOLS, UNIFIED_DIM_TOOL_MAP } from '../utils/dimTools';
 
 interface TopToolbarProps {
   projectName: string;
@@ -61,8 +60,9 @@ interface TopToolbarProps {
   showDimensions: boolean;
   onToggleShowDimensions: () => void;
   dimensionToolActive: boolean;
-  onToggleDimensionTool: () => void;
-  onOpenDimSettings?: () => void;
+  dimToolMode: DimToolMode;
+  onChangeDimToolMode: (mode: DimToolMode) => void;
+  onToggleDimensionTool: (active?: boolean) => void;
   renderMode: RenderMode;
   onChangeRenderMode: (mode: RenderMode) => void;
   hasSelection: boolean;
@@ -115,16 +115,16 @@ const RENDER_MODES: Array<{
   },
   {
     id: 'textured',
-    shortLabel: 'Текстура+К',
-    label: 'Текстура + Контуры',
-    title: 'Режим PRO100: Текстура + модификатор Контуры',
+    shortLabel: 'Текстуры+Л',
+    label: 'Текстуры с линиями',
+    title: 'Режим PRO100: Текстуры с линиями (контуры деталей)',
     icon: <Grid3x3 className="h-3.5 w-3.5" />,
   },
   {
     id: 'translucent',
     shortLabel: 'Прозр.',
-    label: 'Полупрозрачность',
-    title: 'Режим PRO100: Текстура + Контуры + Полупрозрачность',
+    label: 'Прозрачный',
+    title: 'Режим PRO100: Прозрачный (видны внутренние полки и размеры за фасадами)',
     icon: <Layers className="h-3.5 w-3.5" />,
   },
   {
@@ -163,8 +163,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   showDimensions,
   onToggleShowDimensions,
   dimensionToolActive,
+  dimToolMode,
+  onChangeDimToolMode,
   onToggleDimensionTool,
-  onOpenDimSettings,
   renderMode,
   onChangeRenderMode,
   hasSelection,
@@ -180,11 +181,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   totalCost,
 }) => {
   const [presetsOpen, setPresetsOpen] = useState(false);
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [dimMenuOpen, setDimMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const normalizedMode: RenderMode = renderMode === 'hidden-line' ? 'sketch' : renderMode;
-  const activeModeObj =
-    RENDER_MODES.find((m) => m.id === normalizedMode) ?? RENDER_MODES[RENDER_MODES.length - 1];
+  const activeDimDef = UNIFIED_DIM_TOOL_MAP[dimToolMode] ?? UNIFIED_DIM_TOOLS[0];
 
   return (
     <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 text-xs text-slate-700">
@@ -296,78 +296,31 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
       {/* Center: PRO100 Display Modes, Snap, Dimension Tool & Selection Transform */}
       <div className="flex items-center gap-1 overflow-x-auto py-0.5">
-        {/* PRO100 Display / Transparency Modes (quick icons + Вид menu) */}
-        <div className="relative flex items-center gap-0.5 shrink-0">
-          <div
-            className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 shrink-0"
-            title="Режимы отображения PRO100"
-          >
-            {RENDER_MODES.map((m) => {
-              const active = normalizedMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => onChangeRenderMode(m.id)}
-                  title={m.title}
-                  className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {m.icon}
-                  <span className="hidden 2xl:inline">{m.shortLabel}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setViewMenuOpen((v) => !v)}
-            title="Меню «Вид» PRO100: все режимы прозрачности и отображения"
-            className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-          >
-            <Eye className="h-3.5 w-3.5 text-blue-600" />
-            <span className="hidden xl:inline">{activeModeObj.label}</span>
-            <ChevronDown className="h-3 w-3 text-slate-500" />
-          </button>
-
-          {viewMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setViewMenuOpen(false)} />
-              <div className="absolute left-0 top-full z-50 mt-1 w-56 rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 border-b border-slate-100 mb-1">
-                  Вид (PRO100)
-                </div>
-                {RENDER_MODES.map((m) => {
-                  const active = normalizedMode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        onChangeRenderMode(m.id);
-                        setViewMenuOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        active
-                          ? 'bg-blue-50 font-semibold text-blue-700'
-                          : 'text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        {m.icon}
-                        <span>{m.label}</span>
-                      </span>
-                      {active && <Check className="h-3.5 w-3.5 text-blue-600" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
+        {/* PRO100 One-Click Display Mode Strip */}
+        <div
+          className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 shrink-0"
+          role="group"
+          aria-label="Режим отображения PRO100"
+        >
+          {RENDER_MODES.map((m) => {
+            const active = normalizedMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onChangeRenderMode(m.id)}
+                title={m.title}
+                className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-white text-blue-700 shadow-xs border border-blue-200 font-semibold'
+                    : 'text-slate-600 hover:bg-white/70 hover:text-slate-900 border border-transparent'
+                }`}
+              >
+                <span className={active ? 'text-blue-600' : 'text-slate-500'}>{m.icon}</span>
+                <span className={active ? 'inline' : 'hidden 2xl:inline'}>{m.shortLabel}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Grid step selector */}
@@ -453,51 +406,135 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <Grid3x3 className="h-4 w-4" />
         </button>
 
+        {/* Grouped Split Dimension Picker (synced with 2D Drawing Studio & 3D Scene) */}
+        <div className="relative flex items-center shrink-0">
+          <div
+            className={`flex items-center rounded-md border transition-colors ${
+              dimensionToolActive
+                ? 'border-orange-600 bg-orange-600 text-white shadow-xs'
+                : 'border-slate-200 bg-white text-slate-700'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onToggleDimensionTool()}
+              title={`${activeDimDef.label} (ПКМ или 2×ЛКМ на пустом месте — выход)`}
+              className={`flex items-center gap-1 rounded-l-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
+                dimensionToolActive ? 'hover:bg-orange-700' : 'hover:bg-slate-50'
+              }`}
+            >
+              <PencilRuler className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">
+                {dimensionToolActive ? activeDimDef.short : 'Размеры'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDimMenuOpen((v) => !v);
+                setPresetsOpen(false);
+              }}
+              title="Выбрать тип размера (авто / ГОСТ)"
+              className={`rounded-r-md border-l px-1 py-1.5 transition-colors ${
+                dimensionToolActive
+                  ? 'border-orange-500 hover:bg-orange-700'
+                  : 'border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {dimMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setDimMenuOpen(false)} />
+              <div className="absolute left-0 top-full z-50 mt-1 w-64 rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">
+                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-orange-600">
+                  Авто (быстро)
+                </div>
+                {UNIFIED_DIM_TOOLS.filter((t) => t.group === 'rapid').map((tool) => {
+                  const active = dimToolMode === tool.id && dimensionToolActive;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeDimToolMode(tool.id);
+                        onToggleDimensionTool(true);
+                        setDimMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        active
+                          ? 'bg-orange-50 font-semibold text-orange-700'
+                          : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="truncate">{tool.short}</span>
+                      <span className="text-[10px] text-slate-400">{tool.sub}</span>
+                    </button>
+                  );
+                })}
+                <div className="mt-1 border-t border-slate-100 px-2 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Классические ГОСТ
+                </div>
+                {UNIFIED_DIM_TOOLS.filter((t) => t.group === 'classic').map((tool) => {
+                  const active = dimToolMode === tool.id && dimensionToolActive;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeDimToolMode(tool.id);
+                        onToggleDimensionTool(true);
+                        setDimMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        active
+                          ? 'bg-orange-50 font-semibold text-orange-700'
+                          : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="truncate">{tool.short}</span>
+                      <span className="text-[10px] text-slate-400">{tool.sub}</span>
+                    </button>
+                  );
+                })}
+                {dimensionToolActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleDimensionTool(false);
+                      setDimMenuOpen(false);
+                    }}
+                    className="mt-1 flex w-full items-center justify-center rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Выключить режим (или ПКМ / 2×ЛКМ)
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={onToggleShowDimensions}
           title={
             showDimensions
-              ? 'Скрыть размеры в 3D-режиме и проекциях'
-              : 'Показать размеры в 3D-режиме и проекциях'
+              ? 'Скрыть размеры на 3D-сцене и чертежах'
+              : 'Показать размеры на 3D-сцене и чертежах'
           }
           className={`flex items-center gap-1 rounded-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
             showDimensions
-              ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
+              ? 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
           }`}
         >
-          <Ruler className="h-3.5 w-3.5" />
+          {showDimensions ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
           <span className="hidden xl:inline">
-            {showDimensions ? 'Скрыть размеры' : 'Показать размеры'}
+            {showDimensions ? 'Размеры вкл' : 'Размеры скрыты'}
           </span>
         </button>
-
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleDimensionTool}
-            title="Проставить произвольный размер на 2D/3D сцене (2 клика)"
-            className={`flex items-center gap-1 rounded-md px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
-              dimensionToolActive
-                ? 'bg-orange-600 text-white shadow-xs'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <PencilRuler className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Размер</span>
-          </button>
-          {onOpenDimSettings && (
-            <button
-              type="button"
-              onClick={onOpenDimSettings}
-              title="Настройки размеров, стрелок/засечек, шрифта и линий (общие для 3D и 2D)"
-              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-blue-700"
-            >
-              <Sliders className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
 
         <div className="h-5 w-px bg-slate-200 mx-0.5" />
 

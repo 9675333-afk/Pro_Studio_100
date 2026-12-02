@@ -1,4 +1,3 @@
-import { FACADE_PROFILE_MAP, ProfileRing } from '../data/facadeProfiles';
 import { RoomConfig, SceneModule, SectionConfig } from '../types/furniture';
 import { getRoomBounds } from './roomGeometry';
 
@@ -25,10 +24,7 @@ export interface StructuralBox {
   h: number;
   d: number;
   rotY: number;
-  role: 'body' | 'front' | 'top' | 'hardware';
-  isExteriorFacade?: boolean;
-  isGlass?: boolean;
-  frontProfileId?: string;
+  role: 'body' | 'front' | 'top';
 }
 
 export function createDefaultSectionConfig(room: RoomConfig): SectionConfig {
@@ -221,13 +217,7 @@ export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
     w: number,
     h: number,
     d: number,
-    role: StructuralBox['role'],
-    opts?: {
-      isExteriorFacade?: boolean;
-      isGlass?: boolean;
-      frontProfileId?: string;
-      localRotY?: number;
-    },
+    role: 'body' | 'front' | 'top',
   ) => {
     boxes.push({
       cx: mod.x + lx * cos + lz * sin,
@@ -236,11 +226,8 @@ export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
       w,
       h,
       d,
-      rotY: mod.rotationY + (opts?.localRotY ?? 0),
+      rotY: mod.rotationY,
       role,
-      isExteriorFacade: opts?.isExteriorFacade,
-      isGlass: opts?.isGlass,
-      frontProfileId: opts?.frontProfileId,
     });
   };
 
@@ -248,152 +235,9 @@ export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
   const H = mod.h;
   const D = mod.d;
   const t = mod.thickness || 16;
-  const isMilled = (mod.frontStyle ?? 'profile-classic') === 'profile-classic';
-  const profId = mod.frontProfileId ?? 'fiesta-classic';
-  const prof = FACADE_PROFILE_MAP[profId] ?? FACADE_PROFILE_MAP['fiesta-classic'];
 
   if (mod.kind === 'panel' || mod.kind === 'shelf-board' || mod.kind === 'countertop-board') {
     pushLocal(0, H / 2, 0, W, H, D, mod.kind === 'countertop-board' ? 'top' : 'body');
-    return boxes;
-  }
-
-  // Writing Desk (matches furnitureBuilder.ts 1:1)
-  if (mod.kind === 'desk') {
-    const topThick = Math.max(22, t);
-    const legH = H - topThick;
-    pushLocal(0, H - topThick / 2, 0, W, topThick, D, 'body');
-    pushLocal(-W / 2 + t / 2 + 10, legH / 2, -10, t, legH, D - 40, 'body');
-    if (mod.drawerCount > 0) {
-      const pedW = Math.min(400, W * 0.35);
-      const pedX = W / 2 - pedW / 2 - 10;
-      pushLocal(pedX - pedW / 2 + t / 2, legH / 2, -10, t, legH, D - 40, 'body');
-      pushLocal(pedX + pedW / 2 - t / 2, legH / 2, -10, t, legH, D - 40, 'body');
-      pushLocal(pedX, t / 2 + 40, -10, pedW - t * 2, t, D - 40, 'body');
-      const stackH = Math.min(legH - 50, mod.drawerCount * 165);
-      const eachH = stackH / mod.drawerCount;
-      const frontThick = isMilled ? prof.thicknessMm : 18;
-      for (let i = 0; i < mod.drawerCount; i++) {
-        const dy = legH - eachH / 2 - i * eachH - 4;
-        pushLocal(
-          pedX,
-          dy,
-          isMilled ? D / 2 - 20 : D / 2 - 22,
-          pedW - 6,
-          eachH - 4,
-          frontThick,
-          'front',
-          {
-            isExteriorFacade: true,
-            frontProfileId: isMilled ? prof.id : undefined,
-          },
-        );
-      }
-    } else {
-      pushLocal(W / 2 - t / 2 - 10, legH / 2, -10, t, legH, D - 40, 'body');
-    }
-    pushLocal(0, H - topThick - 170, -D / 2 + 40, W - 40, Math.min(340, legH * 0.5), t, 'body');
-    return boxes;
-  }
-
-  // L-Shaped Corner Base Cabinet (matches furnitureBuilder.ts 1:1)
-  if (mod.kind === 'corner-cabinet') {
-    const plinthH = mod.hasPlinth ? 100 : 0;
-    const topThick = mod.hasCountertop ? 38 : 0;
-    const carcassH = Math.max(120, H - plinthH - topThick);
-    const wingD = Math.min(580, Math.round(D * 0.64));
-    const wingW = Math.min(580, Math.round(W * 0.64));
-    const baseY = plinthH;
-
-    if (mod.hasPlinth) {
-      pushLocal(0, plinthH / 2, -D / 2 + (wingD - 45) / 2, W - 4, plinthH, wingD - 45, 'body');
-      pushLocal(
-        -W / 2 + (wingW - 45) / 2,
-        plinthH / 2,
-        D / 2 - (D - wingD + 45) / 2,
-        wingW - 45,
-        plinthH,
-        D - wingD + 45,
-        'body',
-      );
-    }
-
-    pushLocal(W / 2 - t / 2, baseY + carcassH / 2, -D / 2 + wingD / 2, t, carcassH, wingD, 'body');
-    pushLocal(-W / 2 + t / 2, baseY + carcassH / 2, 0, t, carcassH, D, 'body');
-    pushLocal(0, baseY + t / 2, -D / 2 + wingD / 2, W - t * 2, t, wingD, 'body');
-    pushLocal(
-      -W / 2 + (wingW + t) / 2,
-      baseY + t / 2,
-      D / 2 - (D - wingD) / 2,
-      wingW - t,
-      t,
-      D - wingD,
-      'body',
-    );
-    pushLocal(
-      -W / 2 + (wingW + t) / 2,
-      baseY + carcassH / 2,
-      D / 2 - t / 2,
-      wingW - t,
-      carcassH,
-      t,
-      'body',
-    );
-    pushLocal(0, baseY + carcassH / 2, -D / 2 + 2, W - 8, carcassH - 8, 4, 'body');
-    pushLocal(-W / 2 + 2, baseY + carcassH / 2, 0, 4, carcassH - 8, D - 8, 'body');
-
-    if (mod.shelfCount > 0) {
-      pushLocal(0, baseY + carcassH * 0.5, -D / 2 + wingD / 2, W - t * 2, t, wingD - 24, 'body');
-    }
-
-    const frontThick = isMilled ? prof.thicknessMm : 18;
-    const doorW1 = Math.max(140, W - wingW - 6);
-    const doorZ1 = -D / 2 + wingD + 9;
-    pushLocal(
-      W / 2 - doorW1 / 2 - 2,
-      baseY + carcassH / 2,
-      isMilled ? doorZ1 + 2 : doorZ1,
-      doorW1,
-      carcassH - 4,
-      frontThick,
-      'front',
-      {
-        isExteriorFacade: true,
-        frontProfileId: isMilled ? prof.id : undefined,
-      },
-    );
-
-    const doorW2 = Math.max(140, D - wingD - 6);
-    const doorX2 = -W / 2 + wingW + 9;
-    pushLocal(
-      isMilled ? doorX2 + 2 : doorX2,
-      baseY + carcassH / 2,
-      D / 2 - doorW2 / 2 - 2,
-      doorW2,
-      carcassH - 4,
-      frontThick,
-      'front',
-      {
-        isExteriorFacade: true,
-        frontProfileId: isMilled ? prof.id : undefined,
-        localRotY: -90,
-      },
-    );
-
-    if (mod.hasCountertop) {
-      const topY = H - topThick / 2;
-      const topWing = Math.min(600, Math.round(D * 0.66));
-      pushLocal(0, topY, -D / 2 + topWing / 2, W, topThick, topWing, 'top');
-      pushLocal(
-        -W / 2 + topWing / 2,
-        topY,
-        D / 2 - (D - topWing) / 2,
-        topWing,
-        topThick,
-        D - topWing,
-        'top',
-      );
-    }
-
     return boxes;
   }
 
@@ -406,35 +250,16 @@ export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
   const carcassCenterZ = mod.hasCountertop ? -12 : -9;
   const carcassBaseY = plinthH;
 
-  // Plinth
-  if (mod.hasPlinth) {
-    pushLocal(0, plinthH / 2, carcassCenterZ - 20, W - 4, plinthH, Math.max(120, carcassD - 55), 'body');
-  }
-
   // Left & Right sides
   pushLocal(-W / 2 + t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, t, carcassH, carcassD, 'body');
   pushLocal(W / 2 - t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, t, carcassH, carcassD, 'body');
 
-  // Bottom & Top / Top stretchers
+  // Bottom & Top
   const innerW = Math.max(80, W - t * 2);
   pushLocal(0, carcassBaseY + t / 2, carcassCenterZ, innerW, t, carcassD, 'body');
-  if (mod.hasCountertop) {
-    pushLocal(0, carcassBaseY + carcassH - t / 2, carcassCenterZ + carcassD / 2 - 45, innerW, t, 90, 'body');
-    pushLocal(0, carcassBaseY + carcassH - t / 2, carcassCenterZ - carcassD / 2 + 45, innerW, t, 90, 'body');
-  } else {
+  if (!mod.hasCountertop) {
     pushLocal(0, carcassBaseY + carcassH - t / 2, carcassCenterZ, innerW, t, carcassD, 'body');
   }
-
-  // HDF Back panel
-  pushLocal(
-    0,
-    carcassBaseY + carcassH / 2,
-    carcassCenterZ - carcassD / 2 + 2,
-    Math.max(80, W - 8),
-    Math.max(80, carcassH - 8),
-    4,
-    'body',
-  );
 
   // Divider for wide wardrobes / cabinets
   const hasDivider = mod.kind === 'wardrobe-sliding' || W >= 1200;
@@ -454,90 +279,31 @@ export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
     }
   }
 
-  // Hanging rod
-  if (mod.hasRod) {
-    const rodW = hasDivider ? innerW / 2 - t : innerW - 12;
-    const rodX = hasDivider ? innerW / 4 + t / 4 : 0;
-    const rodY = carcassBaseY + carcassH - 180;
-    pushLocal(rodX, rodY, carcassCenterZ, rodW, 24, 24, 'hardware');
+  // Plinth
+  if (mod.hasPlinth) {
+    pushLocal(0, plinthH / 2, carcassCenterZ - 20, W - 4, plinthH, Math.max(120, carcassD - 55), 'body');
   }
 
-  // Countertop + backsplash
+  // Countertop
   if (mod.hasCountertop) {
     pushLocal(0, H - topThick / 2, 0, W, topThick, D, 'top');
-    pushLocal(0, H + 16, -D / 2 + 8, W, 32, 16, 'top');
   }
 
   // Doors or Drawers
   const frontZ = carcassCenterZ + carcassD / 2 + 10;
-  const isSliding = mod.kind === 'wardrobe-sliding';
-  const isGlass = mod.kind === 'wall-glass';
-  const frontThick = isMilled && !isSliding && !isGlass ? prof.thicknessMm : 18;
-  const appliedProfileId = isMilled && !isSliding && !isGlass ? prof.id : undefined;
-
-  if (mod.hasOven) {
-    const ovenH = Math.min(595, carcassH - 150);
-    const ovenY = carcassBaseY + carcassH - ovenH / 2 - 4;
-    pushLocal(0, ovenY, frontZ, W - 8, ovenH - 8, 22, 'hardware');
-  }
-
-  if (mod.drawerCount > 0) {
-    const drawerAreaH = mod.hasOven ? carcassH - 600 : carcassH;
-    const gap = 3;
-    const eachH = (drawerAreaH - gap * (mod.drawerCount + 1)) / mod.drawerCount;
-    const drW = isSliding ? Math.max(80, innerW / 2 - 12) : W - 4;
-    const drX = isSliding ? -innerW / 4 : 0;
-    const drZ = isSliding
-      ? carcassCenterZ + carcassD / 2 - 55
-      : appliedProfileId
-        ? frontZ + 2
-        : frontZ;
-    for (let i = 0; i < mod.drawerCount; i++) {
-      const cy = carcassBaseY + gap + eachH / 2 + i * (eachH + gap);
-      // Sliding wardrobe drawers are INSIDE the carcass behind sliding doors (visible only when facades are hidden)
-      if (isSliding) {
-        pushLocal(drX, cy, drZ, drW, eachH, 18, 'body', { isExteriorFacade: false });
-      } else {
-        pushLocal(drX, cy, drZ, drW, eachH, frontThick, 'front', {
-          isExteriorFacade: true,
-          frontProfileId: appliedProfileId,
-        });
-      }
-    }
-  }
-
   if (mod.doorCount > 0 && !mod.hasOven) {
     const gap = 3;
     const doorW = (W - gap * (mod.doorCount + 1)) / mod.doorCount;
-    const doorH = carcassH - 4;
-    const doorY = carcassBaseY + carcassH / 2;
     for (let i = 0; i < mod.doorCount; i++) {
       const dx = -W / 2 + gap + doorW / 2 + i * (doorW + gap);
-      const dz = isSliding
-        ? frontZ + (i % 2 === 0 ? 0 : 18)
-        : appliedProfileId
-          ? frontZ + 2
-          : frontZ;
-      if (isGlass) {
-        const frame = Math.min(54, doorW * 0.28, doorH * 0.25);
-        pushLocal(dx - doorW / 2 + frame / 2, doorY, dz, frame, doorH, 18, 'front', { isExteriorFacade: true });
-        pushLocal(dx + doorW / 2 - frame / 2, doorY, dz, frame, doorH, 18, 'front', { isExteriorFacade: true });
-        pushLocal(dx, doorY + doorH / 2 - frame / 2, dz, Math.max(10, doorW - frame * 2), frame, 18, 'front', { isExteriorFacade: true });
-        pushLocal(dx, doorY - doorH / 2 + frame / 2, dz, Math.max(10, doorW - frame * 2), frame, 18, 'front', { isExteriorFacade: true });
-        pushLocal(dx, doorY, dz, Math.max(10, doorW - frame * 2), Math.max(10, doorH - frame * 2), 4, 'front', {
-          isExteriorFacade: true,
-          isGlass: true,
-        });
-      } else {
-        pushLocal(dx, doorY, dz, doorW, doorH, frontThick, 'front', {
-          isExteriorFacade: true,
-          frontProfileId: appliedProfileId,
-        });
-      }
-      if (isSliding) {
-        pushLocal(dx - doorW / 2 + 11, doorY, dz + 1, 22, doorH, 22, 'hardware', { isExteriorFacade: true });
-        pushLocal(dx + doorW / 2 - 11, doorY, dz + 1, 22, doorH, 22, 'hardware', { isExteriorFacade: true });
-      }
+      pushLocal(dx, carcassBaseY + carcassH / 2, frontZ, doorW, carcassH - 4, 18, 'front');
+    }
+  } else if (mod.drawerCount > 0) {
+    const gap = 3;
+    const eachH = (carcassH - gap * (mod.drawerCount + 1)) / mod.drawerCount;
+    for (let i = 0; i < mod.drawerCount; i++) {
+      const cy = carcassBaseY + gap + eachH / 2 + i * (eachH + gap);
+      pushLocal(0, cy, frontZ, W - 4, eachH, 18, 'front');
     }
   }
 
@@ -960,121 +726,63 @@ export interface InteriorCrossedElement {
   oppositeDirWorld: Vec3Mm;
 }
 
-export interface InteriorFillSegment {
-  p1: Vec3Mm;
-  p2: Vec3Mm;
-  lengthMm: number;
-}
-
-export interface InteriorFillResult {
-  segments: InteriorFillSegment[];
-  liveTail: InteriorFillSegment | null;
-  fullSegments: InteriorFillSegment[];
+/**
+ * Rapid Interior Fill Dimensioning:
+ * Casts an interior probe segment across structural panels inside `mod`.
+ * Emits sequential clear-gap intervals strictly between solid panel boundaries
+ * along ONE aligned line with breaks across every encountered shelf/divider,
+ * and collects crossed interior elements (shelves/dividers) for optional
+ * opposite-side thickness callouts.
+ */
+export function computeInteriorFillChain(
+  mod: SceneModule,
+  startWorld: Vec3Mm,
+  endWorld: Vec3Mm,
+): {
+  segments: Array<{ p1: Vec3Mm; p2: Vec3Mm; lengthMm: number }>;
+  liveTail: { p1: Vec3Mm; p2: Vec3Mm; lengthMm: number } | null;
   crossedElements: InteriorCrossedElement[];
-  fullCrossedElements: InteriorCrossedElement[];
-  firstSizeAppeared: boolean;
-  axis: 'x' | 'y' | 'z';
-  sign: 1 | -1;
-  bayIndex: number;
-  startFrac: number;
   snappedStartWorld: Vec3Mm;
   snappedEndWorld: Vec3Mm;
   dirWorld: Vec3Mm;
   offsetVec: Vec3Mm;
   oppositeDirWorld: Vec3Mm;
-}
+  axisDirKey: string;
+} {
+  const sLoc = worldToModLocal(mod, startWorld);
+  const eLoc = worldToModLocal(mod, endWorld);
 
-function getCarcassZGeometry(mod: SceneModule) {
+  const rawDx = eLoc.x - sLoc.x;
+  const rawDy = eLoc.y - sLoc.y;
+  const rawDz = eLoc.z - sLoc.z;
+  const rawLen = Math.hypot(rawDx, rawDy, rawDz);
+  const defaultOpp = modDirLocalToWorld(mod, { x: 1, y: 0, z: 0 });
+  if (rawLen < 14) {
+    return {
+      segments: [],
+      liveTail: null,
+      crossedElements: [],
+      snappedStartWorld: startWorld,
+      snappedEndWorld: endWorld,
+      dirWorld: modDirLocalToWorld(mod, { x: 0, y: 1, z: 0 }),
+      offsetVec: modDirLocalToWorld(mod, { x: 0, y: 0, z: 1 }),
+      oppositeDirWorld: defaultOpp,
+      axisDirKey: '',
+    };
+  }
+
   const carcassD = mod.hasCountertop
     ? Math.max(200, mod.d - 35)
     : mod.d - (mod.doorCount > 0 || mod.drawerCount > 0 ? 18 : 0);
   const carcassCenterZ = mod.hasCountertop ? -12 : -9;
-  // Strictly inside carcass behind closed facades (doors/drawers sit at carcassCenterZ + carcassD/2 + 10)
-  const interiorLineZ = Math.round(
-    Math.max(carcassCenterZ - carcassD * 0.2, Math.min(carcassCenterZ + carcassD * 0.5 - 48, carcassCenterZ + carcassD * 0.28)),
-  );
-  const interiorProbeZ = Math.round(carcassCenterZ - 16);
-  return { carcassD, carcassCenterZ, interiorLineZ, interiorProbeZ };
-}
+  const carcassFrontZ = carcassCenterZ + carcassD * 0.5;
+  // Strictly at the front boundary of shelves/carcass behind any closed facade
+  const frontVisibleZ = Math.round(carcassFrontZ - 6);
+  const interiorProbeZ = carcassCenterZ - 16;
 
-function getLocalBodyBoxes(mod: SceneModule) {
-  return getModuleStructuralBoxes(mod)
-    .filter((b) => b.role === 'body' || b.role === 'top')
-    .map((b) => {
-      const c = worldToModLocal(mod, { x: b.cx, y: b.cy, z: b.cz });
-      return { cx: c.x, cy: c.y, cz: c.z, w: b.w, h: b.h, d: b.d };
-    });
-}
-
-function resolveHorizontalBaysAndOneThirdX(
-  mod: SceneModule,
-  bodyBoxes: Array<{ cx: number; cy: number; cz: number; w: number; h: number; d: number }>,
-  targetX: number,
-  explicitBayIndex?: number,
-): { bayIndex: number; xAtOneThird: number } {
-  const t = mod.thickness || 16;
-  const plinthH = mod.hasPlinth ? 100 : 0;
-  const topThick = mod.hasCountertop ? 38 : 0;
-  const carcassH = Math.max(120, mod.h - plinthH - topThick);
-
-  const verticalPanels = bodyBoxes
-    .filter((b) => b.w <= 85 && b.h >= Math.max(80, carcassH * 0.42))
-    .sort((a, b) => a.cx - b.cx);
-
-  const bays: Array<[number, number]> = [];
-  for (let i = 0; i < verticalPanels.length - 1; i++) {
-    const leftEdge = verticalPanels[i].cx + verticalPanels[i].w * 0.5;
-    const rightEdge = verticalPanels[i + 1].cx - verticalPanels[i + 1].w * 0.5;
-    if (rightEdge - leftEdge >= 32) {
-      bays.push([leftEdge, rightEdge]);
-    }
-  }
-  if (bays.length === 0) {
-    bays.push([-mod.w * 0.5 + t, mod.w * 0.5 - t]);
-  }
-
-  let bayIndex = 0;
-  if (explicitBayIndex !== undefined) {
-    bayIndex = Math.max(0, Math.min(bays.length - 1, explicitBayIndex));
-  } else {
-    let bestDist = Infinity;
-    bays.forEach(([l, r], idx) => {
-      if (targetX >= l - 2 && targetX <= r + 2) {
-        bayIndex = idx;
-        bestDist = -1;
-      } else if (bestDist >= 0) {
-        const mid = (l + r) * 0.5;
-        const d = Math.abs(targetX - mid);
-        if (d < bestDist) {
-          bestDist = d;
-          bayIndex = idx;
-        }
-      }
-    });
-  }
-
-  const [bayLeft, bayRight] = bays[bayIndex];
-  const openingW = Math.max(32, bayRight - bayLeft);
-  // Always ~1/3 of the opening width from the left side panel in front view
-  const xAtOneThird = Math.round(bayLeft + openingW / 3);
-  return { bayIndex, xAtOneThird };
-}
-
-function buildInteriorAxisSolve(
-  mod: SceneModule,
-  axis: 'x' | 'y' | 'z',
-  sign: 1 | -1,
-  sLoc: Vec3Mm,
-  rayLen: number,
-  options?: {
-    bayIndex?: number;
-    startFrac?: number;
-    startFromBeginning?: boolean;
-  },
-): InteriorFillResult {
-  const { interiorLineZ, interiorProbeZ } = getCarcassZGeometry(mod);
-  const bodyBoxes = getLocalBodyBoxes(mod);
-  const t = mod.thickness || 16;
+  const ax = Math.abs(rawDx);
+  const ay = Math.abs(rawDy);
+  const az = Math.abs(rawDz);
 
   let dirLoc: Vec3Mm;
   let offLoc: Vec3Mm;
@@ -1083,51 +791,79 @@ function buildInteriorAxisSolve(
   let rayOrigLoc: Vec3Mm;
   let outerMinAlongAxis = 0;
   let outerMaxAlongAxis = 0;
-  let resolvedBayIndex = options?.bayIndex ?? 0;
+  let axisDirKey = '';
 
-  if (axis === 'x') {
+  if (ax >= ay && ax >= az) {
+    // Horizontal across width (crosses vertical dividers & side walls)
+    const sign = rawDx >= 0 ? 1 : -1;
+    axisDirKey = sign > 0 ? 'x+' : 'x-';
     dirLoc = { x: sign, y: 0, z: 0 };
     offLoc = { x: 0, y: 0, z: 1 };
     oppLoc = { x: 0, y: -1, z: 0 };
-    const clampedY = Math.max(t + 20, Math.min(mod.h - t - 20, sLoc.y));
-    lineAnchorLoc = { x: sLoc.x, y: clampedY, z: interiorLineZ };
+    const clampedY = Math.max(24, Math.min(mod.h - 24, sLoc.y));
+    lineAnchorLoc = { x: sLoc.x, y: clampedY, z: frontVisibleZ };
     rayOrigLoc = { x: sLoc.x, y: clampedY, z: interiorProbeZ };
     outerMinAlongAxis = -mod.w * 0.5;
     outerMaxAlongAxis = mod.w * 0.5;
-  } else if (axis === 'y') {
+  } else if (ay >= az) {
+    // Vertical across height (crosses shelves, drawers, bottom/top)
+    const sign = rawDy >= 0 ? 1 : -1;
+    axisDirKey = sign > 0 ? 'y+' : 'y-';
     dirLoc = { x: 0, y: sign, z: 0 };
     offLoc = { x: 0, y: 0, z: 1 };
     oppLoc = { x: 1, y: 0, z: 0 };
-    const bayInfo = resolveHorizontalBaysAndOneThirdX(
-      mod,
-      bodyBoxes,
-      sLoc.x,
-      options?.bayIndex,
-    );
-    resolvedBayIndex = bayInfo.bayIndex;
-    lineAnchorLoc = { x: bayInfo.xAtOneThird, y: sLoc.y, z: interiorLineZ };
-    rayOrigLoc = { x: bayInfo.xAtOneThird, y: sLoc.y, z: interiorProbeZ };
+    const tWall = Math.max(16, mod.thickness || 16);
+    const clampedX = Math.max(-mod.w * 0.5 + tWall + 6, Math.min(mod.w * 0.5 - tWall - 6, sLoc.x));
+    lineAnchorLoc = { x: clampedX, y: sLoc.y, z: frontVisibleZ };
+    rayOrigLoc = { x: clampedX, y: sLoc.y, z: interiorProbeZ };
     outerMinAlongAxis = 0;
     outerMaxAlongAxis = mod.h;
   } else {
+    // Depth across Z
+    const sign = rawDz >= 0 ? 1 : -1;
+    axisDirKey = sign > 0 ? 'z+' : 'z-';
     dirLoc = { x: 0, y: 0, z: sign };
     offLoc = { x: 0, y: 1, z: 0 };
     oppLoc = { x: 0, y: -1, z: 0 };
-    const bayInfo = resolveHorizontalBaysAndOneThirdX(
-      mod,
-      bodyBoxes,
-      sLoc.x,
-      options?.bayIndex,
-    );
-    resolvedBayIndex = bayInfo.bayIndex;
-    const clampedY = Math.max(t + 20, Math.min(mod.h - t - 20, sLoc.y));
-    lineAnchorLoc = { x: bayInfo.xAtOneThird, y: clampedY, z: sLoc.z };
-    rayOrigLoc = { x: bayInfo.xAtOneThird, y: clampedY, z: sLoc.z };
+    const tWall = Math.max(16, mod.thickness || 16);
+    const clampedX = Math.max(-mod.w * 0.5 + tWall + 6, Math.min(mod.w * 0.5 - tWall - 6, sLoc.x));
+    const clampedY = Math.max(24, Math.min(mod.h - 24, sLoc.y));
+    lineAnchorLoc = { x: clampedX, y: clampedY, z: sLoc.z };
+    rayOrigLoc = { x: clampedX, y: clampedY, z: sLoc.z };
     outerMinAlongAxis = -mod.d * 0.5;
-    outerMaxAlongAxis = mod.d * 0.5;
+    outerMaxAlongAxis = carcassFrontZ;
   }
 
-  // Intersect full-span line P(t) = rayOrigLoc + dirLoc * t against every structural body box
+  const ptAt = (t: number): Vec3Mm => ({
+    x: lineAnchorLoc.x + dirLoc.x * t,
+    y: lineAnchorLoc.y + dirLoc.y * t,
+    z: lineAnchorLoc.z + dirLoc.z * t,
+  });
+
+  const axisCoordAt = (t: number): number => {
+    const p = ptAt(t);
+    if (Math.abs(dirLoc.x) > 0.5) return p.x;
+    if (Math.abs(dirLoc.y) > 0.5) return p.y;
+    return p.z;
+  };
+
+  // Module outer bounds in signed ray parameter t
+  const origAlongAxis = axisCoordAt(0);
+  const dirSign = dirLoc.x + dirLoc.y + dirLoc.z; // +1 or -1
+  const tBoundA = (outerMinAlongAxis - origAlongAxis) * dirSign;
+  const tBoundB = (outerMaxAlongAxis - origAlongAxis) * dirSign;
+  const tMinBound = Math.min(tBoundA, tBoundB);
+  const tMaxBound = Math.max(tBoundA, tBoundB);
+
+  // Convert structural boxes back into mod-local coordinates
+  const bodyBoxes = getModuleStructuralBoxes(mod)
+    .filter((b) => b.role === 'body' || b.role === 'top')
+    .map((b) => {
+      const c = worldToModLocal(mod, { x: b.cx, y: b.cy, z: b.cz });
+      return { cx: c.x, cy: c.y, cz: c.z, w: b.w, h: b.h, d: b.d };
+    });
+
+  // Intersect full axis line P(t) = rayOrigLoc + dirLoc * t against every body box slab
   const solidIntervals: Array<{ t0: number; t1: number }> = [];
   for (const box of bodyBoxes) {
     const mins = [box.cx - box.w * 0.5, box.cy - box.h * 0.5, box.cz - box.d * 0.5];
@@ -1135,8 +871,8 @@ function buildInteriorAxisSolve(
     const orig = [rayOrigLoc.x, rayOrigLoc.y, rayOrigLoc.z];
     const dArr = [dirLoc.x, dirLoc.y, dirLoc.z];
 
-    let tMin = -4000;
-    let tMax = 4000;
+    let tMin = -1e6;
+    let tMax = 1e6;
     let hit = true;
     for (let k = 0; k < 3; k++) {
       if (Math.abs(dArr[k]) < 1e-6) {
@@ -1160,7 +896,7 @@ function buildInteriorAxisSolve(
         }
       }
     }
-    if (hit && tMax > tMin + 0.5) {
+    if (hit && tMax >= tMinBound - 12 && tMin <= tMaxBound + 12) {
       solidIntervals.push({ t0: tMin, t1: tMax });
     }
   }
@@ -1176,314 +912,135 @@ function buildInteriorAxisSolve(
     }
   }
 
-  const ptAt = (tv: number): Vec3Mm => ({
-    x: lineAnchorLoc.x + dirLoc.x * tv,
-    y: lineAnchorLoc.y + dirLoc.y * tv,
-    z: lineAnchorLoc.z + dirLoc.z * tv,
-  });
-
-  const axisCoordAt = (tv: number): number => {
-    const p = ptAt(tv);
-    if (Math.abs(dirLoc.x) > 0.5) return p.x;
-    if (Math.abs(dirLoc.y) > 0.5) return p.y;
-    return p.z;
-  };
-
-  // Collect all interior clear-gap intervals along the full carcass span
-  interface GapSpan {
-    t0: number;
-    t1: number;
-    leftSolidIdx: number;
-    rightSolidIdx: number;
-  }
-  const allGaps: GapSpan[] = [];
-  for (let i = 0; i < merged.length - 1; i++) {
-    const gapStart = merged[i].t1;
-    const gapEnd = merged[i + 1].t0;
-    if (gapEnd - gapStart >= 8) {
-      allGaps.push({
-        t0: gapStart,
-        t1: gapEnd,
-        leftSolidIdx: i,
-        rightSolidIdx: i + 1,
-      });
-    }
-  }
-
-  const oppositeDirWorld = modDirLocalToWorld(mod, oppLoc);
-  const dirWorld = modDirLocalToWorld(mod, dirLoc);
-  const offsetVec = modDirLocalToWorld(mod, offLoc);
-
-  if (allGaps.length === 0) {
-    return {
-      segments: [],
-      liveTail: null,
-      fullSegments: [],
-      crossedElements: [],
-      fullCrossedElements: [],
-      firstSizeAppeared: false,
-      axis,
-      sign,
-      bayIndex: resolvedBayIndex,
-      startFrac: 0,
-      snappedStartWorld: modLocalToWorld(mod, ptAt(0)),
-      snappedEndWorld: modLocalToWorld(mod, ptAt(rayLen)),
-      dirWorld,
-      offsetVec,
-      oppositeDirWorld,
-    };
-  }
-
-  const minInnerT = allGaps[0].t0;
-  const maxInnerT = allGaps[allGaps.length - 1].t1;
-  const totalInnerSpan = Math.max(1, maxInnerT - minInnerT);
-
-  // Determine starting bay along the drag direction
-  let startGapIdx = 0;
-  if (options?.startFromBeginning) {
-    startGapIdx = 0;
-  } else if (options?.startFrac !== undefined) {
-    if (options.startFrac <= 0.04) {
-      startGapIdx = 0;
-    } else {
-      const targetT = minInnerT + options.startFrac * totalInnerSpan;
-      let bestIdx = 0;
-      let bestD = Infinity;
-      allGaps.forEach((g, idx) => {
-        if (targetT >= g.t0 - 8 && targetT <= g.t1 + 8) {
-          bestIdx = idx;
-          bestD = -1;
-        } else if (bestD >= 0) {
-          const d = Math.abs(targetT - (g.t0 + g.t1) * 0.5);
-          if (d < bestD) {
-            bestD = d;
-            bestIdx = idx;
-          }
-        }
-      });
-      startGapIdx = bestIdx;
-    }
+  // Find inner boundary of the compartment where drag started (directly behind or under cursor)
+  let startT = tMinBound;
+  const insideIv = merged.find((iv) => iv.t0 <= 2 && iv.t1 >= -2);
+  if (insideIv) {
+    startT = insideIv.t1;
   } else {
-    // Interactive drag starting near t = 0: pick enclosing bay (or next bay forward if started inside divider)
-    let matchedIdx = -1;
-    for (let i = 0; i < allGaps.length; i++) {
-      const g = allGaps[i];
-      if (0 >= g.t0 - 4 && 0 <= g.t1 + 4) {
-        matchedIdx = i;
-        break;
-      }
-      if (0 < g.t0) {
-        matchedIdx = i;
-        break;
+    let bestBack = -Infinity;
+    for (const iv of merged) {
+      if (iv.t1 <= 4 && iv.t1 > bestBack) {
+        bestBack = iv.t1;
       }
     }
-    startGapIdx = matchedIdx >= 0 ? matchedIdx : allGaps.length - 1;
-  }
-
-  const selectedFullGaps = allGaps.slice(startGapIdx);
-  const fullSegments: InteriorFillSegment[] = selectedFullGaps.map((g) => ({
-    p1: modLocalToWorld(mod, ptAt(g.t0)),
-    p2: modLocalToWorld(mod, ptAt(g.t1)),
-    lengthMm: Math.round(g.t1 - g.t0),
-  }));
-
-  const fullCrossedElements: InteriorCrossedElement[] = [];
-  for (let i = 0; i < selectedFullGaps.length - 1; i++) {
-    const solid = merged[selectedFullGaps[i].rightSolidIdx];
-    const c0 = axisCoordAt(solid.t0);
-    const c1 = axisCoordAt(solid.t1);
-    const midC = (c0 + c1) * 0.5;
-    const isInteriorPanel =
-      midC > outerMinAlongAxis + 22 && midC < outerMaxAlongAxis - 22;
-    const thick = Math.round(solid.t1 - solid.t0);
-    if (isInteriorPanel && thick >= 4 && thick <= 80) {
-      fullCrossedElements.push({
-        p1: modLocalToWorld(mod, ptAt(solid.t0)),
-        p2: modLocalToWorld(mod, ptAt(solid.t1)),
-        mid: modLocalToWorld(mod, ptAt((solid.t0 + solid.t1) * 0.5)),
-        thicknessMm: thick,
-        oppositeDirWorld,
-      });
+    if (bestBack > -Infinity) {
+      startT = bestBack;
     }
   }
+  startT = Math.max(tMinBound, Math.min(tMaxBound, startT));
 
-  const startFrac =
-    startGapIdx === 0
-      ? 0
-      : Number(
-          Math.max(0, Math.min(0.98, (selectedFullGaps[0].t0 - minInnerT) / totalInnerSpan)).toFixed(4),
-        );
-
-  // Live preview up to rayLen: once user pulls >= 22mm, first interval immediately appears!
-  const firstSizeAppeared = rayLen >= 22 && fullSegments.length > 0;
-  const segments: InteriorFillSegment[] = [];
+  const endLimitT = tMaxBound;
+  const oppositeDirWorld = modDirLocalToWorld(mod, oppLoc);
+  const segments: Array<{ p1: Vec3Mm; p2: Vec3Mm; lengthMm: number }> = [];
   const crossedElements: InteriorCrossedElement[] = [];
-  let liveTail: InteriorFillSegment | null = null;
 
-  if (firstSizeAppeared) {
-    segments.push(fullSegments[0]);
-    for (let i = 1; i < selectedFullGaps.length; i++) {
-      const g = selectedFullGaps[i];
-      if (rayLen >= g.t1 - 10) {
-        segments.push(fullSegments[i]);
-        if (i - 1 < fullCrossedElements.length) {
-          crossedElements.push(fullCrossedElements[i - 1]);
-        }
-      } else if (rayLen > g.t0 + 10) {
-        if (i - 1 < fullCrossedElements.length) {
-          crossedElements.push(fullCrossedElements[i - 1]);
-        }
-        liveTail = {
-          p1: modLocalToWorld(mod, ptAt(g.t0)),
-          p2: modLocalToWorld(mod, ptAt(rayLen)),
-          lengthMm: Math.round(rayLen - g.t0),
-        };
-        break;
-      } else {
-        break;
-      }
+  let cursorT = startT;
+  let lastEndT = startT;
+
+  for (const iv of merged) {
+    if (iv.t1 <= cursorT + 1) continue;
+    if (iv.t0 >= endLimitT - 1) break;
+
+    const segEnd = Math.min(iv.t0, endLimitT);
+    if (segEnd > cursorT + 6) {
+      segments.push({
+        p1: modLocalToWorld(mod, ptAt(cursorT)),
+        p2: modLocalToWorld(mod, ptAt(segEnd)),
+        lengthMm: Math.round(segEnd - cursorT),
+      });
+      lastEndT = segEnd;
     }
+
+    // If this solid element ends strictly inside the module before the far boundary, cross it with a clean break!
+    if (iv.t1 < endLimitT - 4) {
+      const c0 = axisCoordAt(iv.t0);
+      const c1 = axisCoordAt(iv.t1);
+      const midC = (c0 + c1) * 0.5;
+      const isInteriorPanel =
+        midC > outerMinAlongAxis + 14 && midC < outerMaxAlongAxis - 14;
+      const thick = Math.round(iv.t1 - iv.t0);
+      if (isInteriorPanel && thick >= 4 && thick <= 80) {
+        crossedElements.push({
+          p1: modLocalToWorld(mod, ptAt(iv.t0)),
+          p2: modLocalToWorld(mod, ptAt(iv.t1)),
+          mid: modLocalToWorld(mod, ptAt((iv.t0 + iv.t1) * 0.5)),
+          thicknessMm: thick,
+          oppositeDirWorld,
+        });
+      }
+      cursorT = iv.t1;
+      lastEndT = iv.t1;
+    } else {
+      // Reached outer boundary wall/panel -> stop cleanly at its inner face
+      cursorT = endLimitT;
+      break;
+    }
+  }
+
+  // Open boundary at the far end (e.g. open shelf without top panel)
+  if (endLimitT - cursorT >= 10) {
+    segments.push({
+      p1: modLocalToWorld(mod, ptAt(cursorT)),
+      p2: modLocalToWorld(mod, ptAt(endLimitT)),
+      lengthMm: Math.round(endLimitT - cursorT),
+    });
+    lastEndT = endLimitT;
   }
 
   return {
     segments,
-    liveTail,
-    fullSegments,
+    liveTail: null,
     crossedElements,
-    fullCrossedElements,
-    firstSizeAppeared,
-    axis,
-    sign,
-    bayIndex: resolvedBayIndex,
-    startFrac,
-    snappedStartWorld: modLocalToWorld(mod, ptAt(selectedFullGaps[0].t0)),
-    snappedEndWorld: modLocalToWorld(
-      mod,
-      ptAt(
-        firstSizeAppeared
-          ? selectedFullGaps[selectedFullGaps.length - 1].t1
-          : Math.max(selectedFullGaps[0].t0, rayLen),
-      ),
-    ),
-    dirWorld,
-    offsetVec,
+    snappedStartWorld: modLocalToWorld(mod, ptAt(startT)),
+    snappedEndWorld: modLocalToWorld(mod, ptAt(lastEndT > startT ? lastEndT : endLimitT)),
+    dirWorld: modDirLocalToWorld(mod, dirLoc),
+    offsetVec: modDirLocalToWorld(mod, offLoc),
     oppositeDirWorld,
+    axisDirKey,
   };
 }
 
-/**
- * Rapid Interior Fill Dimensioning:
- * Casts an interior probe segment strictly inside the carcass behind facades
- * (with vertical dims offset ~1/3 of the opening width from the left side panel).
- * Once the first interval appears (drag >= 22mm), `fullSegments` holds the complete
- * auto-completed chain up to the far inner wall along the dragged direction.
- */
-export function computeInteriorFillChain(
-  mod: SceneModule,
-  startWorld: Vec3Mm,
-  endWorld: Vec3Mm,
-  options?: { bayIndex?: number; startFrac?: number; startFromBeginning?: boolean },
-): InteriorFillResult {
-  const sLoc = worldToModLocal(mod, startWorld);
-  const eLoc = worldToModLocal(mod, endWorld);
-
-  const rawDx = eLoc.x - sLoc.x;
-  const rawDy = eLoc.y - sLoc.y;
-  const rawDz = eLoc.z - sLoc.z;
-  const rawLen = Math.hypot(rawDx, rawDy, rawDz);
-  const defaultOpp = modDirLocalToWorld(mod, { x: 1, y: 0, z: 0 });
-  if (rawLen < 8) {
-    return {
-      segments: [],
-      liveTail: null,
-      fullSegments: [],
-      crossedElements: [],
-      fullCrossedElements: [],
-      firstSizeAppeared: false,
-      axis: 'y',
-      sign: 1,
-      bayIndex: 0,
-      startFrac: 0,
-      snappedStartWorld: startWorld,
-      snappedEndWorld: endWorld,
-      dirWorld: modDirLocalToWorld(mod, { x: 0, y: 1, z: 0 }),
-      offsetVec: modDirLocalToWorld(mod, { x: 0, y: 0, z: 1 }),
-      oppositeDirWorld: defaultOpp,
-    };
-  }
-
-  const ax = Math.abs(rawDx);
-  const ay = Math.abs(rawDy);
-  const az = Math.abs(rawDz);
-
-  let axis: 'x' | 'y' | 'z' = 'y';
-  let sign: 1 | -1 = 1;
-  let projLen = rawLen;
-
-  if (ax >= ay && ax >= az) {
-    axis = 'x';
-    sign = rawDx >= 0 ? 1 : -1;
-    projLen = ax;
-  } else if (ay >= az) {
-    axis = 'y';
-    sign = rawDy >= 0 ? 1 : -1;
-    projLen = ay;
-  } else {
-    axis = 'z';
-    sign = rawDz >= 0 ? 1 : -1;
-    projLen = az;
-  }
-
-  return buildInteriorAxisSolve(mod, axis, sign, sLoc, projLen, options);
-}
-
-/**
- * Computes full-span interior dimensions for a specific module along a fixed local axis & direction.
- * Used both for neighboring modules and dynamic rebuilding when shelves/elements change.
- */
-export function computeInteriorFillForAxis(
-  mod: SceneModule,
-  axis: 'x' | 'y' | 'z',
-  sign: 1 | -1,
-  bayIndex = 0,
-  startFrac = 0,
-): InteriorFillResult {
-  const { interiorLineZ } = getCarcassZGeometry(mod);
-  const sLoc: Vec3Mm = {
-    x: 0,
-    y: mod.h * 0.5,
-    z: interiorLineZ,
-  };
-  return buildInteriorAxisSolve(mod, axis, sign, sLoc, 4000, {
-    bayIndex,
-    startFrac,
-    startFromBeginning: startFrac <= 0.04,
-  });
-}
-
-export interface NeighborInteriorDimBatch {
+export interface NeighborInteriorModulePlan {
   moduleId: string;
+  moduleName: string;
+  segments: Array<{ p1: Vec3Mm; p2: Vec3Mm; lengthMm: number }>;
+  crossedElements: InteriorCrossedElement[];
+  offsetVec: Vec3Mm;
+  oppositeDirWorld: Vec3Mm;
+  probeStart: Vec3Mm;
+  probeEnd: Vec3Mm;
   sortDist: number;
-  result: InteriorFillResult;
 }
 
 /**
- * Finds sibling/neighboring modules aligned in the same row/tier as `anchorMod`
- * and computes full interior dimensions inside each neighbor's carcass along the same direction.
+ * Finds visible sibling modules aligned with `anchorMod` (same row/tier or vertical stack)
+ * and projects the interior fill probe into each sibling so interior compartment dimensions
+ * can be cascaded automatically across neighboring cabinets.
  */
-export function computeNeighborInteriorDims(
+export function computeNeighborInteriorFillDims(
   anchorMod: SceneModule,
   modules: SceneModule[],
-  axis: 'x' | 'y' | 'z',
-  sign: 1 | -1,
-  bayIndex = 0,
-): NeighborInteriorDimBatch[] {
-  const results: NeighborInteriorDimBatch[] = [];
+  startWorld: Vec3Mm,
+  endWorld: Vec3Mm,
+): NeighborInteriorModulePlan[] {
+  const sLoc = worldToModLocal(anchorMod, startWorld);
+  const eLoc = worldToModLocal(anchorMod, endWorld);
+  const dx = eLoc.x - sLoc.x;
+  const dy = eLoc.y - sLoc.y;
+  const dz = eLoc.z - sLoc.z;
+  const rawLen = Math.hypot(dx, dy, dz);
+  if (rawLen < 12) return [];
+
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  const az = Math.abs(dz);
+  const axis: 'x' | 'y' | 'z' = ax >= ay && ax >= az ? 'x' : ay >= az ? 'y' : 'z';
+
+  const plans: NeighborInteriorModulePlan[] = [];
 
   for (const m of modules) {
     if (!m.visible || m.id === anchorMod.id) continue;
-    if (m.kind === 'panel' || m.kind === 'shelf-board' || m.kind === 'countertop-board') continue;
-
     const rotDiff = Math.abs((((m.rotationY - anchorMod.rotationY) % 360) + 540) % 360 - 180);
     if (rotDiff > 8) continue;
 
@@ -1491,579 +1048,91 @@ export function computeNeighborInteriorDims(
     const sameTier =
       Math.abs(m.y - anchorMod.y) <= 240 ||
       Math.abs(m.y + m.h - (anchorMod.y + anchorMod.h)) <= 240;
-    const alignedPerpZ = Math.abs(dLoc.z) <= Math.max(420, (anchorMod.d + m.d) * 0.5);
-    if (!sameTier || !alignedPerpZ) continue;
+    const alignedPerpZ = Math.abs(dLoc.z) <= Math.max(380, (anchorMod.d + m.d) * 0.45);
+    const alignedPerpX = Math.abs(dLoc.x) <= Math.max(380, (anchorMod.w + m.w) * 0.45);
+    const sameCol =
+      Math.abs(dLoc.x) <= Math.max(220, Math.abs(anchorMod.w - m.w) * 0.6 + 60) &&
+      alignedPerpZ;
 
-    const solved = computeInteriorFillForAxis(m, axis, sign, bayIndex, 0);
-    if (solved.fullSegments.length === 0) continue;
+    if (axis === 'z') {
+      if (!sameTier || !alignedPerpX) continue;
+    } else {
+      const isRowNeighbor = sameTier && alignedPerpZ;
+      const isVerticalNeighbor = axis === 'y' && sameCol && Math.abs(m.y - anchorMod.y) >= 40;
+      if (!isRowNeighbor && !isVerticalNeighbor) continue;
+    }
 
-    results.push({
+    let sibStartLoc: Vec3Mm;
+    let sibEndLoc: Vec3Mm;
+
+    if (axis === 'x') {
+      const sign = dx >= 0 ? 1 : -1;
+      const spanRatio = ax / Math.max(1, anchorMod.w);
+      const uY = Math.max(0.08, Math.min(0.92, sLoc.y / Math.max(1, anchorMod.h)));
+      const sibY = Math.max(24, Math.min(m.h - 24, uY * m.h));
+      const u0 =
+        spanRatio >= 0.62
+          ? 0.04
+          : Math.max(0.04, Math.min(0.92, (sLoc.x + anchorMod.w * 0.5) / Math.max(1, anchorMod.w)));
+      const startX = sign > 0 ? u0 * m.w - m.w * 0.5 : (1 - u0) * m.w - m.w * 0.5;
+      sibStartLoc = { x: startX, y: sibY, z: sLoc.z };
+      sibEndLoc = { x: startX + sign * 40, y: sibY, z: sLoc.z };
+    } else if (axis === 'y') {
+      const sign = dy >= 0 ? 1 : -1;
+      const spanRatio = ay / Math.max(1, anchorMod.h);
+      const uX = Math.max(-0.44, Math.min(0.44, sLoc.x / Math.max(1, anchorMod.w)));
+      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, uX * m.w));
+      const startFrac =
+        spanRatio >= 0.62
+          ? sign > 0
+            ? 0.04
+            : 0.96
+          : Math.max(0.04, Math.min(0.96, sLoc.y / Math.max(1, anchorMod.h)));
+      const startY = startFrac * m.h;
+      sibStartLoc = { x: sibX, y: startY, z: sLoc.z };
+      sibEndLoc = { x: sibX, y: startY + sign * 40, z: sLoc.z };
+    } else {
+      const sign = dz >= 0 ? 1 : -1;
+      const spanRatio = az / Math.max(1, anchorMod.d);
+      const uX = Math.max(-0.44, Math.min(0.44, sLoc.x / Math.max(1, anchorMod.w)));
+      const uY = Math.max(0.08, Math.min(0.92, sLoc.y / Math.max(1, anchorMod.h)));
+      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, uX * m.w));
+      const sibY = Math.max(24, Math.min(m.h - 24, uY * m.h));
+      const u0 =
+        spanRatio >= 0.62
+          ? sign > 0
+            ? 0.04
+            : 0.96
+          : Math.max(0.04, Math.min(0.96, (sLoc.z + anchorMod.d * 0.5) / Math.max(1, anchorMod.d)));
+      const startZ = u0 * m.d - m.d * 0.5;
+      sibStartLoc = { x: sibX, y: sibY, z: startZ };
+      sibEndLoc = { x: sibX, y: sibY, z: startZ + sign * 40 };
+    }
+
+    const sibStartWorld = modLocalToWorld(m, sibStartLoc);
+    const sibEndWorld = modLocalToWorld(m, sibEndLoc);
+    const chain = computeInteriorFillChain(m, sibStartWorld, sibEndWorld);
+    const allSegs = [...chain.segments];
+    if (chain.liveTail && chain.liveTail.lengthMm >= 10) {
+      allSegs.push(chain.liveTail);
+    }
+    if (allSegs.length === 0) continue;
+
+    const sortDist = Math.hypot(m.x - anchorMod.x, m.y - anchorMod.y, m.z - anchorMod.z);
+    plans.push({
       moduleId: m.id,
-      sortDist: Math.abs(dLoc.x) + Math.abs(dLoc.z) * 0.2,
-      result: solved,
+      moduleName: m.name,
+      segments: allSegs,
+      crossedElements: chain.crossedElements,
+      offsetVec: chain.offsetVec,
+      oppositeDirWorld: chain.oppositeDirWorld,
+      probeStart: chain.snappedStartWorld,
+      probeEnd: chain.snappedEndWorld,
+      sortDist,
     });
   }
 
-  results.sort((a, b) => a.sortDist - b.sortDist);
-  return results;
-}
-
-/**
- * Rebuilds all dynamic interior dimensions (`interiorMeta`) belonging to `mod`
- * whenever its shelfCount, drawerCount, doorCount, dimensions, or position/rotation change.
- */
-export function rebuildModuleInteriorDimensions(
-  mod: SceneModule,
-  existingDims: import('../types/furniture').CustomDimension[],
-): import('../types/furniture').CustomDimension[] {
-  type CustomDim = import('../types/furniture').CustomDimension;
-  const hasAnyForMod = existingDims.some((d) => d.moduleId === mod.id && d.interiorMeta);
-  if (!hasAnyForMod) return existingDims;
-
-  const groupMeta = new Map<
-    string,
-    {
-      axis: 'x' | 'y' | 'z';
-      sign: 1 | -1;
-      bayIndex: number;
-      startFrac: number;
-      includeCallouts: boolean;
-      gapIds: string[];
-      calloutIds: string[];
-    }
-  >();
-
-  for (const d of existingDims) {
-    if (d.moduleId !== mod.id || !d.interiorMeta) continue;
-    const gId = d.interiorMeta.groupId;
-    let entry = groupMeta.get(gId);
-    if (!entry) {
-      entry = {
-        axis: d.interiorMeta.axis,
-        sign: d.interiorMeta.sign,
-        bayIndex: d.interiorMeta.bayIndex ?? 0,
-        startFrac: d.interiorMeta.startFrac ?? 0,
-        includeCallouts: false,
-        gapIds: [],
-        calloutIds: [],
-      };
-      groupMeta.set(gId, entry);
-    }
-    if (d.interiorMeta.role === 'callout' || d.interiorMeta.role === 'thickness') {
-      entry.includeCallouts = true;
-      entry.calloutIds.push(d.id);
-    } else {
-      entry.gapIds.push(d.id);
-    }
-  }
-
-  const rebuiltByGroup = new Map<string, CustomDim[]>();
-  for (const [gId, meta] of groupMeta.entries()) {
-    const solved = computeInteriorFillForAxis(
-      mod,
-      meta.axis,
-      meta.sign,
-      meta.bayIndex,
-      meta.startFrac,
-    );
-    const items: CustomDim[] = solved.fullSegments.map((seg, idx) => ({
-      id: meta.gapIds[idx] ?? `${gId}_g_${idx}_${Date.now().toString(36)}`,
-      p1: seg.p1,
-      p2: seg.p2,
-      kind: 'linear',
-      offsetVec: solved.offsetVec,
-      offsetMm: 0,
-      moduleId: mod.id,
-      customText: `${seg.lengthMm}`,
-      interiorMeta: {
-        groupId: gId,
-        axis: meta.axis,
-        sign: meta.sign,
-        bayIndex: solved.bayIndex,
-        startFrac: meta.startFrac,
-        role: 'gap',
-      },
-    }));
-
-    if (meta.includeCallouts && solved.fullCrossedElements.length > 0) {
-      solved.fullCrossedElements.forEach((el, idx) => {
-        items.push({
-          id: meta.calloutIds[idx] ?? `${gId}_t_${idx}_${Date.now().toString(36)}`,
-          p1: el.p1,
-          p2: el.p2,
-          kind: 'linear',
-          offsetVec: solved.offsetVec,
-          offsetMm: 0,
-          textFlip: true,
-          customText: `${el.thicknessMm}`,
-          moduleId: mod.id,
-          interiorMeta: {
-            groupId: gId,
-            axis: meta.axis,
-            sign: meta.sign,
-            bayIndex: solved.bayIndex,
-            startFrac: meta.startFrac,
-            role: 'thickness',
-            calloutIndex: idx,
-          },
-        });
-      });
-    }
-
-    rebuiltByGroup.set(gId, items);
-  }
-
-  const emittedGroups = new Set<string>();
-  const nextDims: CustomDim[] = [];
-  for (const d of existingDims) {
-    if (d.moduleId === mod.id && d.interiorMeta) {
-      const gId = d.interiorMeta.groupId;
-      if (!emittedGroups.has(gId)) {
-        emittedGroups.add(gId);
-        const replacement = rebuiltByGroup.get(gId);
-        if (replacement) nextDims.push(...replacement);
-      }
-      continue;
-    }
-    nextDims.push(d);
-  }
-  return nextDims;
-}
-
-/**
- * Computes scaled profile rings matching furnitureBuilder.ts createMilledFrontBufferGeometry 1:1.
- */
-export function getScaledProfileRings(
-  wMm: number,
-  hMm: number,
-  dMm = 22,
-  profileId = 'fiesta-classic',
-): ProfileRing[] {
-  const minDim = Math.min(wMm, hMm);
-  const defProfile = FACADE_PROFILE_MAP[profileId] ?? FACADE_PROFILE_MAP['fiesta-classic'];
-  const baseRings = defProfile.rings;
-  const frameW = defProfile.frameWidthMm;
-  const scale =
-    minDim < frameW * 2 + 20 ? Math.max(0.25, (minDim - 20) / (frameW * 2 + 20)) : 1.0;
-
-  return baseRings.map((r, idx) => {
-    const isInnerOrOuter = idx === 0 || r.d === 0 || r.d >= frameW;
-    const dVal = isInnerOrOuter
-      ? r.d >= frameW
-        ? Math.min(Math.max(4, minDim / 2 - 10), r.d * scale)
-        : r.d
-      : r.d * scale;
-    const clampedH = Math.min(dMm, Math.max(1, r.h));
-    return { d: dVal, h: clampedH };
-  });
-}
-
-/**
- * Evaluates profile thickness (distance from back face, 0..dMm) at a given distance from the outer edge.
- */
-export function evalProfileHeightMm(rings: ProfileRing[], distFromEdgeMm: number): number {
-  if (rings.length === 0) return 18;
-  if (distFromEdgeMm <= rings[0].d) return rings[0].h;
-  for (let i = 0; i < rings.length - 1; i++) {
-    const a = rings[i];
-    const b = rings[i + 1];
-    if (distFromEdgeMm <= b.d + 1e-4) {
-      const span = b.d - a.d;
-      if (span <= 1e-4) {
-        // Vertical step: once past the step threshold, drop/rise to b.h
-        return distFromEdgeMm >= b.d ? b.h : a.h;
-      }
-      const t = Math.max(0, Math.min(1, (distFromEdgeMm - a.d) / span));
-      return a.h + (b.h - a.h) * t;
-    }
-  }
-  return rings[rings.length - 1].h;
-}
-
-function boxLocalToWorld(
-  box: Pick<StructuralBox, 'cx' | 'cy' | 'cz' | 'rotY'>,
-  lx: number,
-  ly: number,
-  lz: number,
-): Vec3Mm {
-  const rad = (box.rotY * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  return {
-    x: box.cx + lx * cos + lz * sin,
-    y: box.cy + ly,
-    z: box.cz - lx * sin + lz * cos,
-  };
-}
-
-/**
- * Clips a 3D line segment [a, b] against half-space (P - planePt) . normal >= 0.
- */
-export function clipSegmentByHalfSpace(
-  a: Vec3Mm,
-  b: Vec3Mm,
-  planePt: Vec3Mm,
-  normal: Vec3Mm,
-): [Vec3Mm, Vec3Mm] | null {
-  const da =
-    (a.x - planePt.x) * normal.x +
-    (a.y - planePt.y) * normal.y +
-    (a.z - planePt.z) * normal.z;
-  const db =
-    (b.x - planePt.x) * normal.x +
-    (b.y - planePt.y) * normal.y +
-    (b.z - planePt.z) * normal.z;
-  const ina = da >= -1e-4;
-  const inb = db >= -1e-4;
-  if (!ina && !inb) return null;
-  if (ina && inb) return [a, b];
-  const t = da / (da - db);
-  const hit: Vec3Mm = {
-    x: a.x + t * (b.x - a.x),
-    y: a.y + t * (b.y - a.y),
-    z: a.z + t * (b.z - a.z),
-  };
-  return ina ? [a, hit] : [hit, b];
-}
-
-/**
- * Topologically sorts boxes back-to-front for isometric view (+X,+Y,+Z camera),
- * respecting box Y rotation via rotated world-AABB extents.
- */
-export function sortBoxesBackToFront<
-  T extends { cx: number; cy: number; cz: number; w: number; h: number; d: number; rotY?: number },
->(boxes: T[]): T[] {
-  const n = boxes.length;
-  if (n <= 1) return boxes;
-  const eps = 0.6;
-  const bounds = boxes.map((b) => {
-    const rad = ((b.rotY ?? 0) * Math.PI) / 180;
-    const c = Math.abs(Math.cos(rad));
-    const s = Math.abs(Math.sin(rad));
-    const hx = (b.w * c + b.d * s) * 0.5;
-    const hy = b.h * 0.5;
-    const hz = (b.w * s + b.d * c) * 0.5;
-    return {
-      minX: b.cx - hx,
-      maxX: b.cx + hx,
-      minY: b.cy - hy,
-      maxY: b.cy + hy,
-      minZ: b.cz - hz,
-      maxZ: b.cz + hz,
-    };
-  });
-
-  const behind = (ia: number, ib: number) => {
-    const a = bounds[ia];
-    const b = bounds[ib];
-    const aBehindB = a.maxX <= b.minX + eps || a.maxY <= b.minY + eps || a.maxZ <= b.minZ + eps;
-    const bBehindA = b.maxX <= a.minX + eps || b.maxY <= a.minY + eps || b.maxZ <= a.minZ + eps;
-    return aBehindB && !bBehindA;
-  };
-
-  const adj: number[][] = Array.from({ length: n }, () => []);
-  const indeg = new Array<number>(n).fill(0);
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      if (i !== j && behind(i, j)) {
-        adj[i].push(j);
-        indeg[j]++;
-      }
-    }
-  }
-
-  const depthScore = (b: T) => b.cx + b.cy + b.cz;
-  const ready: number[] = [];
-  for (let i = 0; i < n; i++) {
-    if (indeg[i] === 0) ready.push(i);
-  }
-  const result: T[] = [];
-  const used = new Array<boolean>(n).fill(false);
-
-  while (ready.length > 0) {
-    ready.sort((ia, ib) => depthScore(boxes[ia]) - depthScore(boxes[ib]));
-    const cur = ready.shift()!;
-    used[cur] = true;
-    result.push(boxes[cur]);
-    for (const nxt of adj[cur]) {
-      indeg[nxt]--;
-      if (indeg[nxt] === 0) ready.push(nxt);
-    }
-  }
-
-  if (result.length < n) {
-    const rest = boxes
-      .map((b, i) => ({ b, i }))
-      .filter((x) => !used[x.i])
-      .sort((a, b) => depthScore(a.b) - depthScore(b.b))
-      .map((x) => x.b);
-    result.push(...rest);
-  }
-  return result;
-}
-
-/**
- * Returns the 3 camera-visible face quads of a box in isometric (+X,+Y,+Z) view
- * in world coordinates (mm), accounting for arbitrary rotY.
- */
-export function getBoxVisibleFaces(
-  box: Pick<StructuralBox, 'cx' | 'cy' | 'cz' | 'w' | 'h' | 'd' | 'rotY'>,
-): Array<{ key: 'top' | 'front' | 'right'; pts: Vec3Mm[] }> {
-  const hx = box.w * 0.5;
-  const hy = box.h * 0.5;
-  const hz = box.d * 0.5;
-  const rad = (box.rotY * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-
-  // Camera direction is (+1, +1, +1). Local X axis world normal is (cos, 0, -sin);
-  // local Z axis world normal is (sin, 0, cos).
-  const dotX = cos - sin;
-  const dotZ = sin + cos;
-  const sx = dotX >= 0 ? hx : -hx;
-  const sz = dotZ >= 0 ? hz : -hz;
-
-  const pt = (lx: number, ly: number, lz: number) => boxLocalToWorld(box, lx, ly, lz);
-
-  const topPts = [
-    pt(-hx, hy, -hz),
-    pt(hx, hy, -hz),
-    pt(hx, hy, hz),
-    pt(-hx, hy, hz),
-  ];
-  const xFacePts = [
-    pt(sx, -hy, -hz),
-    pt(sx, -hy, hz),
-    pt(sx, hy, hz),
-    pt(sx, hy, -hz),
-  ];
-  const zFacePts = [
-    pt(-hx, -hy, sz),
-    pt(hx, -hy, sz),
-    pt(hx, hy, sz),
-    pt(-hx, hy, sz),
-  ];
-
-  // Assign 'front' vs 'right' lighting keys according to which rotated normal faces world +Z more closely
-  const xNormalZ = Math.abs(dotX >= 0 ? -sin : sin);
-  const zNormalZ = Math.abs(dotZ >= 0 ? cos : -cos);
-
-  if (zNormalZ >= xNormalZ) {
-    return [
-      { key: 'top', pts: topPts },
-      { key: 'front', pts: zFacePts },
-      { key: 'right', pts: xFacePts },
-    ];
-  }
-  return [
-    { key: 'top', pts: topPts },
-    { key: 'front', pts: xFacePts },
-    { key: 'right', pts: zFacePts },
-  ];
-}
-
-/**
- * Generates concentric profile ring segments and 45-deg corner miter lines in world space (mm)
- * for a milled facade StructuralBox. Matches furnitureBuilder.ts 3D geometry.
- */
-export function getMilledFacadeFeatureLines(
-  box: StructuralBox,
-): { ringLoops: Vec3Mm[][]; miterSegments: Array<[Vec3Mm, Vec3Mm]> } {
-  const profileId = box.frontProfileId;
-  if (!profileId) return { ringLoops: [], miterSegments: [] };
-
-  const rings = getScaledProfileRings(box.w, box.h, box.d, profileId);
-  const hx = box.w * 0.5;
-  const hy = box.h * 0.5;
-  const zBack = -box.d * 0.5;
-
-  // Deduplicate rings with almost identical d (except keep inner step edge once)
-  const filteredRings: ProfileRing[] = [];
-  for (let i = 0; i < rings.length; i++) {
-    const r = rings[i];
-    if (r.d >= hx - 1 || r.d >= hy - 1) continue;
-    const prev = filteredRings[filteredRings.length - 1];
-    if (prev && Math.abs(prev.d - r.d) < 0.4) {
-      // Keep the deeper/step ring position at the same d
-      continue;
-    }
-    filteredRings.push(r);
-  }
-
-  const ringLoops: Vec3Mm[][] = [];
-  const cornerPtsByRing: Vec3Mm[][] = [];
-
-  for (const r of filteredRings) {
-    const x0 = -hx + r.d;
-    const x1 = hx - r.d;
-    const y0 = -hy + r.d;
-    const y1 = hy - r.d;
-    const lz = zBack + r.h;
-    const corners = [
-      boxLocalToWorld(box, x0, y0, lz),
-      boxLocalToWorld(box, x1, y0, lz),
-      boxLocalToWorld(box, x1, y1, lz),
-      boxLocalToWorld(box, x0, y1, lz),
-    ];
-    cornerPtsByRing.push(corners);
-    // Skip outer border d=0 in ringLoops since box perimeter already draws outer border
-    if (r.d > 0.5) {
-      ringLoops.push(corners);
-    }
-  }
-
-  // 45° corner miter lines connecting outer ring to innermost frame ring
-  const miterSegments: Array<[Vec3Mm, Vec3Mm]> = [];
-  if (cornerPtsByRing.length >= 2) {
-    const first = cornerPtsByRing[0];
-    const last = cornerPtsByRing[cornerPtsByRing.length - 1];
-    for (let c = 0; c < 4; c++) {
-      miterSegments.push([first[c], last[c]]);
-    }
-  }
-
-  return { ringLoops, miterSegments };
-}
-
-/**
- * Exact cross-section polygon for a StructuralBox cut by a plane.
- * When `box.frontProfileId` is present, evaluates the true stepped/chamfered/V-grooved
- * profile thickness along the cut line instead of returning a flat rectangular bounding box!
- */
-export function computeMilledBoxPlaneIntersection(
-  box: StructuralBox,
-  plane: PlaneMm,
-): Vec3Mm[] {
-  const flatPoly = computeBoxPlaneIntersection(box, plane);
-  if (!box.frontProfileId || flatPoly.length < 3) return flatPoly;
-
-  // Transform plane normal and point into box-local space
-  const rad = (box.rotY * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-
-  const worldToLocal = (p: Vec3Mm): Vec3Mm => {
-    const dx = p.x - box.cx;
-    const dy = p.y - box.cy;
-    const dz = p.z - box.cz;
-    return {
-      x: dx * cos - dz * sin,
-      y: dy,
-      z: dx * sin + dz * cos,
-    };
-  };
-
-  const nLoc: Vec3Mm = {
-    x: plane.nx * cos - plane.nz * sin,
-    y: plane.ny,
-    z: plane.nx * sin + plane.nz * cos,
-  };
-  const pLoc = worldToLocal({ x: plane.px, y: plane.py, z: plane.pz });
-
-  // If the plane is parallel to the facade front face (|nLoc.z| > 0.96), fallback to flatPoly
-  if (Math.abs(nLoc.z) > 0.96) return flatPoly;
-
-  const hx = box.w * 0.5;
-  const hy = box.h * 0.5;
-  const zBack = -box.d * 0.5;
-
-  // Compute the 2D cut line in (lx, ly) inside [-hx, hx] x [-hy, hy] at z = 0:
-  // nLoc.x * lx + nLoc.y * ly = nLoc.x * pLoc.x + nLoc.y * pLoc.y - nLoc.z * (0 - pLoc.z)
-  const rhs = nLoc.x * pLoc.x + nLoc.y * pLoc.y + nLoc.z * pLoc.z;
-  const lenXY = Math.hypot(nLoc.x, nLoc.y);
-  if (lenXY < 1e-4) return flatPoly;
-
-  // Line: (nLoc.x) * x + (nLoc.y) * y = rhs (ignoring slight z tilt when projecting onto XY footprint,
-  // or better: take min/max of flatPoly in local XY for exact endpoints!).
-  const localPoly = flatPoly.map(worldToLocal);
-  let pStart = localPoly[0];
-  let pEnd = localPoly[0];
-  const tx = -nLoc.y / lenXY;
-  const ty = nLoc.x / lenXY;
-  let minT = Infinity;
-  let maxT = -Infinity;
-  for (const v of localPoly) {
-    const projT = v.x * tx + v.y * ty;
-    if (projT < minT) {
-      minT = projT;
-      pStart = v;
-    }
-    if (projT > maxT) {
-      maxT = projT;
-      pEnd = v;
-    }
-  }
-  void rhs;
-
-  const spanLen = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y);
-  if (spanLen < 1) return flatPoly;
-
-  const rings = getScaledProfileRings(box.w, box.h, box.d, box.frontProfileId);
-
-  // Collect parameter t in [0, 1] at every profile transition + uniform samples
-  const ts = new Set<number>([0, 1]);
-  const addBreakIfInRange = (val: number, v0: number, v1: number) => {
-    const dv = v1 - v0;
-    if (Math.abs(dv) < 1e-5) return;
-    const t = (val - v0) / dv;
-    if (t > 0.001 && t < 0.999) {
-      ts.add(Number(t.toFixed(5)));
-    }
-  };
-
-  for (const r of rings) {
-    addBreakIfInRange(-hx + r.d, pStart.x, pEnd.x);
-    addBreakIfInRange(hx - r.d, pStart.x, pEnd.x);
-    addBreakIfInRange(-hy + r.d, pStart.y, pEnd.y);
-    addBreakIfInRange(hy - r.d, pStart.y, pEnd.y);
-    // Vertical step discontinuity: sample just before and just after
-    for (const edgeVal of [-hx + r.d, hx - r.d]) {
-      const dv = pEnd.x - pStart.x;
-      if (Math.abs(dv) > 1e-5) {
-        const t = (edgeVal - pStart.x) / dv;
-        if (t > 0.002 && t < 0.998) {
-          ts.add(Number(Math.max(0, t - 0.0004).toFixed(5)));
-          ts.add(Number(Math.min(1, t + 0.0004).toFixed(5)));
-        }
-      }
-    }
-    for (const edgeVal of [-hy + r.d, hy - r.d]) {
-      const dv = pEnd.y - pStart.y;
-      if (Math.abs(dv) > 1e-5) {
-        const t = (edgeVal - pStart.y) / dv;
-        if (t > 0.002 && t < 0.998) {
-          ts.add(Number(Math.max(0, t - 0.0004).toFixed(5)));
-          ts.add(Number(Math.min(1, t + 0.0004).toFixed(5)));
-        }
-      }
-    }
-  }
-
-  // Also add diagonal corners where |x| = hx - d meets |y| = hy - d
-  addBreakIfInRange(0, pStart.x, pEnd.x);
-  addBreakIfInRange(0, pStart.y, pEnd.y);
-
-  const sortedTs = Array.from(ts).sort((a, b) => a - b);
-
-  // Build closed loop: back edge from t=0..1, then front profiled edge from t=1..0
-  const resultLocal: Vec3Mm[] = [];
-  for (const t of sortedTs) {
-    const lx = pStart.x + (pEnd.x - pStart.x) * t;
-    const ly = pStart.y + (pEnd.y - pStart.y) * t;
-    resultLocal.push({ x: lx, y: ly, z: zBack });
-  }
-  for (let i = sortedTs.length - 1; i >= 0; i--) {
-    const t = sortedTs[i];
-    const lx = pStart.x + (pEnd.x - pStart.x) * t;
-    const ly = pStart.y + (pEnd.y - pStart.y) * t;
-    const distFromEdge = Math.max(
-      0,
-      Math.min(hx - Math.abs(lx), hy - Math.abs(ly)),
-    );
-    const profH = evalProfileHeightMm(rings, distFromEdge);
-    resultLocal.push({ x: lx, y: ly, z: zBack + profH });
-  }
-
-  return resultLocal.map((lp) => boxLocalToWorld(box, lp.x, lp.y, lp.z));
+  plans.sort((a, b) => a.sortDist - b.sortDist);
+  return plans;
 }
 

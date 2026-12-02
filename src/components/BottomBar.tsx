@@ -2,8 +2,6 @@ import React from 'react';
 import {
   Camera,
   Crosshair,
-  Eye,
-  EyeOff,
   LocateFixed,
   MousePointerClick,
   RotateCcw,
@@ -33,8 +31,6 @@ interface BottomBarProps {
   collidingCount: number;
   section: SectionConfig;
   savedSectionCount: number;
-  showDimensions: boolean;
-  onToggleShowDimensions: () => void;
   onToggleSectionEnabled: (enabled: boolean) => void;
   onUpdateSection: (patch: Partial<SectionConfig>) => void;
   onAlignSectionToCamera: () => void;
@@ -58,8 +54,8 @@ const RENDER_MODE_LABELS: Record<RenderMode, string> = {
   'hidden-line': 'Набросок',
   color: 'Цвет',
   'color-contours': 'Цвет + Контуры',
-  textured: 'Текстура + Контуры',
-  translucent: 'Полупрозрачность',
+  textured: 'Текстуры с линиями',
+  translucent: 'Прозрачный',
   realistic: 'Фотореализм',
 };
 
@@ -83,8 +79,6 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   collidingCount,
   section,
   savedSectionCount,
-  showDimensions,
-  onToggleShowDimensions,
   onToggleSectionEnabled,
   onUpdateSection,
   onAlignSectionToCamera,
@@ -374,28 +368,6 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             />
             <span>Разрез видов</span>
           </label>
-
-          <button
-            type="button"
-            onClick={onToggleShowDimensions}
-            title={
-              showDimensions
-                ? 'Скрыть все размеры в 3D и проекциях'
-                : 'Показать размеры в 3D и проекциях'
-            }
-            className={`ml-1 flex items-center gap-1 rounded border px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
-              showDimensions
-                ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-200/70'
-                : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-            }`}
-          >
-            {showDimensions ? (
-              <EyeOff className="h-3.5 w-3.5 text-slate-500" />
-            ) : (
-              <Eye className="h-3.5 w-3.5 text-amber-600" />
-            )}
-            <span>{showDimensions ? 'Скрыть размеры' : 'Показать размеры'}</span>
-          </button>
         </div>
 
         {/* Status Readout */}
