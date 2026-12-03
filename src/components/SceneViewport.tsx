@@ -45,11 +45,16 @@ import {
   CameraEffectPreset,
   NarrationDetailStyle,
   RecordedCueCategory,
+  ScenarioCameraAnchor,
+  ScenarioPlaybackProgress,
+  ScenarioScriptV1,
+  ScenarioTransitionState,
 } from '../types/recording';
 import {
   KitchenScenario2Director,
   Scenario2DecorPatch,
 } from '../three/kitchenScenarioChoreographer';
+import { JsonScenarioDirector } from '../three/jsonScenarioDirector';
 import {
   applyAssemblyPhaseFrame,
   AssemblyHardwareVisuals,
@@ -117,6 +122,8 @@ export interface SceneViewportHandle {
     },
   ) => Promise<boolean>;
   clearAssemblyState: () => void;
+  captureCurrentCameraPose: () => Omit<ScenarioCameraAnchor, 'id' | 'label'> | null;
+  previewCameraAnchor: (anchor: ScenarioCameraAnchor) => void;
   runKitchenScenario2: (
     modules: SceneModule[],
     callbacks: {
@@ -138,6 +145,33 @@ export interface SceneViewportHandle {
       isPaused: () => boolean;
       detailStyle: () => NarrationDetailStyle;
     },
+  ) => Promise<boolean>;
+  runJsonScenario: (
+    script: ScenarioScriptV1,
+    modules: SceneModule[],
+    selectedId: string | null,
+    callbacks: {
+      onCue: (
+        title: string,
+        phraseDetailed: string,
+        phraseConcise: string,
+        category: RecordedCueCategory,
+        speak: boolean,
+      ) => void;
+      onSfx: (sfx: AssemblySfxKind, variant?: number) => void;
+      onProgress?: (progress: ScenarioPlaybackProgress) => void;
+      onSetRenderMode: (mode: RenderMode) => void;
+      onSetLighting: (patch: Partial<SceneVisualizationSettings>) => void;
+      onUpdateModulesBatch: (nextModules: SceneModule[], stallRender?: boolean) => void;
+      onRestoreVisuals: () => void;
+      onFadeOut: (alpha: number) => void;
+      onTransition?: (state: ScenarioTransitionState) => void;
+      onWaitForSpeechIdle: (timeoutMs?: number) => Promise<void>;
+      shouldAbort: () => boolean;
+      isPaused: () => boolean;
+      detailStyle: () => NarrationDetailStyle;
+    },
+    cameraAnchors?: ScenarioCameraAnchor[],
   ) => Promise<boolean>;
 }
 
@@ -293,7 +327,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
     const [webglError, setWebglError] = useState<string | null>(null);
     const [hoverState, setHoverState] = useState<'none' | 'grab' | 'crosshair'>('none');
     const [materialDropHint, setMaterialDropHint] = useState<string | null>(null);
-    const [scenario2FadeAlpha, setScenario2FadeAlpha] = useState(0);
+    const [scenarioTransition, setScenarioTransition] = useState<ScenarioTransitionState>({
+      effect: 'fade-black',
+      alpha: 0,
+      barsRatio: 0,
+    });
     const [dimDraftInfo, setDimDraftInfo] = useState<{
       step: 1 | 2 | 3;
       distMm?: number;
@@ -477,6 +515,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         targetR: number;
         curH: number;
         targetH: number;
+        curFov: number;
+        targetFov: number;
+        curRollDeg: number;
+        targetRollDeg: number;
+        damping: number;
       };
       stepAssemblyTick: (dt: number, nowMs: number) => boolean;
       startAssemblyForModule: (
@@ -497,8 +540,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         azimuthRad: number;
         radiusM: number;
         heightOffsetM: number;
+        fovDeg?: number;
+        rollDeg?: number;
+        damping?: number;
       }) => void;
       kitchenScenario2Director: KitchenScenario2Director | null;
+      jsonScenarioDirector: JsonScenarioDirector | null;
+      scenarioLightingOverride: Partial<SceneVisualizationSettings> | null;
     } | null>(null);
 
     useImperativeHandle(ref, () => ({
@@ -551,8 +599,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         const eng = engineRef.current;
         if (!eng) return;
         const now = performance.now();
+        eng.jsonScenarioDirector?.tick(now);
         eng.stepAssemblyTick(0.033, now);
         eng.controls.update();
+        if (eng.camOrbit.active && Math.abs(eng.camOrbit.curRollDeg) > 0.05) {
+          eng.activeCam.rotateZ(THREE.MathUtils.degToRad(eng.camOrbit.curRollDeg));
+        }
         eng.renderer.render(eng.scene, eng.activeCam);
       },
       setRecordingCameraEffect(effect: CameraEffectPreset, active: boolean) {
@@ -620,8 +672,65 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           eng.kitchenScenario2Director.dispose();
           eng.kitchenScenario2Director = null;
         }
-        setScenario2FadeAlpha(0);
+        if (eng?.jsonScenarioDirector) {
+          eng.scene.remove(eng.jsonScenarioDirector.root);
+          eng.jsonScenarioDirector.dispose();
+          eng.jsonScenarioDirector = null;
+        }
+        if (eng) {
+          eng.scenarioLightingOverride = null;
+        }
+        setScenarioTransition({ effect: 'fade-black', alpha: 0, barsRatio: 0 });
         eng?.clearAssembly();
+      },
+      captureCurrentCameraPose() {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const cam = eng.activeCam;
+        const tgt = eng.controls.target;
+        const dx = cam.position.x - tgt.x;
+        const dy = cam.position.y - tgt.y;
+        const dz = cam.position.z - tgt.z;
+        const radiusM = Math.max(0.22, Math.hypot(dx, dz));
+        const azimuthDeg = Math.round(THREE.MathUtils.radToDeg(Math.atan2(dx, dz)) * 10) / 10;
+        const fovDeg = Math.round((eng.activeCam === eng.perspCam ? eng.perspCam.fov : 42) * 10) / 10;
+        return {
+          lookX: Math.round(tgt.x * 1000) / 1000,
+          lookY: Math.round(tgt.y * 1000) / 1000,
+          lookZ: Math.round(tgt.z * 1000) / 1000,
+          azimuthDeg,
+          elevationM: Math.round(dy * 1000) / 1000,
+          radiusM: Math.round(radiusM * 1000) / 1000,
+          fovDeg,
+          rollDeg: 0,
+        };
+      },
+      previewCameraAnchor(anchor: ScenarioCameraAnchor) {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const azRad = THREE.MathUtils.degToRad(anchor.azimuthDeg);
+        const look = new THREE.Vector3(anchor.lookX, anchor.lookY, anchor.lookZ);
+        const pos = new THREE.Vector3(
+          anchor.lookX + Math.sin(azRad) * anchor.radiusM,
+          Math.max(0.08, anchor.lookY + anchor.elevationM),
+          anchor.lookZ + Math.cos(azRad) * anchor.radiusM,
+        );
+        if (eng.activeCam !== eng.perspCam) {
+          eng.perspCam.position.copy(eng.activeCam.position);
+          eng.activeCam = eng.perspCam;
+          eng.controls.object = eng.perspCam;
+          eng.controls.enableRotate = true;
+        }
+        if (Math.abs(eng.perspCam.fov - anchor.fovDeg) > 0.1) {
+          eng.perspCam.fov = anchor.fovDeg;
+          eng.perspCam.updateProjectionMatrix();
+        }
+        eng.camAnim.targetLook.copy(look);
+        eng.camAnim.targetPos.copy(pos);
+        eng.camAnim.active = true;
+        eng.recordingFx.pendulumBaseOffset.copy(pos).sub(look);
+        eng.recordingFx.pendulumElapsed = 0;
+        eng.requestRender();
       },
       runKitchenScenario2(modules, callbacks) {
         const eng = engineRef.current;
@@ -653,7 +762,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             },
             onRestoreVisuals: callbacks.onRestoreVisuals,
             onFadeOut: (alpha) => {
-              setScenario2FadeAlpha(alpha);
+              setScenarioTransition({ effect: 'fade-black', alpha, barsRatio: 0 });
               callbacks.onFadeOut(alpha);
             },
             onCameraTarget: (pose) => {
@@ -674,7 +783,103 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           if (eng.kitchenScenario2Director === director) {
             eng.kitchenScenario2Director = null;
           }
-          setScenario2FadeAlpha(0);
+          setScenarioTransition({ effect: 'fade-black', alpha: 0, barsRatio: 0 });
+          eng.requestRender();
+          return completed;
+        });
+      },
+      runJsonScenario(script, modules, selectedId, callbacks, cameraAnchors) {
+        const eng = engineRef.current;
+        if (!eng) return Promise.resolve(false);
+        if (eng.kitchenScenario2Director) {
+          eng.scene.remove(eng.kitchenScenario2Director.root);
+          eng.kitchenScenario2Director.dispose();
+          eng.kitchenScenario2Director = null;
+        }
+        if (eng.jsonScenarioDirector) {
+          eng.scene.remove(eng.jsonScenarioDirector.root);
+          eng.jsonScenarioDirector.dispose();
+          eng.jsonScenarioDirector = null;
+        }
+        const bounds = getRoomBounds(propsRef.current.room);
+        const roomCenter = {
+          x: (bounds.minX + bounds.maxX) * 0.5,
+          z: (bounds.minZ + bounds.maxZ) * 0.5,
+        };
+        const director = new JsonScenarioDirector(
+          script,
+          modules,
+          selectedId,
+          roomCenter,
+          eng.moduleMeshes,
+          eng.maxAnisotropy,
+          {
+            onCue: callbacks.onCue,
+            onSfx: callbacks.onSfx,
+            onProgress: callbacks.onProgress,
+            onSetRenderMode: callbacks.onSetRenderMode,
+            onSetLighting: callbacks.onSetLighting,
+            initialLighting: propsRef.current.visualizationSettings ?? DEFAULT_VISUALIZATION_SETTINGS,
+            onLightingFrame: (patch) => {
+              if (!patch) {
+                eng.scenarioLightingOverride = null;
+              } else {
+                eng.scenarioLightingOverride = {
+                  ...(eng.scenarioLightingOverride ?? {}),
+                  ...patch,
+                };
+              }
+              eng.requestRender();
+            },
+            onUpdateModulesBatch: (nextMods, stallRender) => {
+              callbacks.onUpdateModulesBatch(nextMods, stallRender);
+              window.setTimeout(() => director.rebindModuleGroups(), 75);
+            },
+            onRestoreVisuals: () => {
+              eng.scenarioLightingOverride = null;
+              callbacks.onRestoreVisuals();
+            },
+            onFadeOut: (alpha) => {
+              callbacks.onFadeOut(alpha);
+            },
+            onTransition: (st) => {
+              setScenarioTransition(st);
+              callbacks.onTransition?.(st);
+            },
+            onCameraTarget: (pose) => {
+              eng.setCamOrbitTarget(pose);
+            },
+            onWaitForSpeechIdle: callbacks.onWaitForSpeechIdle,
+            shouldAbort: callbacks.shouldAbort,
+            isPaused: callbacks.isPaused,
+            detailStyle: callbacks.detailStyle,
+          },
+          {
+            roomFeatures: propsRef.current.roomFeatures,
+            roomBounds: {
+              minX: bounds.minX * MM_TO_M,
+              maxX: bounds.maxX * MM_TO_M,
+              minZ: bounds.minZ * MM_TO_M,
+              maxZ: bounds.maxZ * MM_TO_M,
+              height: propsRef.current.room.height * MM_TO_M,
+            },
+            isSoftwareGl: eng.isSoftwareGl,
+            cameraAnchors,
+          },
+        );
+        eng.scene.add(director.root);
+        eng.jsonScenarioDirector = director;
+        eng.requestRender();
+
+        return director.start().then((completed) => {
+          eng.scene.remove(director.root);
+          director.dispose();
+          if (eng.jsonScenarioDirector === director) {
+            eng.jsonScenarioDirector = null;
+          }
+          eng.scenarioLightingOverride = null;
+          setScenarioTransition({ effect: 'fade-black', alpha: 0, barsRatio: 0 });
+          eng.clearAssembly();
           eng.requestRender();
           return completed;
         });
@@ -838,7 +1043,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       controls.dampingFactor = 0.09;
       controls.screenSpacePanning = true;
       controls.maxPolarAngle = Math.PI * 0.495;
-      controls.minDistance = 0.8;
+      controls.minDistance = 0.25;
       controls.maxDistance = 20;
 
       const roomGroup = new THREE.Group();
@@ -976,6 +1181,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         targetR: 2.2,
         curH: 0.9,
         targetH: 0.9,
+        curFov: 42,
+        targetFov: 42,
+        curRollDeg: 0,
+        targetRollDeg: 0,
+        damping: 5.4,
       };
 
       interface ActiveAssemblySession {
@@ -1003,6 +1213,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         azimuthRad: number;
         radiusM: number;
         heightOffsetM: number;
+        fovDeg?: number;
+        rollDeg?: number;
+        damping?: number;
       }) => {
         if (!camOrbit.active) {
           // Initialize smoothly from current perspective camera relative to target
@@ -1011,14 +1224,20 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const relY = perspCam.position.y - pose.lookY;
           camOrbit.curLook.copy(controls.target);
           camOrbit.curAz = Math.atan2(relX, relZ);
-          camOrbit.curR = Math.max(0.8, Math.hypot(relX, relZ));
+          camOrbit.curR = Math.max(0.25, Math.hypot(relX, relZ));
           camOrbit.curH = relY;
+          camOrbit.curFov = perspCam.fov;
+          camOrbit.curRollDeg = 0;
           camOrbit.active = true;
+          controls.minDistance = 0.22;
         }
         camOrbit.targetLook.set(pose.lookX, pose.lookY, pose.lookZ);
         camOrbit.targetAz = pose.azimuthRad;
         camOrbit.targetR = pose.radiusM;
         camOrbit.targetH = pose.heightOffsetM;
+        camOrbit.targetFov = pose.fovDeg ?? 42;
+        camOrbit.targetRollDeg = pose.rollDeg ?? 0;
+        camOrbit.damping = pose.damping ?? 5.4;
       };
 
       const clearAssembly = () => {
@@ -1041,6 +1260,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         assemblyHw.hideAllFasteners();
         assemblyHw.root.visible = false;
         camOrbit.active = false;
+        camOrbit.curRollDeg = 0;
+        camOrbit.targetRollDeg = 0;
+        camOrbit.curFov = 42;
+        camOrbit.targetFov = 42;
+        controls.minDistance = 0.25;
+        if (Math.abs(perspCam.fov - 42) > 0.05) {
+          perspCam.fov = 42;
+          perspCam.updateProjectionMatrix();
+        }
         requestRender();
       };
 
@@ -1120,7 +1348,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             eng.controls.object = eng.perspCam;
             eng.controls.enableRotate = true;
           }
-          const k = 5.4;
+          eng.controls.minDistance = 0.22;
+          const k = camOrbit.damping || 5.4;
           const alpha = 1 - Math.exp(-k * dt);
           const diffAz = Math.atan2(
             Math.sin(camOrbit.targetAz - camOrbit.curAz),
@@ -1129,11 +1358,18 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           camOrbit.curAz += diffAz * alpha;
           camOrbit.curR = THREE.MathUtils.lerp(camOrbit.curR, camOrbit.targetR, alpha);
           camOrbit.curH = THREE.MathUtils.lerp(camOrbit.curH, camOrbit.targetH, alpha);
+          camOrbit.curFov = THREE.MathUtils.lerp(camOrbit.curFov, camOrbit.targetFov, alpha);
+          camOrbit.curRollDeg = THREE.MathUtils.lerp(camOrbit.curRollDeg, camOrbit.targetRollDeg, alpha);
           camOrbit.curLook.lerp(camOrbit.targetLook, alpha);
+
+          if (Math.abs(eng.perspCam.fov - camOrbit.curFov) > 0.04) {
+            eng.perspCam.fov = camOrbit.curFov;
+            eng.perspCam.updateProjectionMatrix();
+          }
 
           eng.activeCam.position.set(
             camOrbit.curLook.x + Math.sin(camOrbit.curAz) * camOrbit.curR,
-            Math.max(0.2, camOrbit.curLook.y + camOrbit.curH),
+            Math.max(0.08, camOrbit.curLook.y + camOrbit.curH),
             camOrbit.curLook.z + Math.cos(camOrbit.curAz) * camOrbit.curR,
           );
           eng.controls.target.copy(camOrbit.curLook);
@@ -1280,10 +1516,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
       const _visColorA = new THREE.Color();
       const _visColorB = new THREE.Color();
+      const _visSunColor = new THREE.Color();
       const _visBacklightColor = new THREE.Color();
       const _visWindowColor = new THREE.Color();
       const _tmpVecA = new THREE.Vector3();
       const roomCenterState = { cx: 2.0, cz: 1.5, rh: 2.7, maxSpan: 5.0 };
+      let rakingCustomActive = false;
       let roomLightingScale = 1.0;
       const lampLensMats: THREE.MeshStandardMaterial[] = [];
       let softboxDiffuserMat: THREE.MeshStandardMaterial | null = null;
@@ -1331,12 +1569,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const dt = Math.min(0.05, clock.getDelta() || 0.016);
 
           // Step Showroom-derived 3D scene lighting rig + Backlight + Environment smoothly
-          const vis = propsRef.current.visualizationSettings ?? DEFAULT_VISUALIZATION_SETTINGS;
+          const baseVis = propsRef.current.visualizationSettings ?? DEFAULT_VISUALIZATION_SETTINGS;
+          const visOverride = eng.scenarioLightingOverride;
+          const vis = visOverride ? { ...baseVis, ...visOverride } : baseVis;
           const curRenderMode = propsRef.current.renderMode;
           const curCamMode = propsRef.current.cameraMode;
           const mult = vis.lightIntensity;
           const sunMult = vis.sunIntensity ?? 1.0;
           const kelvinColor = kelvinToColor(vis.colorTempK, _visColorA);
+          const sunColor = kelvinToColor(vis.sunColorTempK ?? vis.colorTempK, _visSunColor);
           const backlightColor = kelvinToColor(vis.backlightColorTempK, _visBacklightColor);
           const windowColor = kelvinToColor(vis.windowLightTempK, _visWindowColor);
 
@@ -1382,6 +1623,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             targetLensEmissive = Math.max(0.55, mult * 1.65);
           }
 
+          if (vis.rakingIntensity !== undefined) {
+            targetRaking = vis.rakingIntensity;
+          }
+          if (vis.rimIntensity !== undefined) {
+            targetRim = vis.rimIntensity;
+          }
+
           if (curRenderMode === 'wireframe') {
             targetBgHex = 0xeef1f6;
           }
@@ -1423,7 +1671,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             renderer.setSize(cw, ch, false);
           }
 
-          const lambdaLight = 10;
+          const lambdaLight = visOverride ? 22 : 10;
           if (isSoftwareGl) {
             visState.bg.setHex(targetBgHex);
             visState.envIntensity = targetEnv;
@@ -1475,11 +1723,31 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             roomCenterState.cz + Math.cos(sunAzRad) * Math.cos(sunElRad) * sunDist,
           );
           keyLight.intensity = visState.keyIntensity;
-          keyLight.color.copy(kelvinColor);
+          keyLight.color.copy(sunColor);
 
           centerSpot.intensity = visState.centerSpotIntensity;
           centerSpot.color.copy(kelvinColor);
 
+          if (vis.rakingAzimuthDeg !== undefined) {
+            rakingCustomActive = true;
+            const rakeAzRad = THREE.MathUtils.degToRad(vis.rakingAzimuthDeg);
+            const rakeDist = Math.max(3.6, roomCenterState.maxSpan * 0.88);
+            const aimY = Math.min(0.95, roomCenterState.rh * 0.36);
+            rakingLight.target.position.set(roomCenterState.cx, aimY, roomCenterState.cz);
+            rakingLight.target.updateMatrixWorld();
+            rakingLight.position.set(
+              roomCenterState.cx + Math.sin(rakeAzRad) * rakeDist,
+              Math.max(1.08, roomCenterState.rh * 0.48),
+              roomCenterState.cz + Math.cos(rakeAzRad) * rakeDist,
+            );
+          } else if (rakingCustomActive) {
+            rakingCustomActive = false;
+            rakingLight.position.set(
+              roomCenterState.cx + roomCenterState.maxSpan * 0.85 + 1.5,
+              Math.max(1.25, roomCenterState.rh * 0.52),
+              roomCenterState.cz + 0.55,
+            );
+          }
           rakingLight.intensity = visState.rakingIntensity;
           rakingLight.color.copy(kelvinColor);
 
@@ -1740,12 +2008,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             }
           }
 
-          const isScenario2Running = eng.kitchenScenario2Director?.tick(performance.now()) ?? false;
-          if (stepAssemblyTick(dt, performance.now()) || isScenario2Running) {
+          const nowPerf = performance.now();
+          const isScenario2Running = eng.kitchenScenario2Director?.tick(nowPerf) ?? false;
+          const isJsonScenarioRunning = eng.jsonScenarioDirector?.tick(nowPerf) ?? false;
+          if (stepAssemblyTick(dt, nowPerf) || isScenario2Running || isJsonScenarioRunning) {
             renderDirty = true;
           }
 
           eng.controls.update();
+          if (camOrbit.active && Math.abs(camOrbit.curRollDeg) > 0.05) {
+            eng.activeCam.rotateZ(THREE.MathUtils.degToRad(camOrbit.curRollDeg));
+          }
           renderer.render(scene, eng.activeCam);
 
           const done = () => {
@@ -2165,6 +2438,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               grp.rotation.set(0, THREE.MathUtils.degToRad(mod.rotationY), 0);
             }
           }
+        }
+        if (engineRef.current?.jsonScenarioDirector?.isActive()) {
+          engineRef.current.jsonScenarioDirector.rebindModuleGroups();
         }
 
         // Room Features (Doors, Windows, Communications)
@@ -3819,6 +4095,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         camOrbit,
         setCamOrbitTarget,
         kitchenScenario2Director: null,
+        jsonScenarioDirector: null,
+        scenarioLightingOverride: null,
         stepAssemblyTick,
         startAssemblyForModule,
         clearAssembly,
@@ -6540,11 +6818,73 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           </div>
         )}
 
-        {scenario2FadeAlpha > 0 && (
-          <div
-            className="pointer-events-none fixed inset-0 z-40 bg-slate-950 transition-opacity duration-75"
-            style={{ opacity: scenario2FadeAlpha }}
-          />
+        {scenarioTransition.barsRatio > 0.005 && (
+          <div className="pointer-events-none fixed inset-0 z-40">
+            <div
+              className="absolute top-0 left-0 right-0 bg-black"
+              style={{ height: `${(scenarioTransition.barsRatio * 11.5).toFixed(2)}%` }}
+            />
+            <div
+              className="absolute bottom-0 left-0 right-0 bg-black"
+              style={{ height: `${(scenarioTransition.barsRatio * 11.5).toFixed(2)}%` }}
+            />
+          </div>
+        )}
+
+        {scenarioTransition.alpha > 0.005 && (
+          <div className="pointer-events-none fixed inset-0 z-40">
+            {scenarioTransition.effect === 'fade-black' && (
+              <div
+                className="absolute inset-0 bg-slate-950"
+                style={{ opacity: scenarioTransition.alpha }}
+              />
+            )}
+            {scenarioTransition.effect === 'fade-white' && (
+              <div
+                className="absolute inset-0 bg-amber-50"
+                style={{ opacity: scenarioTransition.alpha }}
+              />
+            )}
+            {scenarioTransition.effect === 'flash-glint' && (
+              <div
+                className="absolute inset-0"
+                style={{
+                  opacity: scenarioTransition.alpha,
+                  background:
+                    'radial-gradient(circle at 52% 45%, rgba(255,252,235,0.96) 0%, rgba(255,241,196,0.58) 42%, rgba(255,235,180,0) 82%)',
+                }}
+              />
+            )}
+            {scenarioTransition.effect === 'iris' && (
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: `radial-gradient(circle at center, rgba(2,6,23,0) ${Math.max(
+                    0,
+                    (1 - scenarioTransition.alpha) * 76,
+                  ).toFixed(1)}%, rgba(2,6,23,${Math.min(
+                    1,
+                    scenarioTransition.alpha * 1.15,
+                  ).toFixed(3)}) ${Math.max(
+                    1,
+                    (1 - scenarioTransition.alpha) * 95,
+                  ).toFixed(1)}%)`,
+                }}
+              />
+            )}
+            {scenarioTransition.effect === 'curtain-wipe' && (
+              <>
+                <div
+                  className="absolute top-0 bottom-0 left-0 bg-slate-950"
+                  style={{ width: `${(scenarioTransition.alpha * 50.5).toFixed(2)}%` }}
+                />
+                <div
+                  className="absolute top-0 bottom-0 right-0 bg-slate-950"
+                  style={{ width: `${(scenarioTransition.alpha * 50.5).toFixed(2)}%` }}
+                />
+              </>
+            )}
+          </div>
         )}
       </div>
     );

@@ -8,6 +8,7 @@ import {
   RecordingMode,
   RecordingQuality,
   RecordingWorkspace,
+  ScenarioTransitionState,
   VoiceEngineMode,
 } from '../types/recording';
 import { playAssemblySoundOnContext } from './assemblySfx';
@@ -37,14 +38,20 @@ interface QueuedSpeechItem {
   cueStartSec: number;
 }
 
-function chooseSupportedMimeType(): string {
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
+function chooseSupportedMimeType(hasAudio: boolean): string {
+  const candidates = hasAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+      ]
+    : [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+      ];
   for (const c of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c)) {
       return c;
@@ -160,6 +167,7 @@ export class ProjectVideoRecorder {
 
   private audioCtx: AudioContext | null = null;
   private audioDest: MediaStreamAudioDestinationNode | null = null;
+  private keepAliveOsc: OscillatorNode | null = null;
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private activeAudioSource: AudioBufferSourceNode | null = null;
@@ -174,6 +182,11 @@ export class ProjectVideoRecorder {
   private renderStallActive = false;
   private isStopping = false;
   private fadeOutAlpha = 0;
+  private transitionState: ScenarioTransitionState = {
+    effect: 'fade-black',
+    alpha: 0,
+    barsRatio: 0,
+  };
   private drawInFlight = false;
   private lastDrawPerfMs = 0;
   private videoTrack: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
@@ -216,7 +229,18 @@ export class ProjectVideoRecorder {
   }
 
   public setFadeOutAlpha(alpha: number): void {
-    this.fadeOutAlpha = Math.max(0, Math.min(1, alpha));
+    const a = Math.max(0, Math.min(1, alpha));
+    this.fadeOutAlpha = a;
+    this.transitionState = { ...this.transitionState, effect: 'fade-black', alpha: a };
+  }
+
+  public setTransitionState(state: ScenarioTransitionState): void {
+    this.transitionState = {
+      effect: state.effect,
+      alpha: Math.max(0, Math.min(1, state.alpha)),
+      barsRatio: Math.max(0, Math.min(1, state.barsRatio)),
+    };
+    this.fadeOutAlpha = state.effect === 'fade-black' ? this.transitionState.alpha : 0;
   }
 
   public setRenderStall(active: boolean): void {
@@ -275,6 +299,7 @@ export class ProjectVideoRecorder {
     this.renderStallActive = false;
     this.isStopping = false;
     this.fadeOutAlpha = 0;
+    this.transitionState = { effect: 'fade-black', alpha: 0, barsRatio: 0 };
     this.drawInFlight = false;
     this.lastDrawPerfMs = 0;
     this.videoTrack = null;
@@ -310,9 +335,11 @@ export class ProjectVideoRecorder {
         keepOsc.connect(keepGain);
         keepGain.connect(this.audioDest);
         keepOsc.start();
+        this.keepAliveOsc = keepOsc;
       } catch {
         this.audioCtx = null;
         this.audioDest = null;
+        this.keepAliveOsc = null;
       }
     }
 
@@ -340,12 +367,13 @@ export class ProjectVideoRecorder {
     }
 
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
-    if (this.audioDest) {
-      tracks.push(...this.audioDest.stream.getAudioTracks());
+    const audioTracks = this.audioDest ? this.audioDest.stream.getAudioTracks() : [];
+    if (audioTracks.length > 0) {
+      tracks.push(...audioTracks);
     }
     this.stream = new MediaStream(tracks);
 
-    const mimeType = chooseSupportedMimeType();
+    const mimeType = chooseSupportedMimeType(audioTracks.length > 0);
     const videoBitsPerSecond = options.quality === '1080p' ? 6_500_000 : 3_500_000;
     this.mediaRecorder = new MediaRecorder(this.stream, {
       mimeType,
@@ -367,14 +395,15 @@ export class ProjectVideoRecorder {
     this.pausedAccumMs = 0;
     this.pauseStartMs = 0;
 
-    // Render initial frame before starting MediaRecorder
-    this.drawCompositeFrame();
+    // Render initial canvas frame, start MediaRecorder, and immediately push Frame #0 via requestFrame()
+    this.drawCompositeFrame(true);
     this.mediaRecorder.start(400);
+    this.drawCompositeFrame(true);
 
     // 30 FPS compositor loop (setInterval stays steady even during WebGL idle)
     this.timerId = window.setInterval(() => {
       if (!this.isPaused && !this.isStopping) {
-        this.drawCompositeFrame();
+        this.drawCompositeFrame(false);
       }
     }, 33);
 
@@ -641,6 +670,10 @@ export class ProjectVideoRecorder {
 
   public async stop(): Promise<CompletedRecording | null> {
     if (!this.mediaRecorder || !this.options) return null;
+    const recorder = this.mediaRecorder;
+    if (recorder.state === 'recording') {
+      this.drawCompositeFrame(true);
+    }
     this.isStopping = true;
     const savedMode = this.options.mode;
     const durationSec = this.getElapsedSec();
@@ -661,17 +694,34 @@ export class ProjectVideoRecorder {
       window.speechSynthesis.cancel();
     }
 
-    const recorder = this.mediaRecorder;
     const mimeType = recorder.mimeType || 'video/webm';
 
     const blob = await new Promise<Blob>((resolve) => {
-      recorder.onstop = () => {
+      let settled = false;
+      const finishStop = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
         resolve(new Blob(this.chunks, { type: mimeType }));
       };
+      const fallbackTimer = window.setTimeout(finishStop, 3000);
+      recorder.onstop = finishStop;
+
       if (recorder.state !== 'inactive') {
-        recorder.stop();
+        try {
+          if (recorder.state === 'recording') {
+            recorder.requestData();
+          }
+        } catch {
+          // ignore requestData errors on browsers that disallow it
+        }
+        try {
+          recorder.stop();
+        } catch {
+          finishStop();
+        }
       } else {
-        resolve(new Blob(this.chunks, { type: mimeType }));
+        finishStop();
       }
     });
 
@@ -695,6 +745,13 @@ export class ProjectVideoRecorder {
 
   private cleanupStreams(): void {
     this.mediaRecorder = null;
+    if (typeof document !== 'undefined' && this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    if (this.videoTrack) {
+      this.videoTrack = null;
+    }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -706,6 +763,15 @@ export class ProjectVideoRecorder {
     if (this.micSource) {
       this.micSource.disconnect();
       this.micSource = null;
+    }
+    if (this.keepAliveOsc) {
+      try {
+        this.keepAliveOsc.stop();
+        this.keepAliveOsc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.keepAliveOsc = null;
     }
     if (this.audioCtx) {
       this.audioCtx.close().catch(() => {});
@@ -756,131 +822,189 @@ export class ProjectVideoRecorder {
     img.src = url;
   }
 
-  private drawCompositeFrame(): void {
+  private drawCompositeFrame(force = false): void {
+    if (this.drawInFlight || this.isStopping) return;
+    if (!force && this.isPaused) return;
     const canvas = this.canvas;
     const ctx = this.ctx;
     const opts = this.options;
     if (!canvas || !ctx || !opts) return;
 
-    const W = canvas.width;
-    const H = canvas.height;
+    const nowPerf = performance.now();
+    if (!force && this.lastDrawPerfMs > 0 && nowPerf - this.lastDrawPerfMs < 20) {
+      return;
+    }
 
-    const sheetSvg = document.querySelector('svg[data-recorder-source="2d-sheet"]') as SVGSVGElement | null;
-    const modalCanvas = document.querySelector('canvas[data-recorder-source="modal-3d"]') as HTMLCanvasElement | null;
-    const mainCanvas = document.querySelector('canvas[data-recorder-source="3d"]') as HTMLCanvasElement | null;
+    this.drawInFlight = true;
+    try {
+      const W = canvas.width;
+      const H = canvas.height;
 
-    if (sheetSvg && sheetSvg.clientWidth > 0 && sheetSvg.clientHeight > 0) {
-      this.refreshSvgSnapshotIfNeeded(sheetSvg);
-      if (this.lastSvgImage) {
-        drawFittedImage(
-          ctx,
-          this.lastSvgImage,
-          this.lastSvgImage.naturalWidth || 1280,
-          this.lastSvgImage.naturalHeight || 900,
-          W,
-          H,
-          '#f1f5f9',
-        );
+      const sheetSvg = document.querySelector('svg[data-recorder-source="2d-sheet"]') as SVGSVGElement | null;
+      const modalCanvas = document.querySelector('canvas[data-recorder-source="modal-3d"]') as HTMLCanvasElement | null;
+      const mainCanvas = document.querySelector('canvas[data-recorder-source="3d"]') as HTMLCanvasElement | null;
+
+      if (sheetSvg && sheetSvg.clientWidth > 0 && sheetSvg.clientHeight > 0) {
+        this.refreshSvgSnapshotIfNeeded(sheetSvg);
+        if (this.lastSvgImage) {
+          drawFittedImage(
+            ctx,
+            this.lastSvgImage,
+            this.lastSvgImage.naturalWidth || 1280,
+            this.lastSvgImage.naturalHeight || 900,
+            W,
+            H,
+            '#f1f5f9',
+          );
+        } else {
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(0, 0, W, H);
+        }
+      } else if (modalCanvas && modalCanvas.width > 0 && modalCanvas.height > 0) {
+        (modalCanvas as unknown as { __pro100RenderNow?: () => void }).__pro100RenderNow?.();
+        drawFittedImage(ctx, modalCanvas, modalCanvas.width, modalCanvas.height, W, H, '#eef2f6');
+      } else if (mainCanvas && mainCanvas.width > 0 && mainCanvas.height > 0) {
+        this.callbacks.onBeforeFrame?.();
+        drawFittedImage(ctx, mainCanvas, mainCanvas.width, mainCanvas.height, W, H, '#eef1f6');
       } else {
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#eef1f6';
         ctx.fillRect(0, 0, W, H);
       }
-    } else if (modalCanvas && modalCanvas.width > 0 && modalCanvas.height > 0) {
-      (modalCanvas as unknown as { __pro100RenderNow?: () => void }).__pro100RenderNow?.();
-      drawFittedImage(ctx, modalCanvas, modalCanvas.width, modalCanvas.height, W, H, '#eef2f6');
-    } else if (mainCanvas && mainCanvas.width > 0 && mainCanvas.height > 0) {
-      this.callbacks.onBeforeFrame?.();
-      drawFittedImage(ctx, mainCanvas, mainCanvas.width, mainCanvas.height, W, H, '#eef1f6');
-    } else {
-      ctx.fillStyle = '#eef1f6';
-      ctx.fillRect(0, 0, W, H);
-    }
 
-    // Subtle cinematic letterbox framing when in cinematic showcase mode
-    if (opts.mode === 'cinematic') {
-      const barH = Math.round(H * 0.042);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-      ctx.fillRect(0, 0, W, barH);
-      ctx.fillRect(0, H - barH, W, barH);
-    }
-
-    // Expire subtitle smoothly
-    const now = performance.now();
-    if (this.activeCue && now > this.cueHideAtPerf) {
-      this.activeCue = null;
-      this.callbacks.onActiveCueChange?.(null);
-    }
-
-    const showCaptions =
-      opts.narrationOutput === 'voice-and-captions' || opts.narrationOutput === 'captions-only';
-
-    if (this.activeCue && (showCaptions || opts.showStepBanner)) {
-      const remainingMs = this.cueHideAtPerf - now;
-      const alpha = remainingMs < 350 ? Math.max(0, remainingMs / 350) : 1;
-      ctx.save();
-      ctx.globalAlpha = alpha;
-
-      const scale = W / 1280;
-
-      if (opts.showStepBanner && opts.mode !== 'cinematic') {
-        const badgeFont = `${Math.round(14 * scale)}px "Plus Jakarta Sans", sans-serif`;
-        ctx.font = `600 ${badgeFont}`;
-        const label = this.activeCue.title;
-        const padX = Math.round(14 * scale);
-        const boxW = ctx.measureText(label).width + padX * 2;
-        const boxH = Math.round(30 * scale);
-        const bx = Math.round(28 * scale);
-        const by = Math.round(24 * scale);
-
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-        drawRoundedRectPath(ctx, bx, by, boxW, boxH, 8 * scale);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = Math.max(1, scale);
-        ctx.stroke();
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.textBaseline = 'middle';
-        ctx.textAlign = 'left';
-        ctx.fillText(label, bx + padX, by + boxH * 0.5);
+      // Subtle cinematic letterbox framing when in cinematic showcase mode or scenario cinema-bars
+      if (opts.mode === 'cinematic') {
+        const barH = Math.round(H * 0.042);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fillRect(0, 0, W, barH);
+        ctx.fillRect(0, H - barH, W, barH);
+      } else if (this.transitionState.barsRatio > 0.004) {
+        const barH = Math.round(H * 0.115 * this.transitionState.barsRatio);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.98)';
+        ctx.fillRect(0, 0, W, barH);
+        ctx.fillRect(0, H - barH, W, barH);
       }
 
-      if (showCaptions) {
-        const fontSize = Math.round(23 * scale);
-        const lineHeight = Math.round(31 * scale);
-        ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-        const maxTextW = Math.round(W * 0.76);
-        const lines = wrapCanvasText(ctx, this.activeCue.phrase, maxTextW, 3);
+      // Scene transition overlays (burned directly into the recorded .webm video)
+      const tr = this.transitionState;
+      const trAlpha = Math.max(tr.alpha, tr.effect === 'fade-black' ? this.fadeOutAlpha : 0);
+      if (trAlpha > 0.004) {
+        ctx.save();
+        if (tr.effect === 'fade-black') {
+          ctx.fillStyle = `rgba(2, 6, 23, ${trAlpha})`;
+          ctx.fillRect(0, 0, W, H);
+        } else if (tr.effect === 'fade-white') {
+          ctx.fillStyle = `rgba(255, 251, 235, ${trAlpha})`;
+          ctx.fillRect(0, 0, W, H);
+        } else if (tr.effect === 'flash-glint') {
+          const r = Math.hypot(W, H) * 0.52;
+          const grad = ctx.createRadialGradient(W * 0.52, H * 0.45, 0, W * 0.52, H * 0.45, r);
+          grad.addColorStop(0, `rgba(255, 252, 235, ${0.96 * trAlpha})`);
+          grad.addColorStop(0.45, `rgba(255, 241, 196, ${0.55 * trAlpha})`);
+          grad.addColorStop(1, 'rgba(255, 235, 180, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, W, H);
+        } else if (tr.effect === 'iris') {
+          const maxR = Math.hypot(W, H) * 0.55;
+          const innerR = Math.max(0, (1 - trAlpha) * maxR);
+          const grad = ctx.createRadialGradient(W * 0.5, H * 0.5, innerR * 0.78, W * 0.5, H * 0.5, Math.max(4, innerR));
+          grad.addColorStop(0, 'rgba(2, 6, 23, 0)');
+          grad.addColorStop(1, `rgba(2, 6, 23, ${Math.min(1, trAlpha * 1.15)})`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, W, H);
+        } else if (tr.effect === 'curtain-wipe') {
+          const halfW = W * 0.505 * trAlpha;
+          ctx.fillStyle = '#020617';
+          ctx.fillRect(0, 0, halfW, H);
+          ctx.fillRect(W - halfW, 0, halfW, H);
+        }
+        ctx.restore();
+      }
 
-        let maxLineW = 0;
-        for (const l of lines) {
-          maxLineW = Math.max(maxLineW, ctx.measureText(l).width);
+      // Expire subtitle smoothly
+      const now = performance.now();
+      if (this.activeCue && now > this.cueHideAtPerf) {
+        this.activeCue = null;
+        this.callbacks.onActiveCueChange?.(null);
+      }
+
+      const showCaptions =
+        opts.narrationOutput === 'voice-and-captions' || opts.narrationOutput === 'captions-only';
+
+      if (this.activeCue && (showCaptions || opts.showStepBanner)) {
+        const remainingMs = this.cueHideAtPerf - now;
+        const alpha = remainingMs < 350 ? Math.max(0, remainingMs / 350) : 1;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        const scale = W / 1280;
+
+        if (opts.showStepBanner && opts.mode !== 'cinematic') {
+          const badgeFont = `${Math.round(14 * scale)}px "Plus Jakarta Sans", sans-serif`;
+          ctx.font = `600 ${badgeFont}`;
+          const label = this.activeCue.title;
+          const padX = Math.round(14 * scale);
+          const boxW = ctx.measureText(label).width + padX * 2;
+          const boxH = Math.round(30 * scale);
+          const bx = Math.round(28 * scale);
+          const by = Math.round(24 * scale);
+
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          drawRoundedRectPath(ctx, bx, by, boxW, boxH, 8 * scale);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.lineWidth = Math.max(1, scale);
+          ctx.stroke();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
+          ctx.fillText(label, bx + padX, by + boxH * 0.5);
         }
 
-        const padX = Math.round(24 * scale);
-        const padY = Math.round(14 * scale);
-        const boxW = Math.min(Math.round(W * 0.88), maxLineW + padX * 2);
-        const boxH = lines.length * lineHeight + padY * 2;
-        const bx = (W - boxW) * 0.5;
-        const bottomMargin = opts.mode === 'cinematic' ? Math.round(H * 0.068) : Math.round(32 * scale);
-        const by = H - bottomMargin - boxH;
+        if (showCaptions) {
+          const fontSize = Math.round(23 * scale);
+          const lineHeight = Math.round(31 * scale);
+          ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+          const maxTextW = Math.round(W * 0.76);
+          const lines = wrapCanvasText(ctx, this.activeCue.phrase, maxTextW, 3);
 
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-        drawRoundedRectPath(ctx, bx, by, boxW, boxH, 12 * scale);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.lineWidth = Math.max(1, scale);
-        ctx.stroke();
+          let maxLineW = 0;
+          for (const l of lines) {
+            maxLineW = Math.max(maxLineW, ctx.measureText(l).width);
+          }
 
-        ctx.fillStyle = '#ffffff';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        lines.forEach((line, idx) => {
-          ctx.fillText(line, W * 0.5, by + padY + lineHeight * (idx + 0.5));
-        });
+          const padX = Math.round(24 * scale);
+          const padY = Math.round(14 * scale);
+          const boxW = Math.min(Math.round(W * 0.88), maxLineW + padX * 2);
+          const boxH = lines.length * lineHeight + padY * 2;
+          const bx = (W - boxW) * 0.5;
+          const bottomMargin = opts.mode === 'cinematic' ? Math.round(H * 0.068) : Math.round(32 * scale);
+          const by = H - bottomMargin - boxH;
+
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+          drawRoundedRectPath(ctx, bx, by, boxW, boxH, 12 * scale);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+          ctx.lineWidth = Math.max(1, scale);
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          lines.forEach((line, idx) => {
+            ctx.fillText(line, W * 0.5, by + padY + lineHeight * (idx + 0.5));
+          });
+        }
+
+        ctx.restore();
       }
 
-      ctx.restore();
+      if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
+        this.videoTrack?.requestFrame?.();
+      }
+      this.lastDrawPerfMs = performance.now();
+    } finally {
+      this.drawInFlight = false;
     }
   }
 }

@@ -66,6 +66,8 @@ import {
   RecorderConfig,
   RecordingStatus,
   RecordingWorkspace,
+  ScenarioCameraAnchor,
+  ScenarioPlaybackProgress,
 } from './types/recording';
 import {
   describeCameraModeChanged,
@@ -87,6 +89,7 @@ import {
   describeSectionAction,
   describeAssemblySubstep,
 } from './utils/narrationScript';
+import { parseAndValidateScenarioJson } from './utils/scenarioDsl';
 import { ProjectVideoRecorder } from './utils/videoRecorderEngine';
 
 const AUTOSAVE_KEY = 'pro100_web_autosave_v1';
@@ -607,6 +610,60 @@ export default function App() {
     current: number;
     total: number;
   } | null>(null);
+  const [scenarioRawText, setScenarioRawText] = useState<string>('');
+  const scenarioValidation = useMemo(
+    () =>
+      parseAndValidateScenarioJson(
+        scenarioRawText,
+        modules,
+        selectedType === 'module' ? selectedId : null,
+      ),
+    [scenarioRawText, modules, selectedId, selectedType],
+  );
+  const [scenarioProgress, setScenarioProgress] =
+    useState<ScenarioPlaybackProgress | null>(null);
+  const handleChangeScenarioRawText = useCallback((nextText: string) => {
+    setScenarioRawText(nextText);
+    if (recordingStatusRef.current === 'idle') {
+      setScenarioProgress(null);
+      viewportRef.current?.clearAssemblyState();
+    }
+  }, []);
+  const [cameraAnchors, setCameraAnchors] = useState<ScenarioCameraAnchor[]>([]);
+  const handleCaptureCameraAnchor = useCallback(
+    (slotId?: number) => {
+      const pose = viewportRef.current?.captureCurrentCameraPose();
+      if (!pose) return;
+      setCameraAnchors((prev) => {
+        let targetId = slotId;
+        if (!targetId) {
+          const used = new Set(prev.map((a) => a.id));
+          targetId = 1;
+          while (used.has(targetId) && targetId < 9) targetId += 1;
+        }
+        const entry: ScenarioCameraAnchor = {
+          id: targetId,
+          label: `Ракурс ${targetId}`,
+          ...pose,
+        };
+        const next = [...prev.filter((a) => a.id !== targetId), entry].sort((a, b) => a.id - b.id);
+        setToast(
+          `Опорный ракурс #${targetId} сохранён (${pose.radiusM.toFixed(1)} м · FOV ${Math.round(pose.fovDeg)}°)`,
+        );
+        return next;
+      });
+    },
+    [],
+  );
+  const handlePreviewCameraAnchor = useCallback((anchor: ScenarioCameraAnchor) => {
+    viewportRef.current?.previewCameraAnchor(anchor);
+  }, []);
+  const handleDeleteCameraAnchor = useCallback((id: number) => {
+    setCameraAnchors((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+  const handleClearCameraAnchors = useCallback(() => {
+    setCameraAnchors([]);
+  }, []);
   const [completedRecording, setCompletedRecording] = useState<CompletedRecording | null>(null);
 
   const recorderRef = useRef<ProjectVideoRecorder | null>(null);
@@ -617,6 +674,7 @@ export default function App() {
     customDimensions: CustomDimension[];
     renderMode: RenderMode;
     cameraMode: CameraViewMode;
+    visualizationSettings: SceneVisualizationSettings;
   } | null>(null);
 
   const currentWorkspace: RecordingWorkspace = drawingModalOpen
@@ -2035,7 +2093,11 @@ export default function App() {
         showStepBanner: next.showStepBanner,
         sfxEnabled: next.sfxEnabled,
       });
-      if (recordingStatusRef.current === 'recording' && next.mode !== 'timelapse') {
+      if (
+        recordingStatusRef.current === 'recording' &&
+        next.mode !== 'timelapse' &&
+        next.mode !== 'scenario'
+      ) {
         viewportRef.current?.setRecordingCameraEffect(next.cameraEffect, true);
       }
       return next;
@@ -2049,9 +2111,11 @@ export default function App() {
     setRecordingStatus('finishing');
     viewportRef.current?.setRecordingCameraEffect('none', false);
     viewportRef.current?.clearAssemblyState();
+    recorderRef.current.setTransitionState({ effect: 'fade-black', alpha: 0, barsRatio: 0 });
     const result = await recorderRef.current.stop();
     recorderRef.current = null;
     setTimelapseProgress(null);
+    setScenarioProgress(null);
 
     const saved = preTimelapseStateRef.current;
     if (saved) {
@@ -2060,6 +2124,7 @@ export default function App() {
       setCustomDimensions(saved.customDimensions);
       setRenderMode(saved.renderMode);
       setCameraMode(saved.cameraMode);
+      setVisualizationSettings(saved.visualizationSettings);
       preTimelapseStateRef.current = null;
     }
 
@@ -2083,7 +2148,10 @@ export default function App() {
       setRecordingStatus('paused');
     } else if (recordingStatusRef.current === 'paused') {
       rec.resume();
-      if (recorderConfigRef.current.mode !== 'timelapse') {
+      if (
+        recorderConfigRef.current.mode !== 'timelapse' &&
+        recorderConfigRef.current.mode !== 'scenario'
+      ) {
         viewportRef.current?.setRecordingCameraEffect(recorderConfigRef.current.cameraEffect, true);
       }
       recordingStatusRef.current = 'recording';
@@ -2094,6 +2162,10 @@ export default function App() {
   const handleStartRecording = useCallback(async () => {
     if (recordingStatusRef.current !== 'idle') return;
     const cfg = recorderConfigRef.current;
+    if (cfg.mode === 'scenario' && (!scenarioValidation.valid || !scenarioValidation.script)) {
+      notify(scenarioValidation.errors[0] ?? 'Проверьте JSON сценария перед записью');
+      return;
+    }
     timelapseAbortRef.current = false;
 
     const recorder = new ProjectVideoRecorder({
@@ -2125,7 +2197,7 @@ export default function App() {
     setRecordingElapsedSec(0);
     setLiveCueCount(0);
     setRecorderPanelOpen(false);
-    if (cfg.mode !== 'timelapse') {
+    if (cfg.mode !== 'timelapse' && cfg.mode !== 'scenario') {
       viewportRef.current?.setRecordingCameraEffect(cfg.cameraEffect, true);
     } else {
       viewportRef.current?.setRecordingCameraEffect('none', false);
@@ -2153,6 +2225,102 @@ export default function App() {
       return;
     }
 
+    if (cfg.mode === 'scenario') {
+      const script = scenarioValidation.script!;
+      viewportRef.current?.clearAssemblyState();
+      recorder.setTransitionState({ effect: 'fade-black', alpha: 0, barsRatio: 0 });
+      preTimelapseStateRef.current = {
+        modules,
+        roomFeatures,
+        customDimensions,
+        renderMode,
+        cameraMode,
+        visualizationSettings,
+      };
+      setDrawingModalOpen(false);
+      setOpenedCardModuleId(null);
+      setInspectedTemplate(null);
+      setSelectedId(null);
+      setSelectedType(null);
+      if (cameraMode !== 'perspective' && cameraMode !== 'axonometry') {
+        setCameraMode('perspective');
+      }
+      setScenarioProgress({
+        current: 1,
+        total: script.steps.length,
+        stepLabel: script.title,
+      });
+
+      const getStatus = (): RecordingStatus => recordingStatusRef.current;
+      const completed = await viewportRef.current?.runJsonScenario(
+        script,
+        modules,
+        selectedType === 'module' ? selectedId : null,
+        {
+          onCue: (title, phraseDetailed, phraseConcise, category, speak) => {
+            const detail = recorderConfigRef.current.detailStyle;
+            const cue = recorder.pushCue(
+              title,
+              detail === 'detailed' ? phraseDetailed : phraseConcise,
+              category,
+              '3d',
+              speak,
+            );
+            if (cue) setLiveCueCount(recorder.getCues().length);
+          },
+          onSfx: (sfx, variant) => {
+            recorder.playAssemblySfx(sfx, variant);
+          },
+          onProgress: (progress) => {
+            setScenarioProgress(progress);
+          },
+          onSetRenderMode: (rm) => {
+            setRenderMode(rm);
+          },
+          onSetLighting: (patch) => {
+            setVisualizationSettings((prev) => mergeVisualizationSettings({ ...prev, ...patch }));
+          },
+          onUpdateModulesBatch: (nextMods, stallRender) => {
+            if (stallRender) recorder.setRenderStall(true);
+            setModules(nextMods);
+            if (stallRender) {
+              window.setTimeout(() => recorder.setRenderStall(false), 240);
+            }
+          },
+          onRestoreVisuals: () => {
+            const saved = preTimelapseStateRef.current;
+            if (saved) {
+              setModules(saved.modules);
+              setRoomFeatures(saved.roomFeatures);
+              setCustomDimensions(saved.customDimensions);
+              setRenderMode(saved.renderMode);
+              setCameraMode(saved.cameraMode);
+              setVisualizationSettings(saved.visualizationSettings);
+            }
+          },
+          onFadeOut: (alpha) => {
+            recorder.setFadeOutAlpha(alpha);
+          },
+          onTransition: (st) => {
+            recorder.setTransitionState(st);
+          },
+          onWaitForSpeechIdle: (timeoutMs) => recorder.waitForSpeechIdle(timeoutMs),
+          shouldAbort: () => {
+            const s = getStatus();
+            return timelapseAbortRef.current || (s !== 'recording' && s !== 'paused');
+          },
+          isPaused: () => getStatus() === 'paused',
+          detailStyle: () => recorderConfigRef.current.detailStyle,
+        },
+        cameraAnchors,
+      );
+
+      if (completed && !timelapseAbortRef.current && getStatus() !== 'idle') {
+        await handleStopRecording();
+      }
+      return;
+    }
+
     // Mode 3: Automatic Detailed Part-by-Part Assembly Timelapse
     if (cfg.timelapseScenario === 'kitchen-pro') {
       preTimelapseStateRef.current = {
@@ -2161,6 +2329,7 @@ export default function App() {
         customDimensions,
         renderMode,
         cameraMode,
+        visualizationSettings,
       };
       const waitMs = (ms: number) =>
         new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -2228,6 +2397,7 @@ export default function App() {
             setCustomDimensions(saved.customDimensions);
             setRenderMode(saved.renderMode);
             setCameraMode(saved.cameraMode);
+            setVisualizationSettings(saved.visualizationSettings);
           }
         },
         onFadeOut: (alpha) => {
@@ -2275,6 +2445,7 @@ export default function App() {
       customDimensions,
       renderMode,
       cameraMode,
+      visualizationSettings,
     };
 
     const waitMs = (ms: number) =>
@@ -2389,6 +2560,10 @@ export default function App() {
     customDimensions,
     renderMode,
     cameraMode,
+    visualizationSettings,
+    scenarioValidation,
+    selectedId,
+    selectedType,
     notify,
     handleStopRecording,
   ]);
@@ -2424,6 +2599,25 @@ export default function App() {
       }
 
       const modKey = e.ctrlKey || e.metaKey;
+
+      if (
+        !e.repeat &&
+        !modKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        recorderPanelOpen &&
+        recorderConfigRef.current.mode === 'scenario' &&
+        recordingStatusRef.current === 'idle' &&
+        !visualizationModalOpen &&
+        !moveDialogOpen
+      ) {
+        const digitMatch = /^Digit([1-9])$/.exec(e.code) || /^([1-9])$/.exec(e.key);
+        if (digitMatch) {
+          e.preventDefault();
+          handleCaptureCameraAnchor(Number(digitMatch[1]));
+          return;
+        }
+      }
 
       if (
         !e.repeat &&
@@ -2575,6 +2769,8 @@ export default function App() {
     showroomModalOpen,
     visualizationModalOpen,
     moveDialogOpen,
+    recorderPanelOpen,
+    handleCaptureCameraAnchor,
     roomModalOpen,
     costModalOpen,
     openedCardModuleId,
@@ -3134,9 +3330,23 @@ export default function App() {
         elapsedSec={recordingElapsedSec}
         liveCue={liveCue}
         liveCueCount={liveCueCount}
+        modules={modules}
         moduleCount={modules.length}
+        room={room}
+        roomFeatures={roomFeatures}
+        cameraAnchors={cameraAnchors}
+        onCaptureAnchor={handleCaptureCameraAnchor}
+        onPreviewAnchor={handlePreviewCameraAnchor}
+        onDeleteAnchor={handleDeleteCameraAnchor}
+        onClearAnchors={handleClearCameraAnchors}
         projectName={projectName}
+        renderMode={renderMode}
+        luminaireType={visualizationSettings.luminaireType}
         timelapseProgress={timelapseProgress}
+        scenarioProgress={scenarioProgress}
+        scenarioRawText={scenarioRawText}
+        onChangeScenarioRawText={handleChangeScenarioRawText}
+        scenarioValidation={scenarioValidation}
         completedRecording={completedRecording}
         onStartRecording={handleStartRecording}
         onPauseResume={handlePauseResumeRecording}

@@ -618,6 +618,10 @@ export interface SceneVisualizationSettings {
   sunIntensity: number;
   sunAzimuthDeg: number;
   sunElevationDeg: number;
+  sunColorTempK?: number;
+  rakingIntensity?: number;
+  rakingAzimuthDeg?: number;
+  rimIntensity?: number;
   shadowSoftness: number;
   antialiasScale: number;
 }

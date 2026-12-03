@@ -37,6 +37,9 @@ export interface CameraOrbitPose {
   azimuthRad: number; // 0 = +Z front, +PI/2 = +X right, PI = -Z back, -PI/2 = -X left
   radiusM: number;
   heightOffsetM: number;
+  fovDeg?: number;
+  rollDeg?: number;
+  damping?: number;
 }
 
 export interface ModuleAssemblyPlan {

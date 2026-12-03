@@ -102,11 +102,23 @@ export function mergeVisualizationSettings(
     windowLightTempK: Math.round(
       clamp(saved.windowLightTempK, DEFAULT_VISUALIZATION_SETTINGS.windowLightTempK, 2700, 7500),
     ),
-    sunIntensity: clamp(saved.sunIntensity, DEFAULT_VISUALIZATION_SETTINGS.sunIntensity, 0, 2.0),
+    sunIntensity: clamp(saved.sunIntensity, DEFAULT_VISUALIZATION_SETTINGS.sunIntensity, 0, 3.8),
     sunAzimuthDeg: Math.round(clamp(saved.sunAzimuthDeg, DEFAULT_VISUALIZATION_SETTINGS.sunAzimuthDeg, 0, 360)),
     sunElevationDeg: Math.round(
       clamp(saved.sunElevationDeg, DEFAULT_VISUALIZATION_SETTINGS.sunElevationDeg, 5, 85),
     ),
+    ...(typeof saved.sunColorTempK === 'number'
+      ? { sunColorTempK: Math.round(clamp(saved.sunColorTempK, 4500, 1800, 7500)) }
+      : {}),
+    ...(typeof saved.rakingIntensity === 'number'
+      ? { rakingIntensity: clamp(saved.rakingIntensity, 0.38, 0, 4.5) }
+      : {}),
+    ...(typeof saved.rakingAzimuthDeg === 'number'
+      ? { rakingAzimuthDeg: clamp(saved.rakingAzimuthDeg, 72, -180, 180) }
+      : {}),
+    ...(typeof saved.rimIntensity === 'number'
+      ? { rimIntensity: clamp(saved.rimIntensity, 0.44, 0, 2.5) }
+      : {}),
     shadowSoftness: clamp(saved.shadowSoftness, DEFAULT_VISUALIZATION_SETTINGS.shadowSoftness, 1, 5),
     antialiasScale: clamp(saved.antialiasScale, DEFAULT_VISUALIZATION_SETTINGS.antialiasScale, 1, 2),
   };
