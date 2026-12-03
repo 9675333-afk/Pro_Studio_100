@@ -13,6 +13,8 @@ import {
   FolderOpen,
   Grid3x3,
   Layers,
+  Lightbulb,
+  Link2,
   Magnet,
   Move,
   Palette,
@@ -53,6 +55,8 @@ interface TopToolbarProps {
   onToggleCollisionDetection: () => void;
   blockCollisions: boolean;
   onToggleBlockCollisions: () => void;
+  moduleInteraction: boolean;
+  onToggleModuleInteraction: () => void;
   verticalDragMode: boolean;
   onToggleVerticalDragMode: () => void;
   showGrid: boolean;
@@ -65,6 +69,8 @@ interface TopToolbarProps {
   onToggleDimensionTool: (active?: boolean) => void;
   renderMode: RenderMode;
   onChangeRenderMode: (mode: RenderMode) => void;
+  visualizationOpen: boolean;
+  onToggleVisualization: () => void;
   hasSelection: boolean;
   onRotateSelected: (deltaDeg: number) => void;
   onOpenMoveDialog: () => void;
@@ -156,6 +162,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleCollisionDetection,
   blockCollisions,
   onToggleBlockCollisions,
+  moduleInteraction,
+  onToggleModuleInteraction,
   verticalDragMode,
   onToggleVerticalDragMode,
   showGrid,
@@ -168,6 +176,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleDimensionTool,
   renderMode,
   onChangeRenderMode,
+  visualizationOpen,
+  onToggleVisualization,
   hasSelection,
   onRotateSelected,
   onOpenMoveDialog,
@@ -323,6 +333,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           })}
         </div>
 
+        <button
+          type="button"
+          onClick={onToggleVisualization}
+          title="Настройка визуализации 3D-сцены (типы светильников, яркость, Кельвины, тени)"
+          className={`flex items-center gap-1 rounded-md border px-2 py-1.5 font-medium whitespace-nowrap transition-colors shrink-0 ${
+            visualizationOpen
+              ? 'border-slate-700 bg-slate-900 text-teal-300 shadow-xs'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Lightbulb className={`h-3.5 w-3.5 ${visualizationOpen ? 'text-teal-400' : 'text-amber-500'}`} />
+          <span className="hidden xl:inline">Визуализация</span>
+        </button>
+
         {/* Grid step selector */}
         <div className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 shrink-0">
           {([10, 50, 100, 0] as GridStepMm[]).map((step) => (
@@ -379,7 +403,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           }}
           title={
             blockCollisions
-              ? 'Блокировка пересечений включена (Shift отключает при перетаскивании)'
+              ? 'Коллизии заблокированы (проход сквозь соседа: ЛКМ + Shift)'
               : collisionDetection
                 ? 'Подсветка коллизий включена (нажмите чтобы блокировать наложение)'
                 : 'Детекция коллизий выключена'
@@ -393,6 +417,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           }`}
         >
           <ShieldAlert className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleModuleInteraction}
+          title={
+            moduleInteraction
+              ? 'Взаимодействие модулей ВКЛ: изменение габаритов корректирует соседние модули'
+              : 'Взаимодействие модулей ВЫКЛ: габариты каждого модуля меняются независимо'
+          }
+          className={`flex items-center gap-1 rounded-md px-1.5 py-1.5 font-medium whitespace-nowrap transition-colors ${
+            moduleInteraction
+              ? 'bg-teal-50 text-teal-700 border border-teal-300 shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 border border-transparent'
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          <span className="hidden 2xl:inline">Связь</span>
         </button>
 
         <button

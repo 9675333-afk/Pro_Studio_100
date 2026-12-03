@@ -25,11 +25,23 @@ const strongEdgeLineMat = patchMaterialForSection(
   }),
 );
 
-const wireframeEdgeMat = patchMaterialForSection(
+const wireframeVisibleEdgeMat = patchMaterialForSection(
   new THREE.LineBasicMaterial({
-    color: 0x1e293b,
+    color: 0x0f172a,
+    depthTest: true,
+    depthFunc: THREE.LessEqualDepth,
+    depthWrite: false,
+  }),
+);
+
+const wireframeHiddenEdgeMat = patchMaterialForSection(
+  new THREE.LineBasicMaterial({
+    color: 0x475569,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.2,
+    depthTest: true,
+    depthFunc: THREE.GreaterDepth,
+    depthWrite: false,
   }),
 );
 
@@ -41,12 +53,14 @@ const hiddenLineWhiteMat = patchMaterialForSection(
   }),
 );
 
-const wireframeHitMat = patchMaterialForSection(
+const wireframeDepthMat = patchMaterialForSection(
   new THREE.MeshBasicMaterial({
-    color: 0x93c5fd,
-    transparent: true,
-    opacity: 0.03,
-    depthWrite: false,
+    color: 0xeef1f6,
+    colorWrite: false,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   }),
 );
 
@@ -109,13 +123,61 @@ function resolveMaterialForMode(
   renderMode: RenderMode,
   roleKey: string,
 ): THREE.Material {
-  if (renderMode === 'wireframe') return wireframeHitMat;
+  if (renderMode === 'wireframe') return wireframeDepthMat;
   if (renderMode === 'sketch' || renderMode === 'hidden-line') return hiddenLineWhiteMat;
   if (renderMode === 'color' || renderMode === 'color-contours') {
     return getColorVariant(baseMat, roleKey);
   }
   if (renderMode === 'translucent') return getTranslucentVariant(baseMat, roleKey);
   return baseMat;
+}
+
+function attachModeEdges(
+  mesh: THREE.Mesh,
+  geo: THREE.BufferGeometry,
+  thresholdDeg: number,
+  renderMode: RenderMode,
+  withEdges: boolean,
+): void {
+  if (renderMode === 'wireframe') {
+    mesh.renderOrder = 0;
+    const edges = new THREE.EdgesGeometry(geo, thresholdDeg);
+    const hiddenLine = new THREE.LineSegments(edges, wireframeHiddenEdgeMat);
+    hiddenLine.raycast = noopRaycast;
+    hiddenLine.renderOrder = 1;
+    hiddenLine.userData.isEdgeLine = true;
+    hiddenLine.userData.isSharedGeo = true;
+
+    const visibleLine = new THREE.LineSegments(edges, wireframeVisibleEdgeMat);
+    visibleLine.raycast = noopRaycast;
+    visibleLine.renderOrder = 2;
+    visibleLine.userData.isEdgeLine = true;
+
+    mesh.add(hiddenLine, visibleLine);
+    return;
+  }
+
+  const showEdges =
+    renderMode === 'color-contours' ||
+    renderMode === 'translucent' ||
+    ((renderMode === 'sketch' || renderMode === 'hidden-line' || renderMode === 'textured') &&
+      withEdges);
+
+  if (!showEdges) return;
+
+  const edges = new THREE.EdgesGeometry(geo, thresholdDeg);
+  const edgeMat =
+    renderMode === 'color-contours' ||
+    renderMode === 'translucent' ||
+    renderMode === 'textured' ||
+    renderMode === 'sketch' ||
+    renderMode === 'hidden-line'
+      ? strongEdgeLineMat
+      : sharedEdgeLineMat;
+  const line = new THREE.LineSegments(edges, edgeMat);
+  line.raycast = noopRaycast;
+  line.userData.isEdgeLine = true;
+  mesh.add(line);
 }
 
 function addPartBox(
@@ -141,25 +203,7 @@ function addPartBox(
   mesh.castShadow = renderMode !== 'wireframe' && renderMode !== 'translucent';
   mesh.receiveShadow = renderMode !== 'wireframe';
 
-  const showEdges =
-    renderMode === 'wireframe' ||
-    renderMode === 'color-contours' ||
-    renderMode === 'translucent' ||
-    (renderMode === 'textured' && withEdges);
-
-  if (showEdges) {
-    const edges = new THREE.EdgesGeometry(geo, 22);
-    const edgeMat =
-      renderMode === 'wireframe'
-        ? wireframeEdgeMat
-        : renderMode === 'color-contours' || renderMode === 'translucent' || renderMode === 'textured'
-          ? strongEdgeLineMat
-          : sharedEdgeLineMat;
-    const line = new THREE.LineSegments(edges, edgeMat);
-    line.raycast = noopRaycast;
-    line.userData.isEdgeLine = true;
-    mesh.add(line);
-  }
+  attachModeEdges(mesh, geo, 22, renderMode, withEdges);
 
   parent.add(mesh);
   return mesh;
@@ -300,25 +344,7 @@ function addMilledFrontPart(
   mesh.castShadow = renderMode !== 'wireframe' && renderMode !== 'translucent';
   mesh.receiveShadow = renderMode !== 'wireframe';
 
-  const showEdges =
-    renderMode === 'wireframe' ||
-    renderMode === 'color-contours' ||
-    renderMode === 'translucent' ||
-    (renderMode === 'textured' && withEdges);
-
-  if (showEdges) {
-    const edges = new THREE.EdgesGeometry(geo, 12);
-    const edgeMat =
-      renderMode === 'wireframe'
-        ? wireframeEdgeMat
-        : renderMode === 'color-contours' || renderMode === 'translucent' || renderMode === 'textured'
-          ? strongEdgeLineMat
-          : sharedEdgeLineMat;
-    const line = new THREE.LineSegments(edges, edgeMat);
-    line.raycast = noopRaycast;
-    line.userData.isEdgeLine = true;
-    mesh.add(line);
-  }
+  attachModeEdges(mesh, geo, 12, renderMode, withEdges);
 
   parent.add(mesh);
   return mesh;
@@ -377,6 +403,65 @@ function addBarHandle(
   parent.add(s1, s2);
 }
 
+function addBacklightStrip(
+  parent: THREE.Group,
+  widthMm: number,
+  xMm: number,
+  yMm: number,
+  zMm: number,
+  anchorLocalMm: { x: number; y: number; z: number },
+  aluMat: THREE.Material,
+  renderMode: RenderMode,
+): void {
+  parent.userData.backlightAnchorLocal = {
+    x: anchorLocalMm.x * MM_TO_M,
+    y: anchorLocalMm.y * MM_TO_M,
+    z: anchorLocalMm.z * MM_TO_M,
+  };
+  if (renderMode === 'wireframe') return;
+
+  const stripW = Math.max(80, widthMm - 48);
+  const channel = addPartBox(
+    parent,
+    stripW,
+    7,
+    12,
+    xMm,
+    yMm,
+    zMm,
+    aluMat,
+    'hardware',
+    renderMode,
+    'alu_led',
+    false,
+  );
+  channel.castShadow = false;
+  channel.receiveShadow = false;
+  channel.raycast = noopRaycast;
+
+  if (renderMode === 'textured' || renderMode === 'realistic') {
+    const diffuserGeo = getBoxGeo((stripW - 8) * MM_TO_M, 0.004, 0.0085);
+    const diffuserMat = patchMaterialForSection(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff8eb,
+        emissive: 0xffe4b5,
+        emissiveIntensity: 1.5,
+        roughness: 0.25,
+        metalness: 0.05,
+      }),
+    );
+    const diffuser = new THREE.Mesh(diffuserGeo, diffuserMat);
+    diffuser.position.set(xMm * MM_TO_M, (yMm - 2.5) * MM_TO_M, zMm * MM_TO_M);
+    diffuser.userData.partRole = 'hardware';
+    diffuser.userData.isBacklightStrip = true;
+    diffuser.userData.disposeMaterial = true;
+    diffuser.castShadow = false;
+    diffuser.receiveShadow = false;
+    diffuser.raycast = noopRaycast;
+    parent.add(diffuser);
+  }
+}
+
 /**
  * Builds a complete multi-part procedural 3D furniture assembly pivoted at bottom-center (0, 0, 0).
  */
@@ -414,6 +499,18 @@ export function buildFurnitureGroup(
     if (mod.kind === 'shelf-board') {
       addPartBox(group, 24, 18, 18, -W * 0.35, H / 2, -D / 2 + 10, aluMat, 'hardware', renderMode, 'alu', false);
       addPartBox(group, 24, 18, 18, W * 0.35, H / 2, -D / 2 + 10, aluMat, 'hardware', renderMode, 'alu', false);
+      if (mod.hasBacklight) {
+        addBacklightStrip(
+          group,
+          W,
+          0,
+          -3.5,
+          -D / 2 + 28,
+          { x: 0, y: -32, z: Math.min(40, D * 0.15) },
+          aluMat,
+          renderMode,
+        );
+      }
     }
     return group;
   }
@@ -763,6 +860,66 @@ export function buildFurnitureGroup(
     }
   }
 
+  if (mod.hasBacklight) {
+    const isWallUpper =
+      mod.kind === 'wall-cabinet' ||
+      mod.kind === 'wall-glass' ||
+      mod.kind === 'hood-cabinet' ||
+      (mod.y >= 900 && !mod.hasPlinth);
+
+    if (isWallUpper) {
+      addBacklightStrip(
+        group,
+        W,
+        0,
+        carcassBaseY - 3.5,
+        carcassCenterZ - carcassD / 2 + 65,
+        { x: 0, y: Math.max(-180, -mod.y * 0.15 - 35), z: carcassCenterZ + 35 },
+        aluMat,
+        renderMode,
+      );
+    } else if (mod.kind === 'open-shelf') {
+      const stripY = carcassBaseY + carcassH - t - 4;
+      const stripZ = carcassCenterZ + carcassD / 2 - 28;
+      addBacklightStrip(
+        group,
+        W - t * 2,
+        0,
+        stripY,
+        stripZ,
+        { x: 0, y: stripY - 65, z: carcassCenterZ + 45 },
+        aluMat,
+        renderMode,
+      );
+    } else if (H > 1100) {
+      const stripY = carcassBaseY + carcassH - t - 4;
+      const stripZ = carcassCenterZ + carcassD / 2 - 36;
+      addBacklightStrip(
+        group,
+        W - t * 2,
+        0,
+        stripY,
+        stripZ,
+        { x: 0, y: stripY - 90, z: carcassCenterZ + 65 },
+        aluMat,
+        renderMode,
+      );
+    } else {
+      const stripY = mod.hasPlinth ? plinthH - 3.5 : H - topThick - 4;
+      const stripZ = D / 2 - 28;
+      addBacklightStrip(
+        group,
+        W - 24,
+        0,
+        stripY,
+        stripZ,
+        { x: 0, y: Math.max(25, stripY - 12), z: stripZ + 48 },
+        aluMat,
+        renderMode,
+      );
+    }
+  }
+
   return group;
 }
 
@@ -798,8 +955,26 @@ export function buildRoomFeatureGroup(
     if (W >= 1000) {
       addPartBox(group, 52, H - frame * 2, D * 0.65, 0, H / 2, 0, whiteMat, 'body', renderMode, 'wframe');
     }
-    // Glass pane
-    addPartBox(group, W - frame * 2, H - frame * 2, 12, 0, H / 2, 0, glassMat, 'front', renderMode, 'wglass', false);
+    // Glass pane (isolated material in textured/realistic modes for dynamic daylight tint)
+    const isShadedWindow = renderMode === 'textured' || renderMode === 'realistic';
+    const paneMat = isShadedWindow
+      ? patchMaterialForSection(
+          new THREE.MeshPhysicalMaterial({
+            color: 0xdbeafe,
+            roughness: 0.08,
+            metalness: 0.04,
+            transparent: true,
+            opacity: 0.48,
+            emissive: 0xe0f2fe,
+            emissiveIntensity: 0.35,
+          }),
+        )
+      : glassMat;
+    const pane = addPartBox(group, W - frame * 2, H - frame * 2, 12, 0, H / 2, 0, paneMat, 'front', renderMode, 'wglass', false);
+    if (isShadedWindow) {
+      pane.userData.isWindowGlass = true;
+      pane.userData.disposeMaterial = true;
+    }
     // Window sill projecting forward
     addPartBox(group, W + 80, 34, D + 90, 0, 17, 35, whiteMat, 'top', renderMode, 'wsill');
     return group;

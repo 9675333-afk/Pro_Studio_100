@@ -3,6 +3,7 @@ import { FileSpreadsheet, RotateCcw, X } from 'lucide-react';
 import { MATERIALS, createDefaultPriceConfig } from '../data/materials';
 import { BOMResult, PriceConfig } from '../types/furniture';
 import { exportBOMtoCSV, formatCurrency } from '../utils/costCalculator';
+import { MathNumberInput } from './MathNumberInput';
 
 interface CostModalProps {
   open: boolean;
@@ -276,25 +277,23 @@ export const CostModal: React.FC<CostModalProps> = ({
                           />
                           <span className="truncate text-slate-700">{mat.name}</span>
                         </div>
-                        <input
-                          type="number"
+                        <MathNumberInput
                           min={0}
                           step={50}
                           value={priceConfig.materialPrices[mat.id] ?? mat.defaultPricePerSqm}
-                          onChange={(e) => updateMaterialPrice(mat.id, Number(e.target.value) || 0)}
+                          onCommit={(val) => updateMaterialPrice(mat.id, val)}
                           className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
                         />
                       </div>
                     ))}
                     <div className="flex items-center justify-between gap-2 text-xs border-t border-slate-100 pt-2">
                       <span className="text-slate-700">ХДФ 4 мм (задние стенки)</span>
-                      <input
-                        type="number"
+                      <MathNumberInput
                         min={0}
                         step={20}
                         value={priceConfig.hdfPricePerSqm}
-                        onChange={(e) => updateField('hdfPricePerSqm', Number(e.target.value) || 0)}
-                        className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs"
+                        onCommit={(val) => updateField('hdfPricePerSqm', val)}
+                        className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
                       />
                     </div>
                   </div>
@@ -321,13 +320,12 @@ export const CostModal: React.FC<CostModalProps> = ({
                       ).map(([field, label]) => (
                         <div key={field} className="flex items-center justify-between gap-2">
                           <span className="text-slate-700">{label}</span>
-                          <input
-                            type="number"
+                          <MathNumberInput
                             min={0}
                             step={10}
                             value={priceConfig[field]}
-                            onChange={(e) => updateField(field, Number(e.target.value) || 0)}
-                            className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900"
+                            onCommit={(val) => updateField(field, val)}
+                            className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
                           />
                         </div>
                       ))}
@@ -349,13 +347,13 @@ export const CostModal: React.FC<CostModalProps> = ({
                       ).map(([field, label]) => (
                         <div key={field} className="flex items-center justify-between gap-2">
                           <span className="text-slate-700">{label}</span>
-                          <input
-                            type="number"
+                          <MathNumberInput
                             min={0}
                             max={field.includes('Percent') ? 100 : 100000}
+                            step={1}
                             value={priceConfig[field]}
-                            onChange={(e) => updateField(field, Number(e.target.value) || 0)}
-                            className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900"
+                            onCommit={(val) => updateField(field, val)}
+                            className="w-24 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono-num text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
                           />
                         </div>
                       ))}

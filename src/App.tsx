@@ -4,11 +4,13 @@ import { CostModal } from './components/CostModal';
 import { DrawingSheetModal } from './components/DrawingSheetModal';
 import { FacadeShowroomModal } from './components/FacadeShowroomModal';
 import { LeftSidebar } from './components/LeftSidebar';
+import { ModuleCardModal } from './components/ModuleCardModal';
 import { MoveDialog } from './components/MoveDialog';
 import { RightSidebar } from './components/RightSidebar';
 import { RoomModal } from './components/RoomModal';
 import { SceneViewport, SceneViewportHandle } from './components/SceneViewport';
 import { TopToolbar } from './components/TopToolbar';
+import { VisualizationSettingsModal } from './components/VisualizationSettingsModal';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from './data/catalog';
 import { FACADE_PROFILE_MAP } from './data/facadeProfiles';
 import { MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
@@ -25,6 +27,7 @@ import {
   DrawingLineSettings,
   FrontStyle,
   GridStepMm,
+  ModuleTemplate,
   PriceConfig,
   ProjectData,
   RenderMode,
@@ -32,14 +35,24 @@ import {
   RoomFeature,
   SavedSection,
   SceneModule,
+  SceneVisualizationSettings,
   SectionConfig,
   SheetNodeState,
 } from './types/furniture';
 import { calculateBOM, exportBOMtoCSV } from './utils/costCalculator';
 import { mergeLineSettings } from './utils/drawingDefaults';
 import { getRoomBounds, snapToNearestWall } from './utils/roomGeometry';
+import {
+  DEFAULT_VISUALIZATION_SETTINGS,
+  mergeVisualizationSettings,
+} from './utils/sceneLighting';
 import { createDefaultSectionConfig } from './utils/sectionMath';
-import { findAllCollidingIds, getEffectiveFootprint, snapPosition } from './utils/snapEngine';
+import {
+  computeCoupledNeighborResize,
+  findAllCollidingIds,
+  getEffectiveFootprint,
+  snapPosition,
+} from './utils/snapEngine';
 import { playToolExitClick } from './utils/soundFx';
 
 const AUTOSAVE_KEY = 'pro100_web_autosave_v1';
@@ -337,6 +350,7 @@ function createInitialProject(): ProjectData {
             ? parsed.savedSections.filter((s) => s && s.id && s.section)
             : [],
           activeSection: sanitizeLoadedSection(parsed.activeSection, roomObj),
+          visualizationSettings: mergeVisualizationSettings(parsed.visualizationSettings),
           priceConfig: parsed.priceConfig
             ? {
                 ...defaultPrices,
@@ -362,6 +376,7 @@ function createInitialProject(): ProjectData {
     customDimensions: [],
     drawingDimensions: [],
     drawingCallouts: [],
+    visualizationSettings: { ...DEFAULT_VISUALIZATION_SETTINGS },
     priceConfig: createDefaultPriceConfig(),
   };
 }
@@ -394,7 +409,8 @@ export default function App() {
   const [gridStepMm, setGridStepMm] = useState<GridStepMm>(50);
   const [magneticSnap, setMagneticSnap] = useState(true);
   const [collisionDetection, setCollisionDetection] = useState(true);
-  const [blockCollisions, setBlockCollisions] = useState(false);
+  const [blockCollisions, setBlockCollisions] = useState(true);
+  const [moduleInteraction, setModuleInteraction] = useState(false);
   const [verticalDragMode, setVerticalDragMode] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const [showDimensions, setShowDimensions] = useState(true);
@@ -403,6 +419,12 @@ export default function App() {
 
   const [costModalOpen, setCostModalOpen] = useState(false);
   const [showroomModalOpen, setShowroomModalOpen] = useState(false);
+  const [visualizationModalOpen, setVisualizationModalOpen] = useState(false);
+  const [openedCardModuleId, setOpenedCardModuleId] = useState<string | null>(null);
+  const [inspectedTemplate, setInspectedTemplate] = useState<ModuleTemplate | null>(null);
+  const [visualizationSettings, setVisualizationSettings] = useState<SceneVisualizationSettings>(
+    () => mergeVisualizationSettings(initial.visualizationSettings),
+  );
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [drawingModalOpen, setDrawingModalOpen] = useState(false);
@@ -481,6 +503,7 @@ export default function App() {
           deletedSheetKeys,
           savedSections,
           activeSection: section,
+          visualizationSettings,
           priceConfig,
         };
         localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(data));
@@ -504,6 +527,7 @@ export default function App() {
     deletedSheetKeys,
     savedSections,
     section,
+    visualizationSettings,
     priceConfig,
   ]);
 
@@ -583,6 +607,18 @@ export default function App() {
   );
 
   const selectedEntity = selectedModule ?? selectedFeature;
+
+  const openedCardModule = useMemo(
+    () => (openedCardModuleId ? modules.find((m) => m.id === openedCardModuleId) ?? null : null),
+    [modules, openedCardModuleId],
+  );
+
+  const handleOpenModuleCard = useCallback((moduleId: string) => {
+    setSelectedId(moduleId);
+    setSelectedType('module');
+    setInspectedTemplate(null);
+    setOpenedCardModuleId(moduleId);
+  }, []);
 
   const collidingIds = useMemo(
     () => (collisionDetection ? findAllCollidingIds(modules) : new Set<string>()),
@@ -757,40 +793,53 @@ export default function App() {
 
   // Add module from template at specified or auto-snapped position
   const addModuleFromTemplate = useCallback(
-    (templateId: string, dropX?: number, dropY?: number, dropZ?: number) => {
+    (
+      templateId: string,
+      dropX?: number,
+      dropY?: number,
+      dropZ?: number,
+      overrides?: Partial<Omit<SceneModule, 'id' | 'templateId'>>,
+    ) => {
       const tpl = TEMPLATE_MAP[templateId];
       if (!tpl) return;
+
+      const effW = overrides?.w ?? tpl.defaultDims.w;
+      const effH = overrides?.h ?? tpl.defaultDims.h;
+      const effD = overrides?.d ?? tpl.defaultDims.d;
 
       const bounds = getRoomBounds(room);
       const rawX = dropX ?? Math.round((bounds.minX + bounds.maxX) / 2);
       const rawY = dropY ?? tpl.defaultY;
-      const rawZ = dropZ ?? Math.round(bounds.minZ + tpl.defaultDims.d / 2);
+      const rawZ = dropZ ?? Math.round(bounds.minZ + effD / 2);
 
       const candidate: SceneModule = {
         id: makeUniqueId('mod'),
         templateId: tpl.id,
-        name: tpl.name,
+        name: overrides?.name ?? tpl.name,
         kind: tpl.kind,
         x: rawX,
         y: rawY,
         z: rawZ,
-        w: tpl.defaultDims.w,
-        h: tpl.defaultDims.h,
-        d: tpl.defaultDims.d,
+        w: effW,
+        h: effH,
+        d: effD,
         rotationY: 0,
-        thickness: 16,
-        frontStyle: tpl.defaultFrontStyle ?? 'profile-classic',
-        bodyMaterialId: tpl.defaultBodyMaterialId,
-        frontMaterialId: tpl.defaultFrontMaterialId,
-        topMaterialId: tpl.defaultTopMaterialId,
-        doorCount: tpl.doorCount,
-        drawerCount: tpl.drawerCount,
-        shelfCount: tpl.shelfCount,
-        hasCountertop: tpl.hasCountertop,
-        hasPlinth: tpl.hasPlinth,
-        hasRod: tpl.hasRod,
-        hasSink: tpl.hasSink,
-        hasOven: tpl.hasOven,
+        thickness: overrides?.thickness ?? 16,
+        frontStyle: overrides?.frontStyle ?? tpl.defaultFrontStyle ?? 'profile-classic',
+        frontProfileId: overrides?.frontProfileId,
+        bodyMaterialId: overrides?.bodyMaterialId ?? tpl.defaultBodyMaterialId,
+        frontMaterialId: overrides?.frontMaterialId ?? tpl.defaultFrontMaterialId,
+        topMaterialId: overrides?.topMaterialId ?? tpl.defaultTopMaterialId,
+        doorCount: overrides?.doorCount ?? tpl.doorCount,
+        drawerCount: overrides?.drawerCount ?? tpl.drawerCount,
+        shelfCount: overrides?.shelfCount ?? tpl.shelfCount,
+        hasCountertop: overrides?.hasCountertop ?? tpl.hasCountertop,
+        hasPlinth: overrides?.hasPlinth ?? tpl.hasPlinth,
+        hasRod: overrides?.hasRod ?? tpl.hasRod,
+        hasSink: overrides?.hasSink ?? tpl.hasSink,
+        hasOven: overrides?.hasOven ?? tpl.hasOven,
+        hasBacklight: overrides?.hasBacklight ?? tpl.defaultBacklight ?? false,
+        notes: overrides?.notes ?? '',
         visible: true,
         locked: false,
       };
@@ -885,25 +934,60 @@ export default function App() {
   const handleUpdateModule = useCallback(
     (id: string, patch: Partial<SceneModule>, commitHistory = true) => {
       const bounds = getRoomBounds(room);
+      const clampMod = (m: SceneModule): SceneModule => {
+        const { effW, effD } = getEffectiveFootprint(m.w, m.d, m.rotationY);
+        return {
+          ...m,
+          x: Math.round(
+            Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, m.x)),
+          ),
+          z: Math.round(
+            Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, m.z)),
+          ),
+          y: Math.round(Math.max(0, Math.min(Math.max(0, room.height - m.h), m.y))),
+        };
+      };
       setModules((prev) => {
-        const next = prev.map((m) => {
-          if (m.id !== id) return m;
-          const merged = { ...m, ...patch };
-          const { effW, effD } = getEffectiveFootprint(merged.w, merged.d, merged.rotationY);
-          merged.x = Math.round(
-            Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, merged.x)),
-          );
-          merged.z = Math.round(
-            Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, merged.z)),
-          );
-          merged.y = Math.round(Math.max(0, Math.min(Math.max(0, room.height - merged.h), merged.y)));
-          return merged;
-        });
+        const oldMod = prev.find((m) => m.id === id);
+        if (!oldMod) return prev;
+        const merged = clampMod({ ...oldMod, ...patch });
+        let next: SceneModule[];
+        if (moduleInteraction) {
+          const coupled = computeCoupledNeighborResize(prev, id, oldMod, merged, room);
+          next = coupled ? coupled.modules : prev.map((m) => (m.id === id ? merged : m));
+        } else {
+          next = prev.map((m) => (m.id === id ? merged : m));
+        }
         if (commitHistory) pushHistory(room, next);
         return next;
       });
     },
-    [room, pushHistory],
+    [room, moduleInteraction, pushHistory],
+  );
+
+  const handleSwapModules = useCallback(
+    (
+      idA: string,
+      patchA: { x: number; y: number; z: number; rotationY: number },
+      idB: string,
+      patchB: { x: number; y: number; z: number; rotationY: number },
+    ) => {
+      const modA = modules.find((m) => m.id === idA);
+      const modB = modules.find((m) => m.id === idB);
+      setModules((prev) => {
+        const next = prev.map((m) => {
+          if (m.id === idA) return { ...m, ...patchA };
+          if (m.id === idB) return { ...m, ...patchB };
+          return m;
+        });
+        pushHistory(room, next);
+        return next;
+      });
+      if (modA && modB) {
+        notify(`Модули «${modA.name}» и «${modB.name}» поменялись местами`);
+      }
+    },
+    [modules, room, pushHistory, notify],
   );
 
   const handleUpdateFeature = useCallback(
@@ -1372,6 +1456,7 @@ export default function App() {
       deletedSheetKeys,
       savedSections,
       activeSection: section,
+      visualizationSettings,
       priceConfig,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -1400,6 +1485,7 @@ export default function App() {
     deletedSheetKeys,
     savedSections,
     section,
+    visualizationSettings,
     priceConfig,
     notify,
   ]);
@@ -1457,6 +1543,9 @@ export default function App() {
           setSavedSections(Array.isArray(parsed.savedSections) ? parsed.savedSections : []);
           const loadedSec = sanitizeLoadedSection(parsed.activeSection, parsed.room);
           if (loadedSec) setSection(loadedSec);
+          if (parsed.visualizationSettings) {
+            setVisualizationSettings(mergeVisualizationSettings(parsed.visualizationSettings));
+          }
           if (parsed.priceConfig) setPriceConfig(parsed.priceConfig);
           setSelectedId(parsed.modules[0]?.id ?? null);
           setSelectedType(parsed.modules[0] ? 'module' : null);
@@ -1480,7 +1569,25 @@ export default function App() {
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT';
       if (isEditingInput) return;
-      if (drawingModalOpen || showroomModalOpen || roomModalOpen || costModalOpen) return;
+      if (e.key === 'Escape' && (openedCardModuleId || inspectedTemplate)) {
+        if (showroomModalOpen) {
+          setShowroomModalOpen(false);
+          return;
+        }
+        setOpenedCardModuleId(null);
+        setInspectedTemplate(null);
+        return;
+      }
+      if (
+        drawingModalOpen ||
+        showroomModalOpen ||
+        roomModalOpen ||
+        costModalOpen ||
+        openedCardModuleId ||
+        inspectedTemplate
+      ) {
+        return;
+      }
 
       const modKey = e.ctrlKey || e.metaKey;
 
@@ -1566,6 +1673,10 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (visualizationModalOpen) {
+          setVisualizationModalOpen(false);
+          return;
+        }
         if (dimensionToolActive) {
           setDimensionToolActive(false);
           playToolExitClick();
@@ -1612,8 +1723,11 @@ export default function App() {
     dimensionToolActive,
     drawingModalOpen,
     showroomModalOpen,
+    visualizationModalOpen,
     roomModalOpen,
     costModalOpen,
+    openedCardModuleId,
+    inspectedTemplate,
     modules,
     room,
     gridStepMm,
@@ -1653,6 +1767,18 @@ export default function App() {
         onToggleCollisionDetection={() => setCollisionDetection((v) => !v)}
         blockCollisions={blockCollisions}
         onToggleBlockCollisions={() => setBlockCollisions((v) => !v)}
+        moduleInteraction={moduleInteraction}
+        onToggleModuleInteraction={() => {
+          setModuleInteraction((v) => {
+            const nextVal = !v;
+            notify(
+              nextVal
+                ? 'Взаимодействие модулей включено: габариты соседей подстраиваются'
+                : 'Взаимодействие модулей выключено: габариты меняются независимо',
+            );
+            return nextVal;
+          });
+        }}
         verticalDragMode={verticalDragMode}
         onToggleVerticalDragMode={() => setVerticalDragMode((v) => !v)}
         showGrid={showGrid}
@@ -1665,6 +1791,8 @@ export default function App() {
         onToggleDimensionTool={handleToggleDimensionTool}
         renderMode={renderMode}
         onChangeRenderMode={handleChangeRenderMode}
+        visualizationOpen={visualizationModalOpen}
+        onToggleVisualization={() => setVisualizationModalOpen((v) => !v)}
         hasSelection={Boolean(selectedEntity)}
         onRotateSelected={handleRotateSelected}
         onOpenMoveDialog={() => setMoveDialogOpen((v) => !v)}
@@ -1693,13 +1821,12 @@ export default function App() {
           selectedId={selectedId}
           selectedType={selectedType}
           room={room}
+          priceConfig={priceConfig}
           collidingIds={collidingIds}
           onSelectEntity={handleSelectEntity}
+          onOpenModuleCard={handleOpenModuleCard}
           onUpdateModule={handleUpdateModule}
           onUpdateFeature={handleUpdateFeature}
-          onApplyMaterialAll={handleApplyMaterialAll}
-          onApplyFrontStyleAll={handleApplyFrontStyleAll}
-          onOpenShowroom={() => setShowroomModalOpen(true)}
           onDeleteModule={handleDeleteModule}
           onDeleteFeature={handleDeleteFeature}
           onDeleteCustomDimension={handleDeleteCustomDimension}
@@ -1717,6 +1844,7 @@ export default function App() {
             cameraMode={cameraMode}
             renderMode={renderMode}
             onChangeRenderMode={handleChangeRenderMode}
+            visualizationSettings={visualizationSettings}
             gridStepMm={gridStepMm}
             magneticSnap={magneticSnap}
             collisionDetection={collisionDetection}
@@ -1735,8 +1863,10 @@ export default function App() {
             onUpdateSection={handleUpdateSection}
             onCaptureSectionSnapshot={handleCaptureSectionSnapshot}
             onSelectEntity={handleSelectEntity}
+            onOpenModuleCard={handleOpenModuleCard}
             onMoveModuleLive={handleMoveModuleLive}
             onMoveFeatureLive={handleMoveFeatureLive}
+            onSwapModules={handleSwapModules}
             onCommitHistory={commitCurrentToHistory}
             onDropTemplate={(tplId, x, y, z) => addModuleFromTemplate(tplId, x, y, z)}
             onDropFeature={(tplId, x, y, z, rotY) =>
@@ -1778,6 +1908,10 @@ export default function App() {
           )}
           priceConfig={priceConfig}
           onAddModule={(tplId) => addModuleFromTemplate(tplId)}
+          onInspectTemplate={(tpl) => {
+            setOpenedCardModuleId(null);
+            setInspectedTemplate(tpl);
+          }}
           onAddFeature={(tplId) => addFeatureFromTemplate(tplId)}
           onApplyMaterial={handleApplyMaterial}
           onApplyMilling={(profileId, applyToAll) => handleApplyMilling(profileId, applyToAll)}
@@ -1900,6 +2034,18 @@ export default function App() {
         onUpdateModule={handleUpdateModule}
         onDuplicateModule={handleDuplicateModule}
         onDeleteModule={handleDeleteModule}
+        moduleInteraction={moduleInteraction}
+        onToggleModuleInteraction={() => {
+          setModuleInteraction((v) => {
+            const nextVal = !v;
+            notify(
+              nextVal
+                ? 'Взаимодействие модулей включено: габариты соседей подстраиваются'
+                : 'Взаимодействие модулей выключено: габариты меняются независимо',
+            );
+            return nextVal;
+          });
+        }}
         dimToolMode={dimToolMode}
         onChangeDimToolMode={setDimToolMode}
         dimensionToolActive={dimensionToolActive}
@@ -1960,6 +2106,86 @@ export default function App() {
         priceConfig={priceConfig}
         onUpdatePriceConfig={setPriceConfig}
         onClose={() => setCostModalOpen(false)}
+      />
+
+      <VisualizationSettingsModal
+        open={visualizationModalOpen}
+        settings={visualizationSettings}
+        renderMode={renderMode}
+        selectedModule={selectedModule}
+        backlightCount={modules.filter((m) => m.hasBacklight).length}
+        windowCount={roomFeatures.filter((f) => f.kind === 'window' && f.visible).length}
+        onChange={(patch) => setVisualizationSettings((prev) => ({ ...prev, ...patch }))}
+        onReset={() => {
+          setVisualizationSettings({ ...DEFAULT_VISUALIZATION_SETTINGS });
+          notify('Настройки освещения и визуализации сброшены');
+        }}
+        onSwitchRenderMode={handleChangeRenderMode}
+        onToggleSelectedBacklight={() => {
+          if (!selectedModule) return;
+          handleUpdateModule(
+            selectedModule.id,
+            { hasBacklight: !selectedModule.hasBacklight },
+            true,
+          );
+        }}
+        onSetWallBacklights={(enabled) => {
+          const next = modules.map((m) => {
+            const isUpperOrShowcase =
+              m.kind === 'wall-cabinet' ||
+              m.kind === 'wall-glass' ||
+              m.kind === 'hood-cabinet' ||
+              m.kind === 'open-shelf' ||
+              m.kind === 'shelf-board' ||
+              (m.y >= 900 && !m.hasPlinth);
+            if (!enabled) return { ...m, hasBacklight: false };
+            return isUpperOrShowcase ? { ...m, hasBacklight: true } : m;
+          });
+          setModules(next);
+          pushHistory(room, next);
+          notify(
+            enabled
+              ? 'LED-подсветка включена на верхних и открытых модулях'
+              : 'LED-подсветка снята со всех модулей',
+          );
+        }}
+        onQuickAddWindow={() => addFeatureFromTemplate('rf-window-1400')}
+        onClose={() => setVisualizationModalOpen(false)}
+      />
+
+      <ModuleCardModal
+        open={Boolean(openedCardModule || inspectedTemplate)}
+        module={openedCardModule}
+        allModules={modules}
+        template={openedCardModule ? (TEMPLATE_MAP[openedCardModule.templateId] ?? null) : inspectedTemplate}
+        room={room}
+        priceConfig={priceConfig}
+        moduleInteraction={moduleInteraction}
+        onToggleModuleInteraction={() => {
+          setModuleInteraction((v) => {
+            const nextVal = !v;
+            notify(
+              nextVal
+                ? 'Взаимодействие модулей включено: габариты соседей подстраиваются'
+                : 'Взаимодействие модулей выключено: габариты меняются независимо',
+            );
+            return nextVal;
+          });
+        }}
+        onUpdateModule={handleUpdateModule}
+        onApplyMaterialAll={handleApplyMaterialAll}
+        onApplyMillingAll={(profileId) => handleApplyMilling(profileId, true)}
+        onDuplicateModule={handleDuplicateModule}
+        onDeleteModule={handleDeleteModule}
+        onOpenShowroom={() => setShowroomModalOpen(true)}
+        onAddCustomizedTemplate={(tplId, overrides) => {
+          addModuleFromTemplate(tplId, undefined, undefined, undefined, overrides);
+          notify('Модуль с выбранными параметрами добавлен в комнату');
+        }}
+        onClose={() => {
+          setOpenedCardModuleId(null);
+          setInspectedTemplate(null);
+        }}
       />
     </div>
   );

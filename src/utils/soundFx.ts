@@ -249,3 +249,66 @@ export function playToolExitClick(): void {
     // Ignore
   }
 }
+
+/**
+ * Мягкий эффект шуршания (фильтрованный тёплый шум без резких тонов)
+ * при плавном изменении габаритов модуля в карточке.
+ */
+export function playDimensionRustleSound(isGrowing: boolean): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const durationSec = isGrowing ? 0.38 : 0.34;
+    const sampleCount = Math.floor(ctx.sampleRate * durationSec);
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+
+    // Плавный розовый шум (без резкого белого шипения и тональных бипов)
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.9965 * b0 + white * 0.055;
+      b1 = 0.965 * b1 + white * 0.14;
+      b2 = 0.78 * b2 + white * 0.25;
+      data[i] = (b0 + b1 + b2) * 0.38;
+    }
+
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.Q.setValueAtTime(1.15, now);
+    if (isGrowing) {
+      bandpass.frequency.setValueAtTime(520, now);
+      bandpass.frequency.exponentialRampToValueAtTime(1280, now + durationSec * 0.85);
+    } else {
+      bandpass.frequency.setValueAtTime(1180, now);
+      bandpass.frequency.exponentialRampToValueAtTime(480, now + durationSec * 0.85);
+    }
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.setValueAtTime(2100, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.03);
+    gain.gain.linearRampToValueAtTime(0.075, now + durationSec * 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    src.connect(bandpass);
+    bandpass.connect(lowpass);
+    lowpass.connect(gain);
+    gain.connect(ctx.destination);
+
+    src.start(now);
+    src.stop(now + durationSec + 0.02);
+  } catch {
+    // Ignore audio errors if blocked
+  }
+}
+

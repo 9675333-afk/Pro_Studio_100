@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <defs>
+    <filter id="modalShadow" x="-6%" y="-6%" width="112%" height="114%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#0f172a" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- Backdrop Overlay (bg-slate-900/60) -->
+  <rect width="960" height="620" fill="#334155"/>
+
+  <!-- Modal Card (max-w-4xl = 896px) -->
+  <g transform="translate(32, 26)" filter="url(#modalShadow)">
+    <rect width="896" height="568" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+    <!-- Dark Header (bg-slate-900) -->
+    <path d="M 16 0 H 880 A 16 16 0 0 1 896 16 V 60 H 0 V 16 A 16 16 0 0 1 16 0 Z" fill="#0f172a"/>
+    <rect x="20" y="16" width="15" height="15" rx="2" fill="none" stroke="#60a5fa" stroke-width="1.6"/>
+    <text x="42" y="28" font-size="14" font-weight="700" fill="#ffffff">Тумба нижняя 1 дверь</text>
+    <text x="20" y="47" font-size="11" fill="#cbd5e1">Кухня: нижние тумбы · Вращайте и приближайте модель колесиком мыши</text>
+    <text x="866" y="34" text-anchor="middle" font-size="18" fill="#94a3b8">×</text>
+
+    <!-- Left 2/3 Interactive 3D Canvas Area -->
+    <g transform="translate(0, 60)">
+      <rect width="597" height="508" fill="#eef2f6"/>
+      <!-- Studio Floor Plate + Grid -->
+      <ellipse cx="298" cy="405" rx="220" ry="68" fill="#e2e8f0"/>
+      <line x1="120" y1="405" x2="476" y2="405" stroke="#cbd5e1" stroke-width="1"/>
+      <line x1="298" y1="350" x2="298" y2="460" stroke="#cbd5e1" stroke-width="1"/>
+      <ellipse cx="298" cy="405" rx="150" ry="44" fill="none" stroke="#cbd5e1" stroke-width="0.9"/>
+
+      <!-- Isometric 3D Furniture Cabinet -->
+      <!-- Shadow -->
+      <polygon points="215,392 315,434 405,390 305,355" fill="#94a3b8" fill-opacity="0.35"/>
+      <!-- Countertop 38mm -->
+      <polygon points="200,192 308,150 412,188 304,232" fill="#f8fafc" stroke="#1e293b" stroke-width="1.3"/>
+      <polygon points="200,192 304,232 304,244 200,204" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.2"/>
+      <polygon points="304,232 412,188 412,200 304,244" fill="#cbd5e1" stroke="#1e293b" stroke-width="1.2"/>
+      <!-- Front Milled Door -->
+      <polygon points="206,207 302,245 302,402 206,362" fill="#3d6c70" stroke="#1e293b" stroke-width="1.2"/>
+      <!-- Inner milled frame bevel -->
+      <polygon points="218,223 290,252 290,386 218,355" fill="none" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.1"/>
+      <polygon points="228,236 280,257 280,372 228,349" fill="#325b5f" stroke="#1e293b" stroke-opacity="0.5" stroke-width="0.9"/>
+      <!-- Chrome bar handle -->
+      <line x1="286" y1="264" x2="286" y2="310" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round"/>
+      <!-- Right side LDSP body -->
+      <polygon points="304,244 406,202 406,360 304,402" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.2"/>
+      <!-- Recessed plinth -->
+      <polygon points="216,366 302,402 302,424 216,386" fill="#475569" stroke="#1e293b" stroke-width="1"/>
+      <polygon points="302,402 396,364 396,386 302,424" fill="#334155" stroke="#1e293b" stroke-width="1"/>
+
+      <!-- OrbitControls Hint Pill -->
+      <rect x="14" y="468" width="290" height="26" rx="8" fill="#0f172a" fill-opacity="0.78"/>
+      <text x="26" y="485" font-size="11" fill="#ffffff">ЛКМ — вращение · ПКМ — сдвиг · Колесико — масштаб</text>
+    </g>
+
+    <!-- Right 1/3 Info & Controls Column (bg-slate-50) -->
+    <g transform="translate(597, 60)">
+      <path d="M 0 0 H 299 V 492 A 16 16 0 0 1 283 508 H 0 Z" fill="#f8fafc"/>
+      <line x1="0" y1="0" x2="0" y2="508" stroke="#e2e8f0"/>
+
+      <!-- Описание -->
+      <text x="16" y="24" font-size="10.5" font-weight="700" fill="#64748b" letter-spacing="0.4">ОПИСАНИЕ МОДУЛЯ</text>
+      <text x="16" y="42" font-size="11.5" fill="#334155">Распашная напольная тумба со столешницей</text>
+      <text x="16" y="57" font-size="11.5" fill="#334155">и съёмной полкой.</text>
+
+      <!-- W / H / D Boxes -->
+      <g transform="translate(16, 72)">
+        <rect x="0" y="0" width="84" height="44" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="8" y="16" font-size="10" fill="#64748b">Ширина</text>
+        <text x="8" y="34" font-size="12" font-weight="700" fill="#0f172a" font-family="monospace">600 мм</text>
+
+        <rect x="91" y="0" width="84" height="44" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="99" y="16" font-size="10" fill="#64748b">Высота</text>
+        <text x="99" y="34" font-size="12" font-weight="700" fill="#0f172a" font-family="monospace">850 мм</text>
+
+        <rect x="182" y="0" width="84" height="44" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="190" y="16" font-size="10" fill="#64748b">Глубина</text>
+        <text x="190" y="34" font-size="12" font-weight="700" fill="#0f172a" font-family="monospace">600 мм</text>
+      </g>
+
+      <!-- Комплектация -->
+      <text x="16" y="138" font-size="10.5" font-weight="700" fill="#64748b">КОМПЛЕКТАЦИЯ</text>
+      <g transform="translate(16, 146)">
+        <rect x="0" y="0" width="76" height="22" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="38" y="14.5" text-anchor="middle" font-size="10" font-weight="500" fill="#334155">Двери: 1 шт.</text>
+
+        <rect x="82" y="0" width="78" height="22" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="121" y="14.5" text-anchor="middle" font-size="10" font-weight="500" fill="#334155">Полки: 1 шт.</text>
+
+        <rect x="166" y="0" width="100" height="22" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="216" y="14.5" text-anchor="middle" font-size="10" font-weight="500" fill="#334155">Столешница 38 мм</text>
+
+        <rect x="0" y="27" width="82" height="22" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="41" y="41.5" text-anchor="middle" font-size="10" font-weight="500" fill="#334155">Цоколь 100 мм</text>
+      </g>
+
+      <!-- Materials Card -->
+      <g transform="translate(16, 208)">
+        <rect width="267" height="48" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="10" y="19" font-size="10.8" fill="#64748b">Корпус:</text>
+        <text x="257" y="19" text-anchor="end" font-size="10.8" font-weight="600" fill="#1e293b">ЛДСП Белый альпийский</text>
+        <text x="10" y="37" font-size="10.8" fill="#64748b">Фасады:</text>
+        <text x="257" y="37" text-anchor="end" font-size="10.8" font-weight="600" fill="#1e293b">МДФ Фиеста Тиловый</text>
+      </g>
+
+      <!-- Milling Switcher -->
+      <text x="16" y="278" font-size="10.5" font-weight="700" fill="#64748b">ПРОСМОТР ФРЕЗЕРОВКИ</text>
+      <g transform="translate(16, 286)">
+        <rect x="0" y="0" width="76" height="24" rx="4" fill="#f0fdfa" stroke="#0d9488"/>
+        <text x="38" y="15.5" text-anchor="middle" font-size="10" font-weight="700" fill="#115e59">Fiesta 22мм</text>
+
+        <rect x="81" y="0" width="82" height="24" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="122" y="15.5" text-anchor="middle" font-size="10" fill="#475569">Прованс 22мм</text>
+
+        <rect x="168" y="0" width="78" height="24" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="207" y="15.5" text-anchor="middle" font-size="10" fill="#475569">Неоклассика</text>
+
+        <rect x="0" y="29" width="88" height="24" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="44" y="44.5" text-anchor="middle" font-size="10" fill="#475569">Модерн линии</text>
+
+        <rect x="93" y="29" width="64" height="24" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="125" y="44.5" text-anchor="middle" font-size="10" fill="#475569">Гладкий</text>
+      </g>
+
+      <!-- Relief + Contours Toggles -->
+      <g transform="translate(16, 355)">
+        <rect x="0" y="0" width="130" height="30" rx="8" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="65" y="19" text-anchor="middle" font-size="11" font-weight="600" fill="#78350f">☀ Рельеф</text>
+
+        <rect x="137" y="0" width="130" height="30" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="202" y="19" text-anchor="middle" font-size="11" font-weight="600" fill="#1e3a8a">👁 Контуры</text>
+      </g>
+
+      <!-- Bottom CTA -->
+      <line x1="16" y1="440" x2="283" y2="440" stroke="#e2e8f0"/>
+      <rect x="16" y="454" width="267" height="38" rx="8" fill="#2563eb"/>
+      <text x="149.5" y="477" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">+ Добавить модуль в комнату</text>
+    </g>
+  </g>
+</svg>

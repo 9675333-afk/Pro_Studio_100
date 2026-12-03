@@ -40,6 +40,7 @@ function makeModule(
     hasRod: tpl.hasRod,
     hasSink: tpl.hasSink,
     hasOven: tpl.hasOven,
+    hasBacklight: tpl.defaultBacklight ?? false,
     visible: true,
     locked: false,
     ...overrides,

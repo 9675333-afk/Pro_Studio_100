@@ -8,6 +8,7 @@ import {
   getRoomPolygon,
   getRoomWalls,
 } from '../utils/roomGeometry';
+import { MathNumberInput } from './MathNumberInput';
 
 interface RoomModalProps {
   open: boolean;
@@ -250,26 +251,24 @@ export const RoomModal: React.FC<RoomModalProps> = ({
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-1 text-[11px] text-slate-600">
               <span>Ш:</span>
-              <input
-                type="number"
+              <MathNumberInput
                 min={1500}
                 max={12000}
                 step={100}
                 value={baseW}
-                onChange={(e) => setBaseW(Number(e.target.value))}
-                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs"
+                onCommit={(val) => setBaseW(val)}
+                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
               />
             </label>
             <label className="flex items-center gap-1 text-[11px] text-slate-600">
               <span>Г:</span>
-              <input
-                type="number"
+              <MathNumberInput
                 min={1500}
                 max={12000}
                 step={100}
                 value={baseD}
-                onChange={(e) => setBaseD(Number(e.target.value))}
-                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs"
+                onCommit={(val) => setBaseD(val)}
+                className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
               />
             </label>
             <button
@@ -515,14 +514,13 @@ export const RoomModal: React.FC<RoomModalProps> = ({
 
             <div>
               <span className="text-[11px] font-semibold text-slate-700">Высота потолка (ось Y, мм)</span>
-              <input
-                type="number"
+              <MathNumberInput
                 min={1800}
                 max={5000}
                 step={50}
                 value={height}
-                onChange={(e) => setHeight(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono-num text-sm text-slate-900"
+                onCommit={(val) => setHeight(val)}
+                className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono-num text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
               />
             </div>
 
@@ -544,36 +542,30 @@ export const RoomModal: React.FC<RoomModalProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-600">X (мм)</span>
-                    <input
-                      type="number"
+                    <MathNumberInput
                       step={50}
+                      precision={1}
                       value={selPt.x}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isNaN(val)) {
-                          setPoly((prev) =>
-                            prev.map((p, i) => (i === selectedVertex ? { ...p, x: val } : p)),
-                          );
-                        }
-                      }}
-                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs"
+                      onCommit={(val) =>
+                        setPoly((prev) =>
+                          prev.map((p, i) => (i === selectedVertex ? { ...p, x: val } : p)),
+                        )
+                      }
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-600">Z (мм)</span>
-                    <input
-                      type="number"
+                    <MathNumberInput
                       step={50}
+                      precision={1}
                       value={selPt.z}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isNaN(val)) {
-                          setPoly((prev) =>
-                            prev.map((p, i) => (i === selectedVertex ? { ...p, z: val } : p)),
-                          );
-                        }
-                      }}
-                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs"
+                      onCommit={(val) =>
+                        setPoly((prev) =>
+                          prev.map((p, i) => (i === selectedVertex ? { ...p, z: val } : p)),
+                        )
+                      }
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
                     />
                   </label>
                 </div>
@@ -604,29 +596,24 @@ export const RoomModal: React.FC<RoomModalProps> = ({
                     <span className="font-mono-num text-[11px] font-semibold text-slate-700">
                       Стена {w.index + 1}
                     </span>
-                    <input
-                      type="number"
+                    <MathNumberInput
                       min={200}
                       max={15000}
                       step={50}
                       value={w.lengthMm}
-                      onChange={(e) =>
-                        updateWallPolar(w.index, Number(e.target.value), w.angleDeg)
-                      }
+                      onCommit={(val) => updateWallPolar(w.index, val, w.angleDeg)}
                       title="Длина стены (мм)"
-                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-xs"
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
                     />
-                    <input
-                      type="number"
+                    <MathNumberInput
                       min={-180}
                       max={180}
                       step={0.1}
+                      precision={1}
                       value={Number(w.angleDeg.toFixed(1))}
-                      onChange={(e) =>
-                        updateWallPolar(w.index, w.lengthMm, Number(e.target.value))
-                      }
+                      onCommit={(val) => updateWallPolar(w.index, w.lengthMm, val)}
                       title="Угол стены в плане (° с шагом 0.1°)"
-                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-xs"
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
                     />
                     <button
                       type="button"

@@ -2,6 +2,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from '../data/catalog';
 import { MATERIAL_MAP } from '../data/materials';
 import {
@@ -26,9 +27,11 @@ import {
   RoomConfig,
   RoomFeature,
   SceneModule,
+  SceneVisualizationSettings,
   SectionConfig,
   SnapGuide,
 } from '../types/furniture';
+import { DEFAULT_VISUALIZATION_SETTINGS, kelvinToColor } from '../utils/sceneLighting';
 import { getRoomBounds, getRoomPolygon, getRoomWalls, snapToNearestWall } from '../utils/roomGeometry';
 import {
   clipPolygonByHalfSpace,
@@ -46,11 +49,19 @@ import { UNIFIED_DIM_TOOLS, UNIFIED_DIM_TOOL_MAP, getUnifiedRadialCommands } fro
 import {
   playDimensionCascadeNote,
   playDimensionCompleteChime,
+  playDimensionRustleSound,
   playInteriorCascadeNote,
   playInteriorCompleteChime,
   playToolExitClick,
 } from '../utils/soundFx';
-import { findAllCollidingIds, getModuleBounds, snapPosition } from '../utils/snapEngine';
+import {
+  findAllCollidingIds,
+  findSnapSwapCandidate,
+  getModuleBounds,
+  resolveBlockedDragPosition,
+  snapPosition,
+  SnapSwapCandidate,
+} from '../utils/snapEngine';
 import { RadialPieMenu } from './drawing/RadialPieMenu';
 
 const MM_TO_M = 0.001;
@@ -72,6 +83,7 @@ interface SceneViewportProps {
   cameraMode: CameraViewMode;
   renderMode: RenderMode;
   onChangeRenderMode?: (mode: RenderMode) => void;
+  visualizationSettings?: SceneVisualizationSettings;
   gridStepMm: GridStepMm;
   magneticSnap: boolean;
   collisionDetection: boolean;
@@ -90,8 +102,15 @@ interface SceneViewportProps {
   onUpdateSection: (patch: Partial<SectionConfig>) => void;
   onCaptureSectionSnapshot?: () => void;
   onSelectEntity: (id: string | null, type: 'module' | 'feature' | null) => void;
+  onOpenModuleCard?: (moduleId: string) => void;
   onMoveModuleLive: (id: string, x: number, y: number, z: number) => void;
   onMoveFeatureLive: (id: string, x: number, y: number, z: number, rotationY?: number) => void;
+  onSwapModules?: (
+    idA: string,
+    patchA: { x: number; y: number; z: number; rotationY: number },
+    idB: string,
+    patchB: { x: number; y: number; z: number; rotationY: number },
+  ) => void;
   onCommitHistory: () => void;
   onDropTemplate: (templateId: string, x: number, y: number, z: number) => void;
   onDropFeature: (templateId: string, x: number, y: number, z: number, rotationY: number) => void;
@@ -125,6 +144,7 @@ interface DragState {
   startX: number;
   startY: number;
   startZ: number;
+  startRotY: number;
   lastValidX: number;
   lastValidY: number;
   lastValidZ: number;
@@ -225,6 +245,14 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       items: RowLevelOverallDimItem[];
     } | null>(null);
 
+    const [pendingSwapPrompt, setPendingSwapPrompt] = useState<{
+      clientX: number;
+      clientY: number;
+      candidate: SnapSwapCandidate;
+      fromDragged: { x: number; y: number; z: number; rotY: number };
+      fromNeighbor: { x: number; y: number; z: number; rotY: number };
+    } | null>(null);
+
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [radialMenu, setRadialMenu] = useState<{
       x: number;
@@ -305,6 +333,18 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       updateSnapGuides: (guides: SnapGuide[]) => void;
       updateSectionVisuals: () => void;
       dragState: DragState | null;
+      swapAnim: {
+        idA: string;
+        fromA: { x: number; y: number; z: number; rotY: number };
+        toA: { x: number; y: number; z: number; rotY: number };
+        idB: string;
+        fromB: { x: number; y: number; z: number; rotY: number };
+        toB: { x: number; y: number; z: number; rotY: number };
+        arcPerpX: number;
+        arcPerpZ: number;
+        startTime: number;
+        duration: number;
+      } | null;
       camAnim: {
         active: boolean;
         targetPos: THREE.Vector3;
@@ -409,6 +449,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
       const maxAnisotropy = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
+      if (!isSoftwareGl) {
+        RectAreaLightUniformsLib.init();
+      }
+
       const scene = new THREE.Scene();
       scene.background = new THREE.Color('#eef1f6');
       scene.fog = new THREE.Fog('#eef1f6', 16, 40);
@@ -418,12 +462,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       scene.environment = pmremGenerator.fromScene(roomEnv, 0.04).texture;
       roomEnv.dispose();
       pmremGenerator.dispose();
+      scene.environmentIntensity =
+        propsRef.current.visualizationSettings?.envIntensity ??
+        DEFAULT_VISUALIZATION_SETTINGS.envIntensity;
 
-      const hemiLight = new THREE.HemisphereLight(0xf1f5ff, 0xded6cc, 0.72);
+      const hemiLight = new THREE.HemisphereLight(0xf1f5ff, 0xded6cc, 0.55);
       hemiLight.position.set(2, 8, 2);
       scene.add(hemiLight);
 
-      const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.35);
+      const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.05);
       keyLight.position.set(5.5, 6.5, 6.0);
       keyLight.castShadow = !isSoftwareGl;
       keyLight.shadow.mapSize.set(2048, 2048);
@@ -431,11 +478,73 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       keyLight.shadow.camera.far = 26;
       keyLight.shadow.bias = -0.0005;
       keyLight.shadow.normalBias = 0.02;
-      scene.add(keyLight);
+      scene.add(keyLight, keyLight.target);
+
+      const centerSpot = new THREE.SpotLight(0xfff1e0, 24, 14, Math.PI / 3.2, 0.55, 1.15);
+      centerSpot.position.set(0.4, 2.55, 1.5);
+      centerSpot.target.position.set(0, 0.9, 0.5);
+      centerSpot.castShadow = !isSoftwareGl;
+      centerSpot.shadow.mapSize.set(2048, 2048);
+      centerSpot.shadow.camera.near = 0.3;
+      centerSpot.shadow.camera.far = 14;
+      centerSpot.shadow.bias = -0.00025;
+      centerSpot.shadow.normalBias = 0.015;
+      scene.add(centerSpot, centerSpot.target);
+
+      const rakingLight = new THREE.DirectionalLight(0xfff1e0, 0.38);
+      rakingLight.position.set(4.5, 1.5, 0.8);
+      rakingLight.castShadow = !isSoftwareGl;
+      rakingLight.shadow.mapSize.set(2048, 2048);
+      rakingLight.shadow.camera.near = 0.5;
+      rakingLight.shadow.camera.far = 24;
+      rakingLight.shadow.bias = -0.0003;
+      rakingLight.shadow.normalBias = 0.018;
+      scene.add(rakingLight, rakingLight.target);
 
       const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.42);
       rimLight.position.set(-4, 4, -3);
-      scene.add(rimLight);
+      scene.add(rimLight, rimLight.target);
+
+      const backlightLightsGroup = new THREE.Group();
+      const pooledBacklights: THREE.PointLight[] = Array.from({ length: 8 }, () => {
+        const pt = new THREE.PointLight(0xffe7c2, 0, 2.4, 1.65);
+        pt.castShadow = false;
+        pt.visible = false;
+        backlightLightsGroup.add(pt);
+        return pt;
+      });
+      scene.add(backlightLightsGroup);
+
+      const windowLightsGroup = new THREE.Group();
+      const pooledWindowSpots: THREE.SpotLight[] = Array.from({ length: 4 }, (_, idx) => {
+        const sp = new THREE.SpotLight(0xeef6ff, 0, 9, Math.PI / 3.4, 0.72, 1.05);
+        if (idx === 0 && !isSoftwareGl) {
+          sp.castShadow = true;
+          sp.shadow.mapSize.set(1024, 1024);
+          sp.shadow.camera.near = 0.25;
+          sp.shadow.camera.far = 12;
+          sp.shadow.bias = -0.0004;
+          sp.shadow.normalBias = 0.02;
+        } else {
+          sp.castShadow = false;
+        }
+        sp.visible = false;
+        windowLightsGroup.add(sp, sp.target);
+        return sp;
+      });
+      scene.add(windowLightsGroup);
+
+      let rectLeft: THREE.RectAreaLight | null = null;
+      let rectRight: THREE.RectAreaLight | null = null;
+      if (!isSoftwareGl) {
+        rectLeft = new THREE.RectAreaLight(0xffffff, 0, 1.35, 0.75);
+        rectLeft.position.set(-1.1, 2.45, 1.4);
+        scene.add(rectLeft);
+
+        rectRight = new THREE.RectAreaLight(0xffffff, 0, 1.35, 0.75);
+        rectRight.position.set(1.1, 2.45, 1.4);
+        scene.add(rectRight);
+      }
 
       const aspect = width / Math.max(1, height);
       const perspCam = new THREE.PerspectiveCamera(42, aspect, 0.05, 60);
@@ -458,6 +567,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       controls.maxDistance = 20;
 
       const roomGroup = new THREE.Group();
+      const luminairesGroup = new THREE.Group();
       const modulesGroup = new THREE.Group();
       const featuresGroup = new THREE.Group();
       const gizmoGroup = new THREE.Group();
@@ -469,6 +579,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       const sectionHelperGroup = new THREE.Group();
       scene.add(
         roomGroup,
+        luminairesGroup,
         modulesGroup,
         featuresGroup,
         sectionCapGroup,
@@ -588,6 +699,42 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         frameId = window.setTimeout(poll, 5);
       }
 
+      const _visColorA = new THREE.Color();
+      const _visColorB = new THREE.Color();
+      const _visBacklightColor = new THREE.Color();
+      const _visWindowColor = new THREE.Color();
+      const _tmpVecA = new THREE.Vector3();
+      const roomCenterState = { cx: 2.0, cz: 1.5, rh: 2.7, maxSpan: 5.0 };
+      let roomLightingScale = 1.0;
+      const lampLensMats: THREE.MeshStandardMaterial[] = [];
+      let softboxDiffuserMat: THREE.MeshStandardMaterial | null = null;
+      let trackFixturesGroup: THREE.Group | null = null;
+      let softboxFixturesGroup: THREE.Group | null = null;
+
+      const visState = {
+        bg: new THREE.Color('#eef1f6'),
+        envIntensity:
+          propsRef.current.visualizationSettings?.envIntensity ??
+          DEFAULT_VISUALIZATION_SETTINGS.envIntensity,
+        exposure:
+          propsRef.current.visualizationSettings?.exposure ??
+          DEFAULT_VISUALIZATION_SETTINGS.exposure,
+        hemiIntensity: 0.55,
+        keyIntensity: 1.05,
+        centerSpotIntensity: 24,
+        rakingIntensity: 0.38,
+        rimIntensity: 0.42,
+        rectIntensity: 0,
+        softboxEmissive: 0,
+        lensEmissive: 1.35,
+        backlightIntensity:
+          propsRef.current.visualizationSettings?.backlightIntensity ??
+          DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity,
+        windowIntensity:
+          propsRef.current.visualizationSettings?.windowLightIntensity ??
+          DEFAULT_VISUALIZATION_SETTINGS.windowLightIntensity,
+      };
+
       const requestRender = () => {
         if (renderBusy) {
           renderDirty = true;
@@ -603,6 +750,283 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           }
 
           const dt = Math.min(0.05, clock.getDelta() || 0.016);
+
+          // Step Showroom-derived 3D scene lighting rig + Backlight + Environment smoothly
+          const vis = propsRef.current.visualizationSettings ?? DEFAULT_VISUALIZATION_SETTINGS;
+          const curRenderMode = propsRef.current.renderMode;
+          const curCamMode = propsRef.current.cameraMode;
+          const mult = vis.lightIntensity;
+          const sunMult = vis.sunIntensity ?? 1.0;
+          const kelvinColor = kelvinToColor(vis.colorTempK, _visColorA);
+          const backlightColor = kelvinToColor(vis.backlightColorTempK, _visBacklightColor);
+          const windowColor = kelvinToColor(vis.windowLightTempK, _visWindowColor);
+
+          let targetBgHex = 0xeef1f6;
+          let targetHemi = 0.52 * (0.65 + mult * 0.35);
+          let targetKey = 1.02 * mult * sunMult;
+          let targetCenterSpot = 24 * mult * roomLightingScale;
+          let targetRaking = 0.38 * mult;
+          let targetRim = 0.44 * mult;
+          let targetRect = 0;
+          let targetEnv = vis.envIntensity * Math.min(1.35, 0.65 + mult * 0.35);
+          let targetSoftboxEmissive = 0;
+          let targetLensEmissive = Math.max(0.45, mult * 1.4);
+
+          if (vis.luminaireType === 'grazing-raking') {
+            targetBgHex = 0xd6dde8;
+            targetHemi = 0.24;
+            targetKey = 0.42 * mult * sunMult;
+            targetCenterSpot = 8 * mult * roomLightingScale;
+            targetRaking = 2.55 * mult;
+            targetRim = 0.36 * mult;
+            targetEnv = vis.envIntensity * 0.42;
+            targetLensEmissive = 0.3 * mult;
+          } else if (vis.luminaireType === 'studio-softbox') {
+            targetBgHex = 0xf4f7fb;
+            targetHemi = 0.68 * Math.min(1.3, 0.7 + mult * 0.3);
+            targetKey = 0.88 * mult * sunMult;
+            targetCenterSpot = 8 * mult * roomLightingScale;
+            targetRaking = isSoftwareGl ? 1.28 * mult : 0.56 * mult;
+            targetRim = 0.58 * mult;
+            targetRect = isSoftwareGl ? 0 : 7.2 * mult;
+            targetEnv = vis.envIntensity * 1.25 * Math.min(1.35, 0.7 + mult * 0.3);
+            targetSoftboxEmissive = 1.35 * mult;
+            targetLensEmissive = 0.25 * mult;
+          } else if (vis.luminaireType === 'evening-gallery') {
+            targetBgHex = curRenderMode === 'wireframe' ? 0xeef1f6 : 0x131823;
+            targetHemi = 0.11;
+            targetKey = 0.2 * mult * sunMult;
+            targetCenterSpot = 42 * mult * roomLightingScale;
+            targetRaking = 0.36 * mult;
+            targetRim = 0.85 * mult;
+            targetEnv = vis.envIntensity * 0.2;
+            targetLensEmissive = Math.max(0.55, mult * 1.65);
+          }
+
+          if (curRenderMode === 'wireframe') {
+            targetBgHex = 0xeef1f6;
+          }
+
+          const targetBacklight =
+            vis.backlightEnabled && curRenderMode !== 'wireframe' ? vis.backlightIntensity : 0;
+          const targetWindowLight =
+            vis.windowLightEnabled && curRenderMode !== 'wireframe' ? vis.windowLightIntensity : 0;
+
+          const targetExposure = vis.exposure;
+          const wantShadows = !isSoftwareGl && vis.shadowsEnabled;
+          if (renderer.shadowMap.enabled !== wantShadows) {
+            renderer.shadowMap.enabled = wantShadows;
+            keyLight.castShadow = wantShadows;
+            centerSpot.castShadow = wantShadows;
+            rakingLight.castShadow = wantShadows;
+            if (pooledWindowSpots[0]) pooledWindowSpots[0].castShadow = wantShadows;
+            renderer.shadowMap.needsUpdate = true;
+          }
+
+          // Shadow softness (PCFSoftShadowMap radius)
+          const shadowRadius = vis.shadowSoftness ?? 2.2;
+          if (Math.abs(keyLight.shadow.radius - shadowRadius) > 0.05) {
+            keyLight.shadow.radius = shadowRadius;
+            centerSpot.shadow.radius = shadowRadius;
+            rakingLight.shadow.radius = shadowRadius;
+            if (pooledWindowSpots[0]) pooledWindowSpots[0].shadow.radius = shadowRadius;
+          }
+
+          // Edge smoothing / HiDPI supersampling scale
+          const baseDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+          const targetPr = isSoftwareGl
+            ? 1
+            : Math.min(2.5, Math.max(1, baseDpr * ((vis.antialiasScale ?? 1.5) / 1.5)));
+          if (Math.abs(renderer.getPixelRatio() - targetPr) > 0.02) {
+            renderer.setPixelRatio(targetPr);
+            const cw = container.clientWidth || 1;
+            const ch = container.clientHeight || 1;
+            renderer.setSize(cw, ch, false);
+          }
+
+          const lambdaLight = 10;
+          if (isSoftwareGl) {
+            visState.bg.setHex(targetBgHex);
+            visState.envIntensity = targetEnv;
+            visState.exposure = targetExposure;
+            visState.hemiIntensity = targetHemi;
+            visState.keyIntensity = targetKey;
+            visState.centerSpotIntensity = targetCenterSpot;
+            visState.rakingIntensity = targetRaking;
+            visState.rimIntensity = targetRim;
+            visState.rectIntensity = targetRect;
+            visState.softboxEmissive = targetSoftboxEmissive;
+            visState.lensEmissive = targetLensEmissive;
+            visState.backlightIntensity = targetBacklight;
+            visState.windowIntensity = targetWindowLight;
+          } else {
+            const cAlpha = 1 - Math.exp(-lambdaLight * dt);
+            visState.bg.lerp(_visColorB.setHex(targetBgHex), cAlpha);
+            visState.envIntensity = THREE.MathUtils.damp(visState.envIntensity, targetEnv, lambdaLight, dt);
+            visState.exposure = THREE.MathUtils.damp(visState.exposure, targetExposure, lambdaLight, dt);
+            visState.hemiIntensity = THREE.MathUtils.damp(visState.hemiIntensity, targetHemi, lambdaLight, dt);
+            visState.keyIntensity = THREE.MathUtils.damp(visState.keyIntensity, targetKey, lambdaLight, dt);
+            visState.centerSpotIntensity = THREE.MathUtils.damp(visState.centerSpotIntensity, targetCenterSpot, lambdaLight, dt);
+            visState.rakingIntensity = THREE.MathUtils.damp(visState.rakingIntensity, targetRaking, lambdaLight, dt);
+            visState.rimIntensity = THREE.MathUtils.damp(visState.rimIntensity, targetRim, lambdaLight, dt);
+            visState.rectIntensity = THREE.MathUtils.damp(visState.rectIntensity, targetRect, lambdaLight, dt);
+            visState.softboxEmissive = THREE.MathUtils.damp(visState.softboxEmissive, targetSoftboxEmissive, lambdaLight, dt);
+            visState.lensEmissive = THREE.MathUtils.damp(visState.lensEmissive, targetLensEmissive, lambdaLight, dt);
+            visState.backlightIntensity = THREE.MathUtils.damp(visState.backlightIntensity, targetBacklight, lambdaLight, dt);
+            visState.windowIntensity = THREE.MathUtils.damp(visState.windowIntensity, targetWindowLight, lambdaLight, dt);
+          }
+
+          (scene.background as THREE.Color).copy(visState.bg);
+          if (scene.fog instanceof THREE.Fog) scene.fog.color.copy(visState.bg);
+          scene.environmentIntensity = visState.envIntensity;
+          renderer.toneMappingExposure = visState.exposure;
+
+          hemiLight.intensity = visState.hemiIntensity;
+          hemiLight.color.setHex(0xdbeafe).lerp(kelvinColor, 0.28);
+
+          // Spherical Sun / KeyLight placement
+          const sunAzRad = THREE.MathUtils.degToRad(vis.sunAzimuthDeg ?? 38);
+          const sunElRad = THREE.MathUtils.degToRad(vis.sunElevationDeg ?? 48);
+          const sunDist = Math.max(6.5, roomCenterState.maxSpan * 1.45);
+          keyLight.target.position.set(roomCenterState.cx, 0.8, roomCenterState.cz);
+          keyLight.target.updateMatrixWorld();
+          keyLight.position.set(
+            roomCenterState.cx + Math.sin(sunAzRad) * Math.cos(sunElRad) * sunDist,
+            0.8 + Math.sin(sunElRad) * sunDist,
+            roomCenterState.cz + Math.cos(sunAzRad) * Math.cos(sunElRad) * sunDist,
+          );
+          keyLight.intensity = visState.keyIntensity;
+          keyLight.color.copy(kelvinColor);
+
+          centerSpot.intensity = visState.centerSpotIntensity;
+          centerSpot.color.copy(kelvinColor);
+
+          rakingLight.intensity = visState.rakingIntensity;
+          rakingLight.color.copy(kelvinColor);
+
+          rimLight.intensity = visState.rimIntensity;
+          rimLight.color.setHex(0x93c5fd).lerp(kelvinColor, 0.22);
+
+          if (rectLeft && rectRight) {
+            rectLeft.intensity = visState.rectIntensity;
+            rectLeft.color.copy(kelvinColor);
+            rectRight.intensity = visState.rectIntensity;
+            rectRight.color.copy(kelvinColor);
+          }
+
+          // Furniture LED Backlight pooled PointLights + LED strips
+          const litModules = propsRef.current.modules.filter((m) => m.visible && m.hasBacklight);
+          const blActive = visState.backlightIntensity > 0.01 && curRenderMode !== 'wireframe';
+          for (let i = 0; i < pooledBacklights.length; i++) {
+            const pt = pooledBacklights[i];
+            const mod = blActive ? litModules[i] : undefined;
+            const grp = mod ? moduleMeshes.get(mod.id) : undefined;
+            if (mod && grp) {
+              grp.updateMatrixWorld(true);
+              const loc = grp.userData.backlightAnchorLocal as
+                | { x: number; y: number; z: number }
+                | undefined;
+              _tmpVecA.set(loc?.x ?? 0, loc?.y ?? -0.05, loc?.z ?? 0);
+              grp.localToWorld(_tmpVecA);
+              pt.position.copy(_tmpVecA);
+              pt.color.copy(backlightColor);
+              pt.intensity = visState.backlightIntensity * 1.55;
+              pt.distance = 0.8 + (vis.backlightSpread ?? 1.15) * 1.35;
+              pt.visible = true;
+            } else {
+              pt.intensity = 0;
+              pt.visible = false;
+            }
+          }
+          modulesGroup.traverse((obj) => {
+            if (obj.userData?.isBacklightStrip && (obj as THREE.Mesh).isMesh) {
+              const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+              mat.emissive.copy(backlightColor);
+              mat.emissiveIntensity = blActive
+                ? 0.55 + visState.backlightIntensity * 0.95
+                : 0.02;
+            }
+          });
+
+          // Window Daylight Influence based on installed window positions & inward normals
+          const activeWindows = propsRef.current.roomFeatures.filter(
+            (f) => f.kind === 'window' && f.visible,
+          );
+          const winActive = visState.windowIntensity > 0.01 && curRenderMode !== 'wireframe';
+          for (let i = 0; i < pooledWindowSpots.length; i++) {
+            const sp = pooledWindowSpots[i];
+            const winFeat = winActive ? activeWindows[i] : undefined;
+            if (winFeat) {
+              const rotRad = THREE.MathUtils.degToRad(winFeat.rotationY);
+              const nx = Math.sin(rotRad);
+              const nz = Math.cos(rotRad);
+              const wx = winFeat.x * MM_TO_M;
+              const wy = (winFeat.y + winFeat.h * 0.55) * MM_TO_M;
+              const wz = winFeat.z * MM_TO_M;
+              sp.position.set(wx - nx * 0.48, wy + 0.22, wz - nz * 0.48);
+              sp.target.position.set(wx + nx * 2.4, Math.max(0.2, wy - 0.85), wz + nz * 2.4);
+              sp.target.updateMatrixWorld();
+              sp.distance = Math.max(6.5, roomCenterState.maxSpan * 1.5);
+              sp.angle = Math.min(Math.PI * 0.44, 0.62 + winFeat.w * MM_TO_M * 0.16);
+              sp.color.copy(windowColor);
+              sp.intensity = visState.windowIntensity * 26;
+              sp.castShadow = i === 0 && wantShadows;
+              if (i === 0) {
+                sp.shadow.camera.far = sp.distance;
+                sp.shadow.camera.updateProjectionMatrix();
+              }
+              sp.visible = true;
+            } else {
+              sp.intensity = 0;
+              sp.castShadow = false;
+              sp.visible = false;
+            }
+          }
+          featuresGroup.traverse((obj) => {
+            if (obj.userData?.isWindowGlass && (obj as THREE.Mesh).isMesh) {
+              const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+              mat.emissive.copy(windowColor);
+              mat.emissiveIntensity = winActive
+                ? Math.min(1.45, 0.18 + visState.windowIntensity * 0.48)
+                : 0.04;
+            }
+          });
+
+          // Toggle physical ceiling fixtures cleanly (hidden in wireframe and top-down CAD plan)
+          const showFixtures =
+            vis.showCeilingFixtures && curRenderMode !== 'wireframe' && curCamMode !== 'top';
+          luminairesGroup.visible = showFixtures;
+          if (trackFixturesGroup) {
+            trackFixturesGroup.visible = vis.luminaireType !== 'studio-softbox';
+          }
+          if (softboxFixturesGroup) {
+            softboxFixturesGroup.visible = vis.luminaireType === 'studio-softbox';
+          }
+          if (softboxDiffuserMat) {
+            softboxDiffuserMat.emissive.copy(kelvinColor);
+            softboxDiffuserMat.emissiveIntensity = visState.softboxEmissive;
+          }
+          for (const lMat of lampLensMats) {
+            lMat.emissive.copy(kelvinColor);
+            lMat.emissiveIntensity = visState.lensEmissive;
+          }
+
+          _visColorB.setHex(targetBgHex);
+          if (
+            !isSoftwareGl &&
+            (Math.abs(visState.centerSpotIntensity - targetCenterSpot) > 0.08 ||
+              Math.abs(visState.rakingIntensity - targetRaking) > 0.02 ||
+              Math.abs(visState.backlightIntensity - targetBacklight) > 0.01 ||
+              Math.abs(visState.windowIntensity - targetWindowLight) > 0.01 ||
+              Math.abs(visState.envIntensity - targetEnv) > 0.004 ||
+              Math.abs(visState.exposure - targetExposure) > 0.003 ||
+              Math.abs(_visColorB.r - visState.bg.r) +
+                Math.abs(_visColorB.g - visState.bg.g) +
+                Math.abs(_visColorB.b - visState.bg.b) >
+                0.01)
+          ) {
+            renderDirty = true;
+          }
 
           if (camAnim.active) {
             if (eng.isSoftwareGl) {
@@ -635,6 +1059,50 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               } else {
                 renderDirty = true;
               }
+            }
+          }
+
+          if (eng.swapAnim) {
+            const sa = eng.swapAnim;
+            const elapsed = performance.now() - sa.startTime;
+            const rawT = Math.min(1, Math.max(0, elapsed / sa.duration));
+            const ease =
+              rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+            const arc = Math.sin(rawT * Math.PI);
+            const lerpAngle = (a: number, b: number, t: number) => {
+              const diff = ((b - a + 540) % 360) - 180;
+              return a + diff * t;
+            };
+            const grpA = moduleMeshes.get(sa.idA);
+            const grpB = moduleMeshes.get(sa.idB);
+            if (grpA) {
+              grpA.position.set(
+                (THREE.MathUtils.lerp(sa.fromA.x, sa.toA.x, ease) + sa.arcPerpX * arc) * MM_TO_M,
+                THREE.MathUtils.lerp(sa.fromA.y, sa.toA.y, ease) * MM_TO_M,
+                (THREE.MathUtils.lerp(sa.fromA.z, sa.toA.z, ease) + sa.arcPerpZ * arc) * MM_TO_M,
+              );
+              grpA.rotation.set(
+                0,
+                THREE.MathUtils.degToRad(lerpAngle(sa.fromA.rotY, sa.toA.rotY, ease)),
+                0,
+              );
+            }
+            if (grpB) {
+              grpB.position.set(
+                (THREE.MathUtils.lerp(sa.fromB.x, sa.toB.x, ease) - sa.arcPerpX * 0.45 * arc) * MM_TO_M,
+                THREE.MathUtils.lerp(sa.fromB.y, sa.toB.y, ease) * MM_TO_M,
+                (THREE.MathUtils.lerp(sa.fromB.z, sa.toB.z, ease) - sa.arcPerpZ * 0.45 * arc) * MM_TO_M,
+              );
+              grpB.rotation.set(
+                0,
+                THREE.MathUtils.degToRad(lerpAngle(sa.fromB.rotY, sa.toB.rotY, ease)),
+                0,
+              );
+            }
+            if (rawT < 1) {
+              renderDirty = true;
+            } else {
+              eng.swapAnim = null;
             }
           }
 
@@ -781,12 +1249,18 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           );
         }
 
-        // Fit directional shadow frustum to room bounds
+        // Fit directional & showroom lights + physical ceiling fixtures to room bounds
         const rw = bounds.width * MM_TO_M;
         const rd = bounds.depth * MM_TO_M;
         const cx = ((bounds.minX + bounds.maxX) * 0.5) * MM_TO_M;
         const cz = ((bounds.minZ + bounds.maxZ) * 0.5) * MM_TO_M;
         const halfShadow = Math.max(3.5, Math.max(rw, rd) * 0.85);
+        roomLightingScale = Math.max(1.0, Math.min(2.2, (rw * rd) / 8.5));
+        roomCenterState.cx = cx;
+        roomCenterState.cz = cz;
+        roomCenterState.rh = rh;
+        roomCenterState.maxSpan = Math.max(rw, rd, rh);
+
         keyLight.shadow.camera.left = -halfShadow;
         keyLight.shadow.camera.right = halfShadow;
         keyLight.shadow.camera.top = halfShadow;
@@ -794,7 +1268,135 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         keyLight.shadow.camera.updateProjectionMatrix();
         keyLight.target.position.set(cx, 0.8, cz);
         keyLight.target.updateMatrixWorld();
-        keyLight.position.set(cx + 3.4, rh + 3.8, cz + rd * 0.6 + 2.5);
+
+        const railY = Math.max(2.05, rh - 0.07);
+        const railZ = cz + rd * 0.14;
+        const furnitureAimY = Math.min(0.95, rh * 0.36);
+
+        centerSpot.position.set(cx + rw * 0.06, railY - 0.09, railZ + 0.15);
+        centerSpot.target.position.set(cx, furnitureAimY, cz);
+        centerSpot.target.updateMatrixWorld();
+        centerSpot.distance = Math.max(10, Math.max(rw, rd, rh) * 2.8);
+        centerSpot.shadow.camera.far = centerSpot.distance;
+        centerSpot.shadow.camera.updateProjectionMatrix();
+
+        rakingLight.shadow.camera.left = -halfShadow;
+        rakingLight.shadow.camera.right = halfShadow;
+        rakingLight.shadow.camera.top = halfShadow;
+        rakingLight.shadow.camera.bottom = -halfShadow;
+        rakingLight.shadow.camera.updateProjectionMatrix();
+        rakingLight.target.position.set(cx, furnitureAimY, cz);
+        rakingLight.target.updateMatrixWorld();
+        rakingLight.position.set(cx + rw * 0.85 + 2.4, Math.max(1.25, rh * 0.52), cz + 0.55);
+
+        rimLight.target.position.set(cx, furnitureAimY, cz);
+        rimLight.target.updateMatrixWorld();
+        rimLight.position.set(cx - rw * 0.9 - 1.5, rh + 1.4, cz - rd * 0.65 - 1.2);
+
+        const sbSpread = Math.min(1.45, Math.max(0.75, rw * 0.28));
+        if (rectLeft && rectRight) {
+          rectLeft.position.set(cx - sbSpread, railY - 0.08, railZ + 0.28);
+          rectLeft.lookAt(cx, furnitureAimY, cz);
+          rectRight.position.set(cx + sbSpread, railY - 0.08, railZ + 0.28);
+          rectRight.lookAt(cx, furnitureAimY, cz);
+        }
+
+        // Rebuild physical ceiling luminaires synced to room geometry
+        disposeGroupChildren(luminairesGroup);
+        lampLensMats.length = 0;
+        const noopRay = () => {};
+
+        const trackGrp = new THREE.Group();
+        const railW = Math.min(2.8, Math.max(1.2, rw * 0.62));
+        const railMat = new THREE.MeshStandardMaterial({
+          color: 0x0f172a,
+          roughness: 0.35,
+          metalness: 0.78,
+        });
+        const railBar = new THREE.Mesh(new THREE.BoxGeometry(railW, 0.032, 0.042), railMat);
+        railBar.position.set(cx, railY, railZ);
+        railBar.userData.disposeMaterial = true;
+        railBar.raycast = noopRay;
+        trackGrp.add(railBar);
+
+        const spotOffsets = [-railW * 0.36, 0, railW * 0.36];
+        const barrelGeo = new THREE.CylinderGeometry(0.036, 0.04, 0.12, 16);
+        barrelGeo.rotateX(Math.PI / 2);
+        const lensGeo = new THREE.CircleGeometry(0.032, 16);
+
+        spotOffsets.forEach((ox, idx) => {
+          const sx = cx + ox;
+          const aimX = cx + ox * 0.55;
+          const aimZ = cz - rd * 0.15 + (idx === 1 ? 0.1 : 0);
+
+          const fixGrp = new THREE.Group();
+          fixGrp.position.set(sx, railY, railZ);
+
+          const stem = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.075, 0.026), railMat);
+          stem.position.y = -0.038;
+          stem.raycast = noopRay;
+          fixGrp.add(stem);
+
+          const head = new THREE.Group();
+          head.position.set(0, -0.085, 0);
+          head.lookAt(aimX, furnitureAimY, aimZ);
+
+          const barrel = new THREE.Mesh(barrelGeo.clone(), railMat);
+          barrel.raycast = noopRay;
+          head.add(barrel);
+
+          const lensMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            emissive: 0xffeedd,
+            emissiveIntensity: 1.35,
+            roughness: 0.15,
+            metalness: 0.1,
+          });
+          lampLensMats.push(lensMat);
+          const lens = new THREE.Mesh(lensGeo.clone(), lensMat);
+          lens.position.z = 0.062;
+          lens.userData.disposeMaterial = true;
+          lens.raycast = noopRay;
+          head.add(lens);
+
+          fixGrp.add(head);
+          trackGrp.add(fixGrp);
+        });
+        barrelGeo.dispose();
+        lensGeo.dispose();
+        luminairesGroup.add(trackGrp);
+        trackFixturesGroup = trackGrp;
+
+        const sbGrp = new THREE.Group();
+        const sbFrameMat = new THREE.MeshStandardMaterial({
+          color: 0x0f172a,
+          roughness: 0.4,
+          metalness: 0.65,
+        });
+        const sbDiffMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveIntensity: 0,
+          roughness: 0.25,
+        });
+        softboxDiffuserMat = sbDiffMat;
+
+        [-sbSpread, sbSpread].forEach((sx, idx) => {
+          const panel = new THREE.Group();
+          panel.position.set(cx + sx, railY - 0.04, railZ + 0.28);
+          panel.lookAt(cx, furnitureAimY, cz);
+          const casing = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.48, 0.036), sbFrameMat);
+          casing.userData.disposeMaterial = idx === 0;
+          casing.raycast = noopRay;
+          const diff = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.42), sbDiffMat);
+          diff.position.z = 0.02;
+          diff.userData.disposeMaterial = idx === 0;
+          diff.raycast = noopRay;
+          panel.add(casing, diff);
+          sbGrp.add(panel);
+        });
+        luminairesGroup.add(sbGrp);
+        softboxFixturesGroup = sbGrp;
 
         requestRender();
       };
@@ -811,6 +1413,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
                 if (!obj.userData?.isSharedGeo) {
                   (obj as THREE.Mesh).geometry?.dispose();
+                }
+                if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
+                  const mat = (obj as THREE.Mesh).material;
+                  if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+                  else mat.dispose();
                 }
               }
             });
@@ -839,6 +1446,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             mod.hasRod,
             mod.hasSink,
             mod.hasOven,
+            Boolean(mod.hasBacklight),
             mod.y > 900,
           ]);
 
@@ -851,6 +1459,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                   if (!obj.userData?.isSharedGeo) {
                     (obj as THREE.Mesh).geometry?.dispose();
                   }
+                  if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
+                    const mat = (obj as THREE.Mesh).material;
+                    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+                    else mat.dispose();
+                  }
                 }
               });
             }
@@ -860,9 +1473,16 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             modulesGroup.add(grp);
           }
 
+          const activeSwap = engineRef.current?.swapAnim;
+          const isSwapAnimating =
+            activeSwap !== null &&
+            activeSwap !== undefined &&
+            (mod.id === activeSwap.idA || mod.id === activeSwap.idB);
           grp.visible = mod.visible;
-          grp.position.set(mod.x * MM_TO_M, mod.y * MM_TO_M, mod.z * MM_TO_M);
-          grp.rotation.set(0, THREE.MathUtils.degToRad(mod.rotationY), 0);
+          if (!isSwapAnimating) {
+            grp.position.set(mod.x * MM_TO_M, mod.y * MM_TO_M, mod.z * MM_TO_M);
+            grp.rotation.set(0, THREE.MathUtils.degToRad(mod.rotationY), 0);
+          }
         }
 
         // Room Features (Doors, Windows, Communications)
@@ -873,6 +1493,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             grp.traverse((obj) => {
               if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
                 (obj as THREE.Mesh).geometry?.dispose();
+                if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
+                  const mat = (obj as THREE.Mesh).material;
+                  if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+                  else mat.dispose();
+                }
               }
             });
             featureMeshes.delete(id);
@@ -888,6 +1513,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               grp.traverse((obj) => {
                 if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
                   (obj as THREE.Mesh).geometry?.dispose();
+                  if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
+                    const mat = (obj as THREE.Mesh).material;
+                    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+                    else mat.dispose();
+                  }
                 }
               });
             }
@@ -2497,6 +3127,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         updateSnapGuides,
         updateSectionVisuals,
         dragState: null,
+        swapAnim: null,
         camAnim,
       };
 
@@ -2773,6 +3404,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
       let rmbDownPos: { x: number; y: number } | null = null;
       let rmbDownTime = 0;
+      let pendingCardClick: { moduleId: string; clientX: number; clientY: number } | null = null;
 
       const onPointerDown = (e: PointerEvent) => {
         if (e.button === 2) {
@@ -3044,6 +3676,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         setSelectedDimId(null);
         const hit = findHitEntity(e.clientX, e.clientY);
         if (!hit) {
+          pendingCardClick = null;
           if (propsRef.current.selectedId !== null) {
             propsRef.current.onSelectEntity(null, null);
           }
@@ -3052,6 +3685,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
 
         propsRef.current.onSelectEntity(hit.entityId, hit.entityType);
+        pendingCardClick =
+          hit.entityType === 'module' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey
+            ? { moduleId: hit.entityId, clientX: e.clientX, clientY: e.clientY }
+            : null;
 
         const entity =
           hit.entityType === 'module'
@@ -3079,6 +3716,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         );
         const grabOffset = new THREE.Vector3().subVectors(hit.point, entPos);
 
+        setPendingSwapPrompt(null);
         eng.dragState = {
           entityType: hit.entityType,
           entityId: entity.id,
@@ -3088,6 +3726,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           startX: entity.x,
           startY: entity.y,
           startZ: entity.z,
+          startRotY: entity.rotationY,
           lastValidX: entity.x,
           lastValidY: entity.y,
           lastValidZ: entity.z,
@@ -3316,7 +3955,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const rawY = eng.dragState.vertical ? rawPos.y * M_TO_MM : eng.dragState.startY;
           const rawZ = eng.dragState.vertical ? eng.dragState.startZ : rawPos.z * M_TO_MM;
 
-          const useMagnetic = propsRef.current.magneticSnap || e.altKey;
+          const useMagnetic =
+            propsRef.current.magneticSnap || e.altKey || (propsRef.current.blockCollisions && e.shiftKey);
           const snapped = snapPosition(
             { ...mod, x: rawX, y: rawY, z: rawZ },
             propsRef.current.modules,
@@ -3336,24 +3976,23 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           let finalZ = snapped.z;
 
           if (propsRef.current.blockCollisions && !e.shiftKey) {
-            const testList = propsRef.current.modules.map((m) =>
-              m.id === mod.id ? { ...m, x: finalX, y: finalY, z: finalZ } : m,
+            const resolved = resolveBlockedDragPosition(
+              { ...mod, x: finalX, y: finalY, z: finalZ },
+              {
+                x: eng.dragState.lastValidX,
+                y: eng.dragState.lastValidY,
+                z: eng.dragState.lastValidZ,
+              },
+              propsRef.current.modules,
             );
-            const colliding = findAllCollidingIds(testList);
-            if (colliding.has(mod.id)) {
-              finalX = eng.dragState.lastValidX;
-              finalY = eng.dragState.lastValidY;
-              finalZ = eng.dragState.lastValidZ;
-            } else {
-              eng.dragState.lastValidX = finalX;
-              eng.dragState.lastValidY = finalY;
-              eng.dragState.lastValidZ = finalZ;
-            }
-          } else {
-            eng.dragState.lastValidX = finalX;
-            eng.dragState.lastValidY = finalY;
-            eng.dragState.lastValidZ = finalZ;
+            finalX = resolved.x;
+            finalY = resolved.y;
+            finalZ = resolved.z;
           }
+
+          eng.dragState.lastValidX = finalX;
+          eng.dragState.lastValidY = finalY;
+          eng.dragState.lastValidZ = finalZ;
 
           if (finalX !== mod.x || finalY !== mod.y || finalZ !== mod.z) {
             eng.dragState.moved = true;
@@ -3481,8 +4120,21 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           return;
         }
 
-        if (!eng.dragState) return;
-        const wasMoved = eng.dragState.moved;
+        const pendingClick = pendingCardClick;
+        pendingCardClick = null;
+
+        if (!eng.dragState) {
+          if (
+            e.button === 0 &&
+            pendingClick &&
+            Math.hypot(e.clientX - pendingClick.clientX, e.clientY - pendingClick.clientY) <= 5
+          ) {
+            propsRef.current.onOpenModuleCard?.(pendingClick.moduleId);
+          }
+          return;
+        }
+        const dragSnapshot = { ...eng.dragState };
+        const wasMoved = dragSnapshot.moved;
         eng.dragState = null;
         eng.controls.enabled = true;
         eng.updateSnapGuides([]);
@@ -3491,6 +4143,56 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
         if (wasMoved) {
           propsRef.current.onCommitHistory();
+          if (dragSnapshot.entityType === 'module' && propsRef.current.onSwapModules) {
+            const curMod = propsRef.current.modules.find((m) => m.id === dragSnapshot.entityId);
+            if (curMod) {
+              const droppedMod: SceneModule = {
+                ...curMod,
+                x: dragSnapshot.lastValidX,
+                y: dragSnapshot.lastValidY,
+                z: dragSnapshot.lastValidZ,
+              };
+              const swapCand = findSnapSwapCandidate(
+                droppedMod,
+                {
+                  x: dragSnapshot.startX,
+                  y: dragSnapshot.startY,
+                  z: dragSnapshot.startZ,
+                  rotationY: dragSnapshot.startRotY,
+                },
+                propsRef.current.modules,
+                propsRef.current.room,
+              );
+              if (swapCand) {
+                const nb = propsRef.current.modules.find((m) => m.id === swapCand.neighborId);
+                if (nb) {
+                  setPendingSwapPrompt({
+                    clientX: e.clientX,
+                    clientY: e.clientY,
+                    candidate: swapCand,
+                    fromDragged: {
+                      x: droppedMod.x,
+                      y: droppedMod.y,
+                      z: droppedMod.z,
+                      rotY: curMod.rotationY,
+                    },
+                    fromNeighbor: {
+                      x: nb.x,
+                      y: nb.y,
+                      z: nb.z,
+                      rotY: nb.rotationY,
+                    },
+                  });
+                }
+              }
+            }
+          }
+        } else if (
+          e.button === 0 &&
+          pendingClick &&
+          Math.hypot(e.clientX - pendingClick.clientX, e.clientY - pendingClick.clientY) <= 5
+        ) {
+          propsRef.current.onOpenModuleCard?.(pendingClick.moduleId);
         }
       };
 
@@ -3683,6 +4385,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
         controls.dispose();
         disposeGroupChildren(roomGroup);
+        disposeGroupChildren(luminairesGroup);
         disposeGroupChildren(modulesGroup);
         disposeGroupChildren(featuresGroup);
         disposeGroupChildren(gizmoGroup);
@@ -3711,6 +4414,16 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
     useEffect(() => {
       engineRef.current?.rebuildRoom();
     }, [props.room, props.showGrid]);
+
+    useEffect(() => {
+      engineRef.current?.requestRender();
+    }, [
+      props.visualizationSettings,
+      props.modules,
+      props.roomFeatures,
+      props.renderMode,
+      props.cameraMode,
+    ]);
 
     useEffect(() => {
       const eng = engineRef.current;
@@ -4929,6 +5642,87 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                   eng.cascadeRafId = requestAnimationFrame(tickCascade);
                 }}
                 className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+              >
+                  Да
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Side-Coincidence Auto-Snap Swap Prompt */}
+        {pendingSwapPrompt && (
+          <div
+            className="fixed z-50 w-80 rounded-xl border border-indigo-200 bg-white p-3 text-xs text-slate-800 shadow-2xl"
+            style={{
+              left: Math.min(window.innerWidth - 332, Math.max(12, pendingSwapPrompt.clientX + 12)),
+              top: Math.min(window.innerHeight - 170, Math.max(12, pendingSwapPrompt.clientY - 12)),
+            }}
+          >
+            <div className="font-bold text-slate-900">
+              Поменять модули местами?
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-slate-600">
+              Сторона «{pendingSwapPrompt.candidate.draggedName}» совпала с «{pendingSwapPrompt.candidate.neighborName}». Поменять их местами?
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPendingSwapPrompt(null)}
+                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Нет
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = pendingSwapPrompt;
+                  setPendingSwapPrompt(null);
+                  const { candidate, fromDragged, fromNeighbor } = p;
+                  const eng = engineRef.current;
+                  if (eng) {
+                    const vx = candidate.targetNeighbor.x - fromNeighbor.x;
+                    const vz = candidate.targetNeighbor.z - fromNeighbor.z;
+                    const len = Math.hypot(vx, vz) || 1;
+                    let perpX = -vz / len;
+                    let perpZ = vx / len;
+                    if (perpZ < 0 || (Math.abs(perpZ) < 0.05 && perpX < 0)) {
+                      perpX = -perpX;
+                      perpZ = -perpZ;
+                    }
+                    const arcMag = Math.min(340, Math.max(140, len * 0.28));
+                    eng.swapAnim = {
+                      idA: candidate.draggedId,
+                      fromA: fromDragged,
+                      toA: {
+                        x: candidate.targetDragged.x,
+                        y: candidate.targetDragged.y,
+                        z: candidate.targetDragged.z,
+                        rotY: candidate.targetDragged.rotationY,
+                      },
+                      idB: candidate.neighborId,
+                      fromB: fromNeighbor,
+                      toB: {
+                        x: candidate.targetNeighbor.x,
+                        y: candidate.targetNeighbor.y,
+                        z: candidate.targetNeighbor.z,
+                        rotY: candidate.targetNeighbor.rotationY,
+                      },
+                      arcPerpX: perpX * arcMag,
+                      arcPerpZ: perpZ * arcMag,
+                      startTime: performance.now(),
+                      duration: 450,
+                    };
+                    playDimensionRustleSound(true);
+                    eng.requestRender();
+                  }
+                  propsRef.current.onSwapModules?.(
+                    candidate.draggedId,
+                    candidate.targetDragged,
+                    candidate.neighborId,
+                    candidate.targetNeighbor,
+                  );
+                }}
+                className="rounded-md bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
               >
                 Да
               </button>

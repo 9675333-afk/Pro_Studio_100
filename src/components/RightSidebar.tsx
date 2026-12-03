@@ -18,7 +18,7 @@ import {
   MillingPreviewModal,
   getMillingThumbnails,
 } from './MillingPreviewModal';
-import { ModulePreviewModal, getModuleThumbnails } from './ModulePreviewModal';
+import { getModuleThumbnails } from './ModulePreviewModal';
 
 interface RightSidebarProps {
   selectedId: string | null;
@@ -27,6 +27,7 @@ interface RightSidebarProps {
   hasSelectedModuleWithFacades?: boolean;
   priceConfig: PriceConfig;
   onAddModule: (templateId: string) => void;
+  onInspectTemplate?: (template: ModuleTemplate) => void;
   onAddFeature: (templateId: string) => void;
   onApplyMaterial: (
     materialId: string,
@@ -155,6 +156,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   hasSelectedModuleWithFacades = false,
   priceConfig,
   onAddModule,
+  onInspectTemplate,
   onAddFeature,
   onApplyMaterial,
   onApplyMilling,
@@ -165,7 +167,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const [search, setSearch] = useState('');
   const [materialSlot, setMaterialSlot] = useState<'front' | 'body' | 'top'>('front');
   const [inspectedMilling, setInspectedMilling] = useState<MillingCatalogItem | null>(null);
-  const [inspectedModule, setInspectedModule] = useState<ModuleTemplate | null>(null);
 
   const millingThumbnails = useMemo(() => getMillingThumbnails(), []);
   const moduleThumbnails = useMemo(() => getModuleThumbnails(), []);
@@ -545,8 +546,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                       (window as unknown as { __pro100DragTpl?: string }).__pro100DragTpl = tpl.id;
                     }}
                     onDragEnd={clearDragGlobals}
-                    onClick={() => setInspectedModule(tpl)}
-                    title="Нажмите для 3D-увеличения · Перетащите на сцену или нажмите «+»"
+                    onClick={() => onInspectTemplate?.(tpl)}
+                    title="Нажмите для карточки модуля в 3D · Перетащите на сцену или нажмите «+»"
                     className="group flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/30 transition-colors"
                   >
                     <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
@@ -608,12 +609,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         onApplySelected={(profileId) => onApplyMilling(profileId, false)}
         onApplyAll={(profileId) => onApplyMilling(profileId, true)}
         onClose={() => setInspectedMilling(null)}
-      />
-
-      <ModulePreviewModal
-        template={inspectedModule}
-        onAddModule={onAddModule}
-        onClose={() => setInspectedModule(null)}
       />
     </>
   );

@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   FolderTree,
   Hand,
+  Link2,
   Maximize2,
   MessageSquarePlus,
   MousePointer,
@@ -63,6 +64,13 @@ import {
   drawingToolToDimToolMode,
   getUnifiedRadialCommands,
 } from '../utils/dimTools';
+import {
+  DEFAULT_RESIZE_DIRECTIONS,
+  ResizeDirections,
+  computeDirectionalResizePatch,
+} from '../utils/mathEval';
+import { MathNumberInput } from './MathNumberInput';
+import { ResizeDirectionBar, ResizeDirectionSummary } from './ResizeDirectionControl';
 import { buildProjectAssemblySpecs } from '../utils/partSpecBuilder';
 import { getRoomBounds, getRoomPolygon, getRoomWalls } from '../utils/roomGeometry';
 import {
@@ -146,6 +154,8 @@ interface DrawingSheetModalProps {
   onUpdateModule: (id: string, patch: Partial<SceneModule>, commitHistory?: boolean) => void;
   onDuplicateModule?: (id: string) => void;
   onDeleteModule?: (id: string) => void;
+  moduleInteraction?: boolean;
+  onToggleModuleInteraction?: () => void;
   selectedModuleId?: string | null;
   onSelectModule?: (id: string | null) => void;
   dimToolMode?: DimToolMode;
@@ -363,6 +373,8 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   onUpdateModule,
   onDuplicateModule,
   onDeleteModule,
+  moduleInteraction,
+  onToggleModuleInteraction,
   selectedModuleId,
   onSelectModule,
   dimToolMode,
@@ -563,6 +575,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   } | null>(null);
   const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null);
   const [printAlbumMode, setPrintAlbumMode] = useState(false);
+  const [resizeDirs, setResizeDirs] = useState<ResizeDirections>(DEFAULT_RESIZE_DIRECTIONS);
 
   const fitToSheet = () => {
     setViewZoom(1);
@@ -3596,6 +3609,26 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
             </span>
           </button>
 
+          {onToggleModuleInteraction && (
+            <button
+              type="button"
+              onClick={onToggleModuleInteraction}
+              title={
+                moduleInteraction
+                  ? 'Взаимодействие модулей ВКЛ: изменение габаритов корректирует соседние модули'
+                  : 'Взаимодействие модулей ВЫКЛ: габариты каждого модуля меняются независимо'
+              }
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 font-semibold transition-colors ${
+                moduleInteraction
+                  ? 'border-teal-400 bg-teal-50 text-teal-800 shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Link2 className={`h-3.5 w-3.5 ${moduleInteraction ? 'text-teal-600' : 'text-slate-500'}`} />
+              <span>Связь модулей</span>
+            </button>
+          )}
+
           {isDimTool && (
             <div className="ml-2 flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-2 py-0.5">
               <span className="text-[11px] text-blue-900">Ось:</span>
@@ -3620,14 +3653,14 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
               {(activeDimKind === 'chain' || activeDimKind === 'baseline') && (
                 <label className="ml-1 flex items-center gap-1 text-[11px] text-blue-900">
                   <span>Вынос:</span>
-                  <input
-                    type="number"
+                  <MathNumberInput
                     step={2}
                     min={-30}
                     max={30}
                     value={dimOffsetMm}
-                    onChange={(e) => setDimOffsetMm(Number(e.target.value) || 0)}
-                    className="w-11 rounded border border-blue-200 bg-white px-1 py-0.5 font-mono-num text-[11px]"
+                    onCommit={(val) => setDimOffsetMm(val)}
+                    advanceOnEnter={false}
+                    className="w-11 rounded border border-blue-200 bg-white px-1 py-0.5 font-mono-num text-[11px] focus:border-blue-500 focus:outline-none"
                   />
                 </label>
               )}
@@ -4917,15 +4950,36 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
           {/* Floating Inline Module Editor (synced with 3D model) */}
           {selectedMod && docType === 'agreement' && (
             <div className="absolute bottom-4 left-4 z-20 w-72 rounded-xl border border-blue-200 bg-white p-3 text-xs shadow-xl print:hidden">
-              <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="mb-2 flex items-center justify-between gap-1 border-b border-slate-100 pb-2">
                 <span className="truncate font-bold text-slate-900">Редактирование на чертеже</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedModId(null)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onToggleModuleInteraction && (
+                    <button
+                      type="button"
+                      onClick={onToggleModuleInteraction}
+                      title={
+                        moduleInteraction
+                          ? 'Взаимодействие модулей ВКЛ'
+                          : 'Взаимодействие модулей ВЫКЛ'
+                      }
+                      className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
+                        moduleInteraction
+                          ? 'border-teal-300 bg-teal-50 text-teal-800'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Link2 className="h-2.5 w-2.5" />
+                      <span>Связь</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedModId(null)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
               <input
                 type="text"
@@ -4934,46 +4988,83 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
                 className="mb-2 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium"
               />
               <div className="grid grid-cols-3 gap-1.5">
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-slate-500">Ширина</span>
-                  <input
-                    type="number"
-                    step={10}
-                    min={100}
-                    value={selectedMod.w}
-                    onChange={(e) =>
-                      onUpdateModule(selectedMod.id, { w: Number(e.target.value) || 100 }, true)
-                    }
-                    className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs"
+                <div className="flex flex-col gap-0.5">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-500">Ширина</span>
+                    <MathNumberInput
+                      step={10}
+                      min={100}
+                      max={bounds.width}
+                      value={selectedMod.w}
+                      onCommit={(w) =>
+                        onUpdateModule(
+                          selectedMod.id,
+                          computeDirectionalResizePatch(selectedMod, 'w', w, resizeDirs),
+                          true,
+                        )
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
+                    />
+                  </label>
+                  <ResizeDirectionBar
+                    compact
+                    axis="w"
+                    value={resizeDirs.w}
+                    onChange={(wDir) => setResizeDirs((prev) => ({ ...prev, w: wDir }))}
                   />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-slate-500">Высота</span>
-                  <input
-                    type="number"
-                    step={10}
-                    min={16}
-                    value={selectedMod.h}
-                    onChange={(e) =>
-                      onUpdateModule(selectedMod.id, { h: Number(e.target.value) || 16 }, true)
-                    }
-                    className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs"
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-500">Высота</span>
+                    <MathNumberInput
+                      step={10}
+                      min={16}
+                      max={room.height}
+                      value={selectedMod.h}
+                      onCommit={(h) =>
+                        onUpdateModule(
+                          selectedMod.id,
+                          computeDirectionalResizePatch(selectedMod, 'h', h, resizeDirs),
+                          true,
+                        )
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
+                    />
+                  </label>
+                  <ResizeDirectionBar
+                    compact
+                    axis="h"
+                    value={resizeDirs.h}
+                    onChange={(hDir) => setResizeDirs((prev) => ({ ...prev, h: hDir }))}
                   />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[10px] text-slate-500">Глубина</span>
-                  <input
-                    type="number"
-                    step={10}
-                    min={16}
-                    value={selectedMod.d}
-                    onChange={(e) =>
-                      onUpdateModule(selectedMod.id, { d: Number(e.target.value) || 16 }, true)
-                    }
-                    className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs"
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-500">Глубина</span>
+                    <MathNumberInput
+                      step={10}
+                      min={16}
+                      max={bounds.depth}
+                      value={selectedMod.d}
+                      onCommit={(d) =>
+                        onUpdateModule(
+                          selectedMod.id,
+                          computeDirectionalResizePatch(selectedMod, 'd', d, resizeDirs),
+                          true,
+                        )
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
+                    />
+                  </label>
+                  <ResizeDirectionBar
+                    compact
+                    axis="d"
+                    value={resizeDirs.d}
+                    onChange={(dDir) => setResizeDirs((prev) => ({ ...prev, d: dDir }))}
                   />
-                </label>
+                </div>
               </div>
+              <ResizeDirectionSummary dirs={resizeDirs} />
               <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-slate-100 pt-2">
                 <div className="flex items-center gap-1">
                   <button
@@ -5287,22 +5378,19 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] text-slate-700">Диаметр узла:</span>
                           <div className="flex items-center gap-1">
-                            <input
-                              type="number"
+                            <MathNumberInput
                               min={60}
                               max={800}
                               step={10}
-                              value={Math.round(activeNodeState.diameterMm)}
-                              onChange={(e) =>
+                              value={activeNodeState.diameterMm}
+                              onCommit={(val) =>
                                 onUpdateSheetNodeState(activeSheetKey, {
                                   ...activeNodeState,
-                                  diameterMm: Math.max(
-                                    60,
-                                    Math.min(800, Number(e.target.value) || 220),
-                                  ),
+                                  diameterMm: val,
                                 })
                               }
-                              className="w-16 rounded border border-sky-200 bg-white px-1.5 py-0.5 font-mono-num text-xs"
+                              advanceOnEnter={false}
+                              className="w-16 rounded border border-sky-200 bg-white px-1.5 py-0.5 font-mono-num text-xs focus:border-blue-500 focus:outline-none"
                             />
                             <span className="text-[10px] text-slate-500">мм</span>
                           </div>

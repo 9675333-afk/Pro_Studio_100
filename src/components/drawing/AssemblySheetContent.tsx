@@ -1575,10 +1575,48 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         </clipPath>
       </defs>
 
-      {/* Module Header Caption */}
+      {/* Module Header Caption & Module Notes */}
       <text x={frameX + 5} y={frameY + 5.8} fontSize={2.75} fontWeight={700} fill="#0f172a">
         Корпус {spec.moduleIndex}: {mod.name} ({mod.w}×{mod.h}×{mod.d} мм)
       </text>
+      {mod.notes?.trim() &&
+        (() => {
+          const cleanNote = `Примечание: ${mod.notes.trim().replace(/\s+/g, ' ')}`;
+          const maxCharsPerLine = Math.max(40, Math.floor((stampX - frameX - 12) / 1.15));
+          const words = cleanNote.split(' ');
+          const lines: string[] = [];
+          let cur = '';
+          for (const w of words) {
+            const cand = cur ? `${cur} ${w}` : w;
+            if (cand.length > maxCharsPerLine && cur) {
+              lines.push(cur);
+              cur = w;
+            } else {
+              cur = cand;
+            }
+          }
+          if (cur) lines.push(cur);
+          const visibleLines = lines.slice(0, 2);
+          if (lines.length > 2) {
+            visibleLines[1] = `${visibleLines[1].slice(0, Math.max(8, maxCharsPerLine - 3))}...`;
+          }
+          return (
+            <g>
+              {visibleLines.map((ln, idx) => (
+                <text
+                  key={`mod-note-${idx}`}
+                  x={frameX + 5}
+                  y={frameY + 9.4 + idx * 3.1}
+                  fontSize={2.15}
+                  fontStyle="italic"
+                  fill="#1e3a8a"
+                >
+                  {ln}
+                </text>
+              ))}
+            </g>
+          );
+        })()}
 
       {/* Separated Facades / Drawers Isometric (Left by default, independently draggable!) */}
       {hasFacades && (

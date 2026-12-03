@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 680" width="820" height="680" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <defs>
+    <filter id="shadowCard" x="-5%" y="-3%" width="110%" height="108%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+
+  <rect width="820" height="680" fill="#eef2f6"/>
+  <text x="28" y="34" font-size="15" font-weight="700" fill="#0f172a">RightSidebar — Вкладки «Фрезеровки» и «Текстуры»</text>
+  <text x="28" y="54" font-size="11.5" fill="#475569">Назначение геометрии фасадов (Teal) и материалов (Blue) через Drag-and-Drop или по клику (Shift — на весь проект)</text>
+
+  <!-- Left Panel: Фрезеровки -->
+  <g transform="translate(46, 76)" filter="url(#shadowCard)">
+    <rect width="336" height="572" fill="#ffffff" stroke="#e2e8f0"/>
+    <!-- Header -->
+    <rect width="336" height="32" fill="#f8fafc"/>
+    <text x="12" y="20" font-size="11" font-weight="700" fill="#64748b">БИБЛИОТЕКА</text>
+    <text x="294" y="20" text-anchor="middle" font-size="10.5" fill="#475569">Свернуть</text>
+
+    <!-- Tabs -->
+    <g transform="translate(0, 32)">
+      <rect x="8" y="6" width="320" height="26" rx="6" fill="#f1f5f9"/>
+      <text x="39" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Мебель</text>
+      <text x="96" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Детали</text>
+      <text x="150" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Проёмы</text>
+      <rect x="179" y="8" width="77" height="22" rx="4" fill="#ffffff"/>
+      <text x="217.5" y="22.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f172a">Фрезеровки</text>
+      <text x="292" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Текстуры</text>
+    </g>
+
+    <!-- Search -->
+    <g transform="translate(10, 78)">
+      <rect width="316" height="30" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+      <text x="34" y="19" font-size="11.5" fill="#94a3b8">Поиск фрезеровки фасада...</text>
+    </g>
+
+    <text x="12" y="130" font-size="10.2" fill="#64748b">Перетащите фрезеровку на фасад или нажмите ✓</text>
+    <text x="12" y="143" font-size="10.2" fill="#64748b">(Shift — на все). Клик по карточке — 3D-осмотр.</text>
+
+    <!-- Milling Card 1 (Active/Hover) -->
+    <g transform="translate(10, 154)">
+      <rect width="316" height="86" rx="8" fill="#f0fdfa" stroke="#14b8a6"/>
+      <rect x="8" y="11" width="56" height="64" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+      <!-- 3D milled door preview -->
+      <rect x="16" y="16" width="40" height="54" rx="1" fill="#e2d9cc" stroke="#475569" stroke-width="0.9"/>
+      <rect x="22" y="22" width="28" height="42" fill="none" stroke="#64748b" stroke-width="0.9"/>
+      <rect x="27" y="27" width="18" height="32" fill="#d8cebf" stroke="#64748b" stroke-width="0.8"/>
+      <rect x="44" y="55" width="16" height="16" rx="3" fill="#0f766e"/>
+      <circle cx="51" cy="62" r="2.8" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+
+      <text x="74" y="24" font-size="12" font-weight="600" fill="#0f172a">Фрезеровка Fiesta (рамка 76 мм)</text>
+      <text x="74" y="39" font-size="10.3" fill="#64748b">Классический профиль 22 мм: фаска 14 мм,</text>
+      <text x="74" y="52" font-size="10.3" fill="#64748b">два V-паза, плато 39 мм, скос 23 мм.</text>
+      <text x="74" y="70" font-size="10.8" font-weight="600" fill="#0f766e" font-family="monospace">22 мм · рамка 76 мм</text>
+      <text x="272" y="70" text-anchor="end" font-size="10" font-weight="500" fill="#0f766e">Увеличить</text>
+
+      <!-- Check button -->
+      <rect x="280" y="29" width="28" height="28" rx="6" fill="#0d9488"/>
+      <polyline points="288,43 292,47 300,38" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Milling Card 2 -->
+    <g transform="translate(10, 248)">
+      <rect width="316" height="86" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="8" y="11" width="56" height="64" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+      <rect x="16" y="16" width="40" height="54" rx="1" fill="#e2d9cc" stroke="#475569" stroke-width="0.9"/>
+      <rect x="23" y="23" width="26" height="40" fill="#d8cebf" stroke="#475569" stroke-width="0.9"/>
+      <rect x="44" y="55" width="16" height="16" rx="3" fill="#0f172a" fill-opacity="0.72"/>
+      <circle cx="51" cy="62" r="2.8" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+
+      <text x="74" y="24" font-size="12" font-weight="600" fill="#0f172a">Прованс (рамка 55 мм, скос)</text>
+      <text x="74" y="39" font-size="10.3" fill="#64748b">Узкая элегантная рамка 55 мм с мягким</text>
+      <text x="74" y="52" font-size="10.3" fill="#64748b">внутренним скосом и глубокой филёнкой.</text>
+      <text x="74" y="70" font-size="10.8" font-weight="600" fill="#0f766e" font-family="monospace">22 мм · рамка 55 мм</text>
+      <text x="272" y="70" text-anchor="end" font-size="10" fill="#94a3b8">Увеличить</text>
+
+      <rect x="280" y="29" width="28" height="28" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+      <polyline points="288,43 292,47 300,38" fill="none" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Milling Card 3 -->
+    <g transform="translate(10, 342)">
+      <rect width="316" height="86" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="8" y="11" width="56" height="64" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+      <rect x="16" y="16" width="40" height="54" rx="1" fill="#e2d9cc" stroke="#475569" stroke-width="0.9"/>
+      <line x1="25" y1="16" x2="25" y2="70" stroke="#64748b" stroke-width="0.9"/>
+      <line x1="36" y1="16" x2="36" y2="70" stroke="#64748b" stroke-width="0.9"/>
+      <line x1="47" y1="16" x2="47" y2="70" stroke="#64748b" stroke-width="0.9"/>
+      <rect x="44" y="55" width="16" height="16" rx="3" fill="#0f172a" fill-opacity="0.72"/>
+      <circle cx="51" cy="62" r="2.8" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+
+      <text x="74" y="24" font-size="12" font-weight="600" fill="#0f172a">Модерн с пазами (3 линии)</text>
+      <text x="74" y="39" font-size="10.3" fill="#64748b">Лаконичный фасад с тремя аккуратными</text>
+      <text x="74" y="52" font-size="10.3" fill="#64748b">декоративными продольными канавками.</text>
+      <text x="74" y="70" font-size="10.8" font-weight="600" fill="#0f766e" font-family="monospace">22 мм · рамка 40 мм</text>
+
+      <rect x="280" y="29" width="28" height="28" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+      <polyline points="288,43 292,47 300,38" fill="none" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Milling Card 4 (Flat) -->
+    <g transform="translate(10, 436)">
+      <rect width="316" height="86" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="8" y="11" width="56" height="64" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+      <rect x="16" y="16" width="40" height="54" rx="1" fill="#e2d9cc" stroke="#475569" stroke-width="0.9"/>
+      <rect x="44" y="55" width="16" height="16" rx="3" fill="#0f172a" fill-opacity="0.72"/>
+      <circle cx="51" cy="62" r="2.8" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+
+      <text x="74" y="24" font-size="12" font-weight="600" fill="#0f172a">Гладкий фасад (без фрезеровки)</text>
+      <text x="74" y="39" font-size="10.3" fill="#64748b">Ровная минималистичная поверхность</text>
+      <text x="74" y="52" font-size="10.3" fill="#64748b">толщиной 18 мм с кромкой 2 мм.</text>
+      <text x="74" y="70" font-size="10.8" font-weight="600" fill="#0f766e" font-family="monospace">18 мм</text>
+
+      <rect x="280" y="29" width="28" height="28" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+      <polyline points="288,43 292,47 300,38" fill="none" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- Right Panel: Текстуры -->
+  <g transform="translate(438, 76)" filter="url(#shadowCard)">
+    <rect width="336" height="572" fill="#ffffff" stroke="#e2e8f0"/>
+    <!-- Header -->
+    <rect width="336" height="32" fill="#f8fafc"/>
+    <text x="12" y="20" font-size="11" font-weight="700" fill="#64748b">БИБЛИОТЕКА</text>
+    <text x="294" y="20" text-anchor="middle" font-size="10.5" fill="#475569">Свернуть</text>
+
+    <!-- Tabs -->
+    <g transform="translate(0, 32)">
+      <rect x="8" y="6" width="320" height="26" rx="6" fill="#f1f5f9"/>
+      <text x="39" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Мебель</text>
+      <text x="96" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Детали</text>
+      <text x="150" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Проёмы</text>
+      <text x="217.5" y="22.5" text-anchor="middle" font-size="10.5" fill="#475569">Фрезеровки</text>
+      <rect x="258" y="8" width="68" height="22" rx="4" fill="#ffffff"/>
+      <text x="292" y="22.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f172a">Текстуры</text>
+    </g>
+
+    <!-- Search + Slot Selector -->
+    <g transform="translate(10, 78)">
+      <rect width="316" height="30" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+      <text x="34" y="19" font-size="11.5" fill="#94a3b8">Поиск декора или ЛДСП...</text>
+
+      <text x="2" y="51" font-size="11" fill="#64748b">Клик назначит на:</text>
+      <rect x="134" y="37" width="182" height="22" rx="5" fill="#f1f5f9"/>
+      <rect x="136" y="39" width="54" height="18" rx="4" fill="#ffffff"/>
+      <text x="163" y="51.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1d4ed8">Фасад</text>
+      <text x="220" y="51.5" text-anchor="middle" font-size="10.5" fill="#475569">Корпус</text>
+      <text x="282" y="51.5" text-anchor="middle" font-size="10.5" fill="#475569">Столеш.</text>
+    </g>
+
+    <text x="12" y="156" font-size="10.2" fill="#64748b">Перетащите текстуру прямо на фасад, корпус или</text>
+    <text x="12" y="169" font-size="10.2" fill="#64748b">столешницу нужного 3D-модуля (Shift — на проект).</text>
+
+    <!-- Swatch Cards -->
+    <g transform="translate(10, 182)">
+      <rect width="316" height="56" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="9" y="10" width="36" height="36" rx="5" fill="#3D6C70" stroke="#cbd5e1"/>
+      <text x="56" y="25" font-size="12" font-weight="600" fill="#0f172a">МДФ Фиеста Тиловый</text>
+      <text x="56" y="42" font-size="11" fill="#64748b">МДФ 22 мм эмаль</text>
+      <text x="304" y="42" text-anchor="end" font-size="11" font-weight="600" fill="#334155" font-family="monospace">4 800 ₽/м²</text>
+    </g>
+
+    <g transform="translate(10, 245)">
+      <rect width="316" height="56" rx="8" fill="#eff6ff" stroke="#60a5fa"/>
+      <rect x="9" y="10" width="36" height="36" rx="5" fill="#C7A67B" stroke="#94a3b8"/>
+      <line x1="15" y1="10" x2="15" y2="46" stroke="#a98456" stroke-width="1.5"/>
+      <line x1="25" y1="10" x2="25" y2="46" stroke="#a98456" stroke-width="1.5"/>
+      <line x1="35" y1="10" x2="35" y2="46" stroke="#a98456" stroke-width="1.5"/>
+      <text x="56" y="25" font-size="12" font-weight="600" fill="#0f172a">ЛДСП Дуб Сонома</text>
+      <text x="56" y="42" font-size="11" fill="#64748b">ЛДСП Древесный</text>
+      <text x="304" y="42" text-anchor="end" font-size="11" font-weight="600" fill="#334155" font-family="monospace">1 950 ₽/м²</text>
+    </g>
+
+    <g transform="translate(10, 308)">
+      <rect width="316" height="56" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="9" y="10" width="36" height="36" rx="5" fill="#F5F4F0" stroke="#cbd5e1"/>
+      <text x="56" y="25" font-size="12" font-weight="600" fill="#0f172a">ЛДСП Белый альпийский</text>
+      <text x="56" y="42" font-size="11" fill="#64748b">ЛДСП 16 мм</text>
+      <text x="304" y="42" text-anchor="end" font-size="11" font-weight="600" fill="#334155" font-family="monospace">1 450 ₽/м²</text>
+    </g>
+
+    <g transform="translate(10, 371)">
+      <rect width="316" height="56" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="9" y="10" width="36" height="36" rx="5" fill="#464A52" stroke="#cbd5e1"/>
+      <text x="56" y="25" font-size="12" font-weight="600" fill="#0f172a">ЛДСП Графит серый</text>
+      <text x="56" y="42" font-size="11" fill="#64748b">ЛДСП 16 мм</text>
+      <text x="304" y="42" text-anchor="end" font-size="11" font-weight="600" fill="#334155" font-family="monospace">1 800 ₽/м²</text>
+    </g>
+
+    <g transform="translate(10, 434)">
+      <rect width="316" height="56" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="9" y="10" width="36" height="36" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+      <line x1="12" y1="42" x2="42" y2="14" stroke="#94a3b8" stroke-width="1.2"/>
+      <text x="56" y="25" font-size="12" font-weight="600" fill="#0f172a">Столешница Мрамор Каррара</text>
+      <text x="56" y="42" font-size="11" fill="#64748b">Постформинг 38 мм</text>
+      <text x="304" y="42" text-anchor="end" font-size="11" font-weight="600" fill="#334155" font-family="monospace">5 400 ₽/м²</text>
+    </g>
+
+    <text x="12" y="516" font-size="10.5" fill="#b45309">Перетащите карточку декора мышкой прямо на нужный</text>
+    <text x="12" y="530" font-size="10.5" fill="#b45309">3D-модуль на сцене.</text>
+  </g>
+</svg>

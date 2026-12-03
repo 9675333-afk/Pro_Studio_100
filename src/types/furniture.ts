@@ -62,6 +62,7 @@ export interface ModuleTemplate {
   defaultFrontMaterialId: string;
   defaultTopMaterialId: string;
   defaultFrontStyle?: FrontStyle;
+  defaultBacklight?: boolean;
   description: string;
 }
 
@@ -93,6 +94,8 @@ export interface SceneModule {
   hasRod: boolean;
   hasSink: boolean;
   hasOven: boolean;
+  hasBacklight?: boolean;
+  notes?: string;
   visible: boolean;
   locked: boolean;
 }
@@ -421,6 +424,34 @@ export interface SheetNodeState {
   calloutContourPos?: Record<string, number>;
 }
 
+export type SceneLuminaireType =
+  | 'track-spots'
+  | 'grazing-raking'
+  | 'studio-softbox'
+  | 'evening-gallery';
+
+export interface SceneVisualizationSettings {
+  luminaireType: SceneLuminaireType;
+  lightIntensity: number;
+  colorTempK: number;
+  envIntensity: number;
+  exposure: number;
+  shadowsEnabled: boolean;
+  showCeilingFixtures: boolean;
+  backlightEnabled: boolean;
+  backlightIntensity: number;
+  backlightColorTempK: number;
+  backlightSpread: number;
+  windowLightEnabled: boolean;
+  windowLightIntensity: number;
+  windowLightTempK: number;
+  sunIntensity: number;
+  sunAzimuthDeg: number;
+  sunElevationDeg: number;
+  shadowSoftness: number;
+  antialiasScale: number;
+}
+
 export interface ProjectData {
   name: string;
   orderName?: string;
@@ -436,5 +467,6 @@ export interface ProjectData {
   deletedSheetKeys?: string[];
   savedSections?: SavedSection[];
   activeSection?: SectionConfig;
+  visualizationSettings?: SceneVisualizationSettings;
   priceConfig: PriceConfig;
 }

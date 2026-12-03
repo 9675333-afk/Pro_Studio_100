@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Move, X } from 'lucide-react';
+import { MathNumberInput } from './MathNumberInput';
 
 interface MoveDialogProps {
   open: boolean;
@@ -62,11 +63,11 @@ export const MoveDialog: React.FC<MoveDialogProps> = ({
 
         <label className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-slate-600">Расстояние (мм)</span>
-          <input
-            type="number"
+          <MathNumberInput
             step={10}
             value={distance}
-            onChange={(e) => setDistance(Number(e.target.value))}
+            onCommit={(val) => setDistance(val)}
+            advanceOnEnter={false}
             className="rounded border border-slate-300 bg-slate-50 px-2 py-1.5 font-mono-num text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
           />
         </label>

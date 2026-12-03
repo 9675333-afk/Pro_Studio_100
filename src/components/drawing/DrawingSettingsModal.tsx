@@ -6,6 +6,7 @@ import {
   GOST_LINE_TYPES,
   GostLineTypeDef,
 } from '../../utils/drawingDefaults';
+import { MathNumberInput } from '../MathNumberInput';
 
 interface DrawingSettingsModalProps {
   open: boolean;
@@ -266,70 +267,70 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3 sm:grid-cols-2">
               <label className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-700">Шрифт размеров (мм):</span>
-                <input
-                  type="number"
+                <MathNumberInput
                   step={0.1}
+                  precision={2}
                   min={1.6}
                   max={5.0}
                   value={settings.textFontSizeMm}
-                  onChange={(e) =>
+                  onCommit={(val) =>
                     onChange({
                       ...settings,
-                      textFontSizeMm: Math.max(1.6, Math.min(5.0, Number(e.target.value) || 2.35)),
+                      textFontSizeMm: val,
                     })
                   }
-                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num focus:border-blue-500 focus:outline-none"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-700">Шрифт выносок полок (мм):</span>
-                <input
-                  type="number"
+                <MathNumberInput
                   step={0.1}
+                  precision={2}
                   min={2.0}
                   max={8.0}
                   value={settings.calloutFontSizeMm ?? 4.3}
-                  onChange={(e) =>
+                  onCommit={(val) =>
                     onChange({
                       ...settings,
-                      calloutFontSizeMm: Math.max(2.0, Math.min(8.0, Number(e.target.value) || 4.3)),
+                      calloutFontSizeMm: val,
                     })
                   }
-                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num focus:border-blue-500 focus:outline-none"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-700">Коэфф. увеличения при отдалении:</span>
-                <input
-                  type="number"
+                <MathNumberInput
                   step={0.05}
+                  precision={2}
                   min={0}
                   max={1.5}
                   value={settings.calloutZoomCoeff ?? 0.35}
-                  onChange={(e) =>
+                  onCommit={(val) =>
                     onChange({
                       ...settings,
-                      calloutZoomCoeff: Math.max(0, Math.min(1.5, Number(e.target.value) || 0)),
+                      calloutZoomCoeff: val,
                     })
                   }
-                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num focus:border-blue-500 focus:outline-none"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-700">Шрифт спецификации (мм):</span>
-                <input
-                  type="number"
+                <MathNumberInput
                   step={0.1}
+                  precision={2}
                   min={2.0}
                   max={5.5}
                   value={settings.specFontSizeMm ?? 3.0}
-                  onChange={(e) =>
+                  onCommit={(val) =>
                     onChange({
                       ...settings,
-                      specFontSizeMm: Math.max(2.0, Math.min(5.5, Number(e.target.value) || 3.0)),
+                      specFontSizeMm: val,
                     })
                   }
-                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                  className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num focus:border-blue-500 focus:outline-none"
                 />
               </label>
               <label className="flex cursor-pointer items-center gap-2 sm:col-span-2">
@@ -379,19 +380,19 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
                   <span className="font-medium text-slate-700">
                     {settings.dimEndStyle === 'tick' ? 'Размер засечки (мм):' : 'Длина стрелки (мм):'}
                   </span>
-                  <input
-                    type="number"
+                  <MathNumberInput
                     step={0.2}
+                    precision={2}
                     min={1.2}
                     max={4.5}
                     value={settings.arrowLenMm}
-                    onChange={(e) =>
+                    onCommit={(val) =>
                       onChange({
                         ...settings,
-                        arrowLenMm: Math.max(1.2, Math.min(4.5, Number(e.target.value) || 2.2)),
+                        arrowLenMm: val,
                       })
                     }
-                    className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num"
+                    className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono-num focus:border-blue-500 focus:outline-none"
                   />
                 </label>
                 <label className="flex items-center justify-between gap-2">

@@ -1202,7 +1202,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-5">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-3 sm:p-5">
       <div className="flex h-[92vh] w-full max-w-[1440px] flex-col rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden text-slate-100">
         {/* Top Bar */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3 bg-slate-950">

@@ -1,0 +1,161 @@
+import * as THREE from 'three';
+import { SceneLuminaireType, SceneVisualizationSettings } from '../types/furniture';
+
+export const LUMINAIRE_PRESETS: Array<{
+  id: SceneLuminaireType;
+  name: string;
+  subtitle: string;
+}> = [
+  {
+    id: 'track-spots',
+    name: 'Трековые софиты',
+    subtitle: 'Направленный свет сверху, чёткие тени фрезы',
+  },
+  {
+    id: 'grazing-raking',
+    name: 'Скользящий боковой',
+    subtitle: 'Подчёркивает V-пазы и фаски под острым углом',
+  },
+  {
+    id: 'studio-softbox',
+    name: 'Студийный софтбокс',
+    subtitle: 'Широкие софтбоксы, точная оценка цвета и блеска',
+  },
+  {
+    id: 'evening-gallery',
+    name: 'Вечерняя галерея',
+    subtitle: 'Тёмный зал, драматичный акцент на центр',
+  },
+];
+
+export const KELVIN_QUICK_PRESETS = [
+  { k: 2700, label: '2700K' },
+  { k: 3500, label: '3500K' },
+  { k: 4500, label: '4500K' },
+  { k: 6000, label: '6000K' },
+];
+
+export const DEFAULT_VISUALIZATION_SETTINGS: SceneVisualizationSettings = {
+  luminaireType: 'track-spots',
+  lightIntensity: 1.05,
+  colorTempK: 4200,
+  envIntensity: 0.55,
+  exposure: 1.06,
+  shadowsEnabled: true,
+  showCeilingFixtures: true,
+  backlightEnabled: true,
+  backlightIntensity: 1.25,
+  backlightColorTempK: 3500,
+  backlightSpread: 1.15,
+  windowLightEnabled: true,
+  windowLightIntensity: 1.2,
+  windowLightTempK: 5600,
+  sunIntensity: 1.0,
+  sunAzimuthDeg: 38,
+  sunElevationDeg: 48,
+  shadowSoftness: 2.2,
+  antialiasScale: 1.5,
+};
+
+const VALID_LUMINAIRES: SceneLuminaireType[] = [
+  'track-spots',
+  'grazing-raking',
+  'studio-softbox',
+  'evening-gallery',
+];
+
+export function mergeVisualizationSettings(
+  saved?: Partial<SceneVisualizationSettings> | null,
+): SceneVisualizationSettings {
+  if (!saved || typeof saved !== 'object') {
+    return { ...DEFAULT_VISUALIZATION_SETTINGS };
+  }
+  const luminaireType = VALID_LUMINAIRES.includes(saved.luminaireType as SceneLuminaireType)
+    ? (saved.luminaireType as SceneLuminaireType)
+    : DEFAULT_VISUALIZATION_SETTINGS.luminaireType;
+  const clamp = (val: unknown, fallback: number, min: number, max: number) =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
+  const bool = (val: unknown, fallback: boolean) =>
+    typeof val === 'boolean' ? val : fallback;
+
+  return {
+    luminaireType,
+    lightIntensity: clamp(saved.lightIntensity, DEFAULT_VISUALIZATION_SETTINGS.lightIntensity, 0.2, 2.5),
+    colorTempK: Math.round(clamp(saved.colorTempK, DEFAULT_VISUALIZATION_SETTINGS.colorTempK, 2200, 7500)),
+    envIntensity: clamp(saved.envIntensity, DEFAULT_VISUALIZATION_SETTINGS.envIntensity, 0, 1.5),
+    exposure: clamp(saved.exposure, DEFAULT_VISUALIZATION_SETTINGS.exposure, 0.7, 1.6),
+    shadowsEnabled: bool(saved.shadowsEnabled, DEFAULT_VISUALIZATION_SETTINGS.shadowsEnabled),
+    showCeilingFixtures: bool(saved.showCeilingFixtures, DEFAULT_VISUALIZATION_SETTINGS.showCeilingFixtures),
+    backlightEnabled: bool(saved.backlightEnabled, DEFAULT_VISUALIZATION_SETTINGS.backlightEnabled),
+    backlightIntensity: clamp(saved.backlightIntensity, DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity, 0.1, 2.5),
+    backlightColorTempK: Math.round(
+      clamp(saved.backlightColorTempK, DEFAULT_VISUALIZATION_SETTINGS.backlightColorTempK, 2200, 7500),
+    ),
+    backlightSpread: clamp(saved.backlightSpread, DEFAULT_VISUALIZATION_SETTINGS.backlightSpread, 0.5, 2.0),
+    windowLightEnabled: bool(saved.windowLightEnabled, DEFAULT_VISUALIZATION_SETTINGS.windowLightEnabled),
+    windowLightIntensity: clamp(
+      saved.windowLightIntensity,
+      DEFAULT_VISUALIZATION_SETTINGS.windowLightIntensity,
+      0,
+      2.5,
+    ),
+    windowLightTempK: Math.round(
+      clamp(saved.windowLightTempK, DEFAULT_VISUALIZATION_SETTINGS.windowLightTempK, 2700, 7500),
+    ),
+    sunIntensity: clamp(saved.sunIntensity, DEFAULT_VISUALIZATION_SETTINGS.sunIntensity, 0, 2.0),
+    sunAzimuthDeg: Math.round(clamp(saved.sunAzimuthDeg, DEFAULT_VISUALIZATION_SETTINGS.sunAzimuthDeg, 0, 360)),
+    sunElevationDeg: Math.round(
+      clamp(saved.sunElevationDeg, DEFAULT_VISUALIZATION_SETTINGS.sunElevationDeg, 5, 85),
+    ),
+    shadowSoftness: clamp(saved.shadowSoftness, DEFAULT_VISUALIZATION_SETTINGS.shadowSoftness, 1, 5),
+    antialiasScale: clamp(saved.antialiasScale, DEFAULT_VISUALIZATION_SETTINGS.antialiasScale, 1, 2),
+  };
+}
+
+/**
+ * Converts Kelvin color temperature (1800K - 10000K) to sRGB Three.js Color.
+ * Based on Tanner Helland approximation, tuned for realistic luminaire visibility.
+ */
+export function kelvinToColor(kelvin: number, out: THREE.Color): THREE.Color {
+  const temp = Math.max(1800, Math.min(10000, kelvin)) / 100;
+  let r = 255;
+  let g = 255;
+  let b = 255;
+
+  if (temp <= 66) {
+    r = 255;
+    g = 99.4708025861 * Math.log(temp) - 161.1195681661;
+    if (temp <= 19) {
+      b = 0;
+    } else {
+      b = 138.5177312231 * Math.log(temp - 10) - 305.0447927307;
+    }
+  } else {
+    r = 329.698727446 * Math.pow(temp - 60, -0.1332047592);
+    g = 288.1221695283 * Math.pow(temp - 60, -0.0755148492);
+    b = 255;
+  }
+
+  const clamp255 = (v: number) => Math.max(0, Math.min(255, v)) / 255;
+  out.setRGB(clamp255(r), clamp255(g), clamp255(b), THREE.SRGBColorSpace);
+  return out;
+}
+
+export function getKelvinBadge(kelvin: number): string {
+  if (kelvin <= 2900) return 'Тёплый уют (лампа накаливания)';
+  if (kelvin <= 3800) return 'Тёплый белый (галоген / шоурум)';
+  if (kelvin <= 5000) return 'Нейтральный дневной';
+  return 'Холодный белый / северный свет';
+}
+
+export function getSunDirectionLabel(deg: number): string {
+  const d = ((deg % 360) + 360) % 360;
+  if (d >= 337.5 || d < 22.5) return 'Спереди';
+  if (d < 67.5) return 'Спереди-справа';
+  if (d < 112.5) return 'Справа';
+  if (d < 157.5) return 'Сзади-справа';
+  if (d < 202.5) return 'Сзади (от стены)';
+  if (d < 247.5) return 'Сзади-слева';
+  if (d < 292.5) return 'Слева';
+  return 'Спереди-слева';
+}
