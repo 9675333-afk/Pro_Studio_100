@@ -32,6 +32,8 @@ interface VisualizationSettingsModalProps {
   selectedModule: SceneModule | null;
   backlightCount: number;
   windowCount: number;
+  advancedSurfaceMode?: boolean;
+  onToggleAdvancedSurfaceMode?: () => void;
   onChange: (patch: Partial<SceneVisualizationSettings>) => void;
   onReset: () => void;
   onSwitchRenderMode?: (mode: RenderMode) => void;
@@ -48,6 +50,8 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
   selectedModule,
   backlightCount,
   windowCount,
+  advancedSurfaceMode = false,
+  onToggleAdvancedSurfaceMode,
   onChange,
   onReset,
   onSwitchRenderMode,
@@ -703,6 +707,23 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                 </div>
               </div>
             </div>
+
+            {onToggleAdvancedSurfaceMode && (
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-2.5 py-2 text-[10px] text-slate-200 hover:border-slate-700">
+                <div>
+                  <div className="font-semibold text-white">Расширенный режим текстур</div>
+                  <div className="text-[9px] text-slate-400">
+                    Слайдеры рельефа/матовости и массовое назначение пресетов
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={advancedSurfaceMode}
+                  onChange={onToggleAdvancedSurfaceMode}
+                  className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-teal-500"
+                />
+              </label>
+            )}
           </div>
         )}
       </div>

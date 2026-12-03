@@ -32,6 +32,8 @@ import { FACADE_PROFILES } from '../data/facadeProfiles';
 import { MATERIAL_MAP, MATERIALS } from '../data/materials';
 import { buildFurnitureGroup } from '../three/furnitureBuilder';
 import {
+  EdgeThicknessMm,
+  ModuleEdgeConfig,
   ModuleTemplate,
   PriceConfig,
   RenderMode,
@@ -208,6 +210,7 @@ interface ModuleCardModalProps {
   onUpdateModule: (id: string, patch: Partial<SceneModule>, commitHistory?: boolean) => void;
   onApplyMaterialAll: (slot: 'body' | 'front' | 'top', materialId: string) => void;
   onApplyMillingAll?: (profileId: string) => void;
+  onApplyEdgeConfigAll?: (edgeConfig: ModuleEdgeConfig) => void;
   onDuplicateModule?: (id: string) => void;
   onDeleteModule?: (id: string) => void;
   onOpenShowroom?: () => void;
@@ -215,6 +218,7 @@ interface ModuleCardModalProps {
     templateId: string,
     overrides: Partial<Omit<SceneModule, 'id' | 'templateId'>>,
   ) => void;
+  materialRevision?: number;
   onClose: () => void;
 }
 
@@ -262,10 +266,12 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   onUpdateModule,
   onApplyMaterialAll,
   onApplyMillingAll,
+  onApplyEdgeConfigAll,
   onDuplicateModule,
   onDeleteModule,
   onOpenShowroom,
   onAddCustomizedTemplate,
+  materialRevision = 0,
   onClose,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -290,6 +296,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     ghostWireMat: THREE.LineBasicMaterial;
     lastEntityId: string | null;
     resetView: () => void;
+    requestRender: () => void;
   } | null>(null);
 
   const prevDimsRef = useRef<{ entityKey: string | null; w: number; h: number; d: number } | null>(
@@ -298,15 +305,28 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   const resizeAnimRef = useRef<ResizeAnimationState | null>(null);
 
   const isPlaced = Boolean(module);
-  const [templateDraft, setTemplateDraft] = useState<SceneModule | null>(() =>
-    template ? createDraftModuleFromTemplate(template) : null,
+  const [draftState, setDraftState] = useState<{ templateId: string; mod: SceneModule } | null>(
+    () =>
+      template && !module
+        ? { templateId: template.id, mod: createDraftModuleFromTemplate(template) }
+        : null,
   );
 
   useEffect(() => {
-    if (template && !module) {
-      setTemplateDraft(createDraftModuleFromTemplate(template));
+    if (!open) {
+      setDraftState(null);
+      resizeAnimRef.current = null;
+      prevDimsRef.current = null;
     }
-  }, [template, module]);
+  }, [open]);
+
+  const templateDraft: SceneModule | null = useMemo(() => {
+    if (!template || module) return null;
+    if (draftState && draftState.templateId === template.id) {
+      return draftState.mod;
+    }
+    return createDraftModuleFromTemplate(template);
+  }, [template, module, draftState]);
 
   const activeMod: SceneModule | null = module ?? templateDraft;
 
@@ -375,8 +395,11 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     if (!activeMod) return;
     if (module) {
       onUpdateModule(module.id, patch, true);
-    } else {
-      setTemplateDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    } else if (template) {
+      setDraftState((prev) => {
+        const base = prev && prev.templateId === template.id ? prev.mod : activeMod;
+        return { templateId: template.id, mod: { ...base, ...patch } };
+      });
     }
   };
 
@@ -426,15 +449,43 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     const width = container.clientWidth || 520;
     const height = container.clientHeight || 440;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    const isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return true;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      return;
+    }
+
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.localClippingEnabled = true;
+    renderer.domElement.dataset.recorderSource = 'modal-3d';
+    (renderer.domElement as unknown as { __pro100RenderNow?: () => void }).__pro100RenderNow = () => {
+      renderer.render(scene, camera);
+    };
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -453,7 +504,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.75);
     keyLight.position.set(-2.4, 3.2, 1.8);
-    keyLight.castShadow = true;
+    keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0003;
     scene.add(keyLight);
@@ -544,64 +595,57 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     scene.add(ghostGroup);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
 
-    const resetView = () => {
-      rootGroup.scale.set(1, 1, 1);
-      rootGroup.position.set(0, 0, 0);
-      const box = new THREE.Box3().setFromObject(rootGroup);
-      if (box.isEmpty()) return;
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 0.3);
-      const fovRad = THREE.MathUtils.degToRad(camera.fov);
-      const fitDist = (maxDim * 0.78) / Math.tan(fovRad / 2) + maxDim * 0.45;
-      const viewDir = new THREE.Vector3(0.68, 0.42, 1.0).normalize();
-      camera.position.copy(center).addScaledVector(viewDir, fitDist);
-      controls.minDistance = maxDim * 0.55;
-      controls.maxDistance = maxDim * 5.2;
-      controls.target.copy(center);
-      controls.update();
-    };
-
-    sceneEngineRef.current = {
-      scene,
-      camera,
-      renderer,
-      controls,
-      amb,
-      keyLight,
-      fillLight,
-      floorMesh,
-      grid,
-      rootGroup,
-      neighborGhostGroup,
-      neighborFillMat,
-      neighborEdgeMat,
-      updateNeighborClipPlanes,
-      highlightGroup,
-      ghostGroup,
-      ghostFillMat,
-      ghostWireMat,
-      lastEntityId: null,
-      resetView,
-    };
+    let disposed = false;
+    let rafId = 0;
+    let syncTimerId = 0;
+    let renderBusy = false;
+    let renderDirty = false;
+    let contextLost = false;
 
     const T_PHASE1 = 380;
     const T_PHASE2 = 340;
     const T_FADE = 280;
     const T_TOTAL = T_PHASE1 + T_PHASE2 + T_FADE;
 
-    let animId = 0;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
+    function afterDraw(cb: () => void) {
+      if (disposed) return;
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || !gl.fenceSync) {
+        syncTimerId = window.setTimeout(cb, 80);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      let polls = 0;
+      const poll = () => {
+        if (disposed) return;
+        polls += 1;
+        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (state === gl.UNSIGNALED && polls < 40) {
+          syncTimerId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          syncTimerId = window.setTimeout(cb, 80);
+        }
+      };
+      syncTimerId = window.setTimeout(poll, 5);
+    }
 
+    const stepAndRender = () => {
+      if (disposed || contextLost) {
+        renderBusy = false;
+        return;
+      }
+
+      let animActive = false;
       const anim = resizeAnimRef.current;
       if (anim && anim.active) {
         const elapsed = performance.now() - anim.startTime;
-        let modBox: BoxBoundsMm;
-        let ghostBox: BoxBoundsMm;
+        let modBox: BoxBoundsMm | null = null;
+        let ghostBox: BoxBoundsMm | null = null;
         let ghostAlpha = 1;
 
         if (elapsed < T_PHASE1) {
@@ -616,6 +660,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
             ghostBox = anim.oldBox;
           }
           ghostAlpha = 1;
+          animActive = true;
         } else if (elapsed < T_PHASE1 + T_PHASE2) {
           const p = easeInOutCubic((elapsed - T_PHASE1) / T_PHASE2);
           if (anim.isGrowing) {
@@ -628,11 +673,13 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
             ghostBox = lerpBox(anim.oldBox, anim.newBox, p);
           }
           ghostAlpha = 1;
+          animActive = true;
         } else if (elapsed < T_TOTAL) {
           const p = easeOutCubic((elapsed - T_PHASE1 - T_PHASE2) / T_FADE);
           modBox = anim.newBox;
           ghostBox = anim.newBox;
           ghostAlpha = 1 - p;
+          animActive = true;
         } else {
           // Завершение: возвращаем центр rootGroup в (0, 0, 0) без скачка камеры
           anim.active = false;
@@ -660,57 +707,142 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
           grid.position.y = -0.001;
           ghostGroup.visible = false;
           resizeAnimRef.current = null;
-          controls.update();
-          renderer.render(scene, camera);
-          return;
         }
 
-        anim.currentModBox = modBox;
-        const mw = Math.max(10, modBox.maxX - modBox.minX);
-        const mh = Math.max(10, modBox.maxY - modBox.minY);
-        const md = Math.max(10, modBox.maxZ - modBox.minZ);
-        const mcx = (modBox.minX + modBox.maxX) * 0.5;
-        const mcz = (modBox.minZ + modBox.maxZ) * 0.5;
+        if (animActive && modBox && ghostBox) {
+          anim.currentModBox = modBox;
+          const mw = Math.max(10, modBox.maxX - modBox.minX);
+          const mh = Math.max(10, modBox.maxY - modBox.minY);
+          const md = Math.max(10, modBox.maxZ - modBox.minZ);
+          const mcx = (modBox.minX + modBox.maxX) * 0.5;
+          const mcz = (modBox.minZ + modBox.maxZ) * 0.5;
 
-        rootGroup.scale.set(mw / anim.newW, mh / anim.newH, md / anim.newD);
-        rootGroup.position.set(mcx * MM, modBox.minY * MM, mcz * MM);
+          rootGroup.scale.set(mw / anim.newW, mh / anim.newH, md / anim.newD);
+          rootGroup.position.set(mcx * MM, modBox.minY * MM, mcz * MM);
 
-        const gw = Math.max(10, ghostBox.maxX - ghostBox.minX) * MM;
-        const gh = Math.max(10, ghostBox.maxY - ghostBox.minY) * MM;
-        const gd = Math.max(10, ghostBox.maxZ - ghostBox.minZ) * MM;
-        ghostGroup.visible = ghostAlpha > 0.01;
-        ghostGroup.position.set(
-          (ghostBox.minX + ghostBox.maxX) * 0.5 * MM,
-          (ghostBox.minY + ghostBox.maxY) * 0.5 * MM,
-          (ghostBox.minZ + ghostBox.maxZ) * 0.5 * MM,
-        );
-        ghostGroup.scale.set(gw, gh, gd);
-        ghostFillMat.opacity = 0.09 * ghostAlpha;
-        ghostWireMat.opacity = 0.9 * ghostAlpha;
+          const gw = Math.max(10, ghostBox.maxX - ghostBox.minX) * MM;
+          const gh = Math.max(10, ghostBox.maxY - ghostBox.minY) * MM;
+          const gd = Math.max(10, ghostBox.maxZ - ghostBox.minZ) * MM;
+          ghostGroup.visible = ghostAlpha > 0.01;
+          ghostGroup.position.set(
+            (ghostBox.minX + ghostBox.maxX) * 0.5 * MM,
+            (ghostBox.minY + ghostBox.maxY) * 0.5 * MM,
+            (ghostBox.minZ + ghostBox.maxZ) * 0.5 * MM,
+          );
+          ghostGroup.scale.set(gw, gh, gd);
+          ghostFillMat.opacity = 0.09 * ghostAlpha;
+          ghostWireMat.opacity = 0.9 * ghostAlpha;
 
-        const lowestY = Math.min(modBox.minY, ghostBox.minY) * MM;
-        floorMesh.position.y = lowestY - 0.002;
-        grid.position.y = lowestY - 0.001;
+          const lowestY = Math.min(modBox.minY, ghostBox.minY) * MM;
+          floorMesh.position.y = lowestY - 0.002;
+          grid.position.y = lowestY - 0.001;
+        }
       }
 
-      controls.update();
+      const controlsMoving = controls.update();
       renderer.render(scene, camera);
+
+      const done = () => {
+        renderBusy = false;
+        if (!disposed && !contextLost && (renderDirty || animActive || controlsMoving)) {
+          requestRender();
+        }
+      };
+      if (isSoftwareGl) afterDraw(done);
+      else done();
     };
-    animate();
+
+    const requestRender = () => {
+      if (disposed || contextLost) return;
+      if (renderBusy) {
+        renderDirty = true;
+        return;
+      }
+      renderBusy = true;
+      rafId = requestAnimationFrame(() => {
+        renderDirty = false;
+        stepAndRender();
+      });
+    };
+
+    const resetView = () => {
+      rootGroup.scale.set(1, 1, 1);
+      rootGroup.position.set(0, 0, 0);
+      const box = new THREE.Box3().setFromObject(rootGroup);
+      if (box.isEmpty()) return;
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 0.3);
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const fitDist = (maxDim * 0.78) / Math.tan(fovRad / 2) + maxDim * 0.45;
+      const viewDir = new THREE.Vector3(0.68, 0.42, 1.0).normalize();
+      camera.position.copy(center).addScaledVector(viewDir, fitDist);
+      controls.minDistance = maxDim * 0.55;
+      controls.maxDistance = maxDim * 5.2;
+      controls.target.copy(center);
+      controls.update();
+      requestRender();
+    };
+
+    sceneEngineRef.current = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      amb,
+      keyLight,
+      fillLight,
+      floorMesh,
+      grid,
+      rootGroup,
+      neighborGhostGroup,
+      neighborFillMat,
+      neighborEdgeMat,
+      updateNeighborClipPlanes,
+      highlightGroup,
+      ghostGroup,
+      ghostFillMat,
+      ghostWireMat,
+      lastEntityId: null,
+      resetView,
+      requestRender,
+    };
+
+    controls.addEventListener('change', requestRender);
+    requestRender();
+
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+      contextLost = true;
+      renderBusy = false;
+    };
+    const handleContextRestored = () => {
+      contextLost = false;
+      requestRender();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     const ro = new ResizeObserver(() => {
+      if (disposed) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
       if (w <= 0 || h <= 0) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     });
     ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      clearTimeout(syncTimerId);
       ro.disconnect();
+      controls.removeEventListener('change', requestRender);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       sceneEngineRef.current = null;
       resizeAnimRef.current = null;
       controls.dispose();
@@ -886,10 +1018,10 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     eng.fillLight.intensity = rakingLight ? 0.45 : 0.72;
 
     const prev = prevDimsRef.current;
+    const isSameEntity = eng.lastEntityId === entityKey && prev?.entityKey === entityKey;
     const dimsChanged =
-      prev &&
-      prev.entityKey === entityKey &&
-      (prev.w !== activeMod.w || prev.h !== activeMod.h || prev.d !== activeMod.d);
+      isSameEntity &&
+      Boolean(prev && (prev.w !== activeMod.w || prev.h !== activeMod.h || prev.d !== activeMod.d));
 
     if (dimsChanged && prev) {
       const { oldBox, newBox } = computeAnchoredBoxes(
@@ -985,6 +1117,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
       eng.lastEntityId = entityKey;
       eng.resetView();
     }
+    eng.requestRender();
   }, [
     open,
     entityKey,
@@ -999,6 +1132,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     activeMod?.thickness,
     activeMod?.frontStyle,
     activeMod?.frontProfileId,
+    activeMod?.edgeConfig,
     activeMod?.bodyMaterialId,
     activeMod?.frontMaterialId,
     activeMod?.topMaterialId,
@@ -1015,6 +1149,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     rakingLight,
     showNeighborGhosts,
     allModules,
+    materialRevision,
   ]);
 
   // Highlight clicked part in 3D preview
@@ -1035,7 +1170,10 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
       });
     }
 
-    if (highlightedBoxes.length === 0) return;
+    if (highlightedBoxes.length === 0) {
+      eng.requestRender();
+      return;
+    }
     const MM = 0.001;
     for (const b of highlightedBoxes) {
       const boxGeo = new THREE.BoxGeometry(
@@ -1061,6 +1199,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
 
       eng.highlightGroup.add(fillMesh, edgeLine);
     }
+    eng.requestRender();
   }, [open, highlightedBoxes]);
 
   if (!open || !activeMod) return null;
@@ -1978,9 +2117,10 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
                         <button
                           type="button"
                           onClick={onOpenShowroom}
+                          title="Открыть 3D выставочный зал фасадов и освещения"
                           className="text-[10px] font-semibold text-blue-600 hover:underline"
                         >
-                          Шоурум света
+                          Шоурум фасадов
                         </button>
                       )}
                     </div>
@@ -2019,6 +2159,107 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Edge Banding / Bevel Radius */}
+              {(() => {
+                const isSingleBoard =
+                  activeMod.kind === 'panel' ||
+                  activeMod.kind === 'shelf-board' ||
+                  activeMod.kind === 'countertop-board';
+                const currentEdges: Required<ModuleEdgeConfig> = {
+                  frontEdgeMm: activeMod.edgeConfig?.frontEdgeMm ?? 2,
+                  bodyVisibleEdgeMm: activeMod.edgeConfig?.bodyVisibleEdgeMm ?? 1,
+                  bodyHiddenEdgeMm: activeMod.edgeConfig?.bodyHiddenEdgeMm ?? 0.5,
+                  topEdgeMm: activeMod.edgeConfig?.topEdgeMm ?? 2,
+                };
+                const rawEdgeRows: Array<{
+                  key: keyof ModuleEdgeConfig;
+                  label: string;
+                  value: EdgeThicknessMm;
+                  show: boolean;
+                }> = [
+                  {
+                    key: 'frontEdgeMm',
+                    label: isSingleBoard ? 'Кромка панели' : 'Фасады',
+                    value: currentEdges.frontEdgeMm,
+                    show: supportsFacades || activeMod.kind === 'panel' || activeMod.kind === 'shelf-board',
+                  },
+                  {
+                    key: 'bodyVisibleEdgeMm',
+                    label: 'Корпус (лицо)',
+                    value: currentEdges.bodyVisibleEdgeMm,
+                    show: !isSingleBoard,
+                  },
+                  {
+                    key: 'bodyHiddenEdgeMm',
+                    label: 'Корпус (скрытые)',
+                    value: currentEdges.bodyHiddenEdgeMm,
+                    show: !isSingleBoard,
+                  },
+                  {
+                    key: 'topEdgeMm',
+                    label: 'Столешница',
+                    value: currentEdges.topEdgeMm,
+                    show: activeMod.hasCountertop || activeMod.kind === 'countertop-board',
+                  },
+                ];
+                const edgeRows = rawEdgeRows.filter((r) => r.show);
+
+                if (edgeRows.length === 0) return null;
+                const EDGE_STEPS: EdgeThicknessMm[] = [0, 0.5, 1, 2];
+
+                return (
+                  <div className="border-t border-slate-200 pt-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        Кромка (завал в 3D)
+                      </span>
+                      {module && onApplyEdgeConfigAll && (
+                        <button
+                          type="button"
+                          onClick={() => onApplyEdgeConfigAll(currentEdges)}
+                          className="text-[10px] font-medium text-blue-600 hover:underline"
+                        >
+                          Ко всем
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      {edgeRows.map((row) => (
+                        <div key={row.key} className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-600 truncate">{row.label}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {EDGE_STEPS.map((stepVal) => {
+                              const active = row.value === stepVal;
+                              return (
+                                <button
+                                  key={stepVal}
+                                  type="button"
+                                  onClick={() =>
+                                    patchActive({
+                                      edgeConfig: {
+                                        ...activeMod.edgeConfig,
+                                        [row.key]: stepVal,
+                                      },
+                                    })
+                                  }
+                                  className={`rounded px-1.5 py-0.5 font-mono-num text-[10px] border transition-colors ${
+                                    active
+                                      ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {stepVal === 0 ? '0' : `${stepVal} мм`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Notes (Printed on Assembly Drawings) */}
               <div className="border-t border-slate-200 pt-3">
@@ -2149,6 +2390,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
                         thickness: activeMod.thickness,
                         frontStyle: activeMod.frontStyle,
                         frontProfileId: activeMod.frontProfileId,
+                        edgeConfig: activeMod.edgeConfig,
                         bodyMaterialId: activeMod.bodyMaterialId,
                         frontMaterialId: activeMod.frontMaterialId,
                         topMaterialId: activeMod.topMaterialId,

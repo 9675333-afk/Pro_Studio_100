@@ -3812,6 +3812,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
             >
               <svg
                 ref={svgRef}
+                data-recorder-source="2d-sheet"
                 viewBox={`0 0 ${sheetSize.w} ${sheetSize.h}`}
                 className="h-full w-full select-none"
                 style={{

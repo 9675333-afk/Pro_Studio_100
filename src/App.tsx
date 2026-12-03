@@ -10,11 +10,13 @@ import { RightSidebar } from './components/RightSidebar';
 import { RoomModal } from './components/RoomModal';
 import { SceneViewport, SceneViewportHandle } from './components/SceneViewport';
 import { TopToolbar } from './components/TopToolbar';
+import { VideoRecorderStudio } from './components/VideoRecorderStudio';
 import { VisualizationSettingsModal } from './components/VisualizationSettingsModal';
 import { ROOM_FEATURE_MAP, TEMPLATE_MAP } from './data/catalog';
 import { FACADE_PROFILE_MAP } from './data/facadeProfiles';
-import { MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
+import { MATERIALS, MATERIAL_MAP, createDefaultPriceConfig } from './data/materials';
 import { PROJECT_PRESETS } from './data/presets';
+import { TEXTURE_PRESET_MAP } from './data/texturePresets';
 import {
   CameraViewMode,
   CustomDimension,
@@ -27,6 +29,7 @@ import {
   DrawingLineSettings,
   FrontStyle,
   GridStepMm,
+  MaterialSurfaceOverride,
   ModuleTemplate,
   PriceConfig,
   ProjectData,
@@ -38,6 +41,7 @@ import {
   SceneVisualizationSettings,
   SectionConfig,
   SheetNodeState,
+  TexturePresetId,
 } from './types/furniture';
 import { calculateBOM, exportBOMtoCSV } from './utils/costCalculator';
 import { mergeLineSettings } from './utils/drawingDefaults';
@@ -54,10 +58,42 @@ import {
   snapPosition,
 } from './utils/snapEngine';
 import { playToolExitClick } from './utils/soundFx';
+import { setMaterialSurfaceOverrides } from './three/proceduralTextures';
+import {
+  CompletedRecording,
+  RecordedCue,
+  RecordedCueCategory,
+  RecorderConfig,
+  RecordingStatus,
+  RecordingWorkspace,
+} from './types/recording';
+import {
+  describeCameraModeChanged,
+  describeDimensionAdded,
+  describeDrawingAction,
+  describeEdgeConfig,
+  describeFeatureAdded,
+  describeMaterialApplied,
+  describeMillingApplied,
+  describeModuleAdded,
+  describeModuleDeleted,
+  describeModuleDuplicated,
+  describeModuleMoved,
+  describeModuleRotated,
+  describeModulesSwapped,
+  describeModuleUpdated,
+  describeRenderModeChanged,
+  describeRoomIntro,
+  describeSectionAction,
+  describeAssemblySubstep,
+} from './utils/narrationScript';
+import { ProjectVideoRecorder } from './utils/videoRecorderEngine';
 
 const AUTOSAVE_KEY = 'pro100_web_autosave_v1';
 const RECENT_ORDERS_KEY = 'pro100_web_recent_orders_v1';
 const LAST_RENDER_MODE_KEY = 'pro100_last_render_mode_v1';
+const SURFACE_OVERRIDES_KEY = 'pro100_material_surface_overrides_v2';
+const ADVANCED_SURFACE_MODE_KEY = 'pro100_advanced_surface_mode_v1';
 
 const VALID_RENDER_MODES: RenderMode[] = [
   'wireframe',
@@ -80,6 +116,58 @@ function loadSavedRenderMode(): RenderMode {
     // ignore storage errors
   }
   return 'textured';
+}
+
+function loadSavedMaterialSurfaceOverrides(): Record<string, MaterialSurfaceOverride> {
+  try {
+    localStorage.removeItem('pro100_material_surface_overrides_v1');
+    const raw = localStorage.getItem(SURFACE_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    const clean: Record<string, MaterialSurfaceOverride> = {};
+    for (const [matId, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!MATERIAL_MAP[matId] || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const rawOv = val as Record<string, unknown>;
+      const entry: MaterialSurfaceOverride = {};
+
+      if (
+        typeof rawOv.texturePresetId === 'string' &&
+        Object.prototype.hasOwnProperty.call(TEXTURE_PRESET_MAP, rawOv.texturePresetId)
+      ) {
+        entry.texturePresetId = rawOv.texturePresetId as TexturePresetId;
+      }
+      if (typeof rawOv.bumpMultiplier === 'number' && Number.isFinite(rawOv.bumpMultiplier)) {
+        entry.bumpMultiplier = Math.max(0, Math.min(2, rawOv.bumpMultiplier));
+      }
+      if (
+        typeof rawOv.roughnessMultiplier === 'number' &&
+        Number.isFinite(rawOv.roughnessMultiplier)
+      ) {
+        entry.roughnessMultiplier = Math.max(0.2, Math.min(2, rawOv.roughnessMultiplier));
+      }
+
+      if (
+        entry.texturePresetId !== undefined ||
+        entry.bumpMultiplier !== undefined ||
+        entry.roughnessMultiplier !== undefined
+      ) {
+        clean[matId] = entry;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function loadSavedAdvancedSurfaceMode(): boolean {
+  try {
+    return localStorage.getItem(ADVANCED_SURFACE_MODE_KEY) === 'true';
+  } catch {
+    return false;
+  }
 }
 
 function loadRecentOrders(): string[] {
@@ -459,7 +547,20 @@ export default function App() {
     () => initial.savedSections ?? [],
   );
   const [selectedDrawingSectionId, setSelectedDrawingSectionId] = useState<string | null>(null);
+  const [cleanViewMode, setCleanViewMode] = useState(false);
+  const [materialSurfaceOverrides, setMaterialSurfaceOverridesState] = useState<
+    Record<string, MaterialSurfaceOverride>
+  >(() => {
+    const loaded = loadSavedMaterialSurfaceOverrides();
+    setMaterialSurfaceOverrides(loaded);
+    return loaded;
+  });
+  const [advancedSurfaceMode, setAdvancedSurfaceMode] = useState<boolean>(() =>
+    loadSavedAdvancedSurfaceMode(),
+  );
+  const [materialRevision, setMaterialRevision] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const isInitialSurfaceSyncRef = useRef(true);
 
   // Undo / Redo history
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
@@ -473,10 +574,84 @@ export default function App() {
 
   const viewportRef = useRef<SceneViewportHandle | null>(null);
   const clipboardRef = useRef<SceneModule | null>(null);
+  const modulesRef = useRef<SceneModule[]>(modules);
+  modulesRef.current = modules;
+
+  // Video Recorder Studio state & controller
+  const [recorderPanelOpen, setRecorderPanelOpen] = useState(false);
+  const [recorderConfig, setRecorderConfig] = useState<RecorderConfig>({
+    mode: 'tutorial',
+    narrationOutput: 'voice-and-captions',
+    voiceEngine: 'gemini-tts',
+    geminiVoice: 'Kore',
+    detailStyle: 'detailed',
+    cameraEffect: 'none',
+    quality: '720p',
+    micEnabled: false,
+    showStepBanner: true,
+    timelapseOrder: 'left-to-right',
+    timelapseScenario: 'kitchen-pro',
+    sfxEnabled: true,
+  });
+  const recorderConfigRef = useRef(recorderConfig);
+  recorderConfigRef.current = recorderConfig;
+
+  const [recordingStatus, setRecordingStatus] = useState<RecordingStatus>('idle');
+  const recordingStatusRef = useRef<RecordingStatus>('idle');
+  recordingStatusRef.current = recordingStatus;
+
+  const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
+  const [liveCue, setLiveCue] = useState<RecordedCue | null>(null);
+  const [liveCueCount, setLiveCueCount] = useState(0);
+  const [timelapseProgress, setTimelapseProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [completedRecording, setCompletedRecording] = useState<CompletedRecording | null>(null);
+
+  const recorderRef = useRef<ProjectVideoRecorder | null>(null);
+  const timelapseAbortRef = useRef(false);
+  const preTimelapseStateRef = useRef<{
+    modules: SceneModule[];
+    roomFeatures: RoomFeature[];
+    customDimensions: CustomDimension[];
+    renderMode: RenderMode;
+    cameraMode: CameraViewMode;
+  } | null>(null);
+
+  const currentWorkspace: RecordingWorkspace = drawingModalOpen
+    ? '2d-drawing'
+    : openedCardModuleId || inspectedTemplate
+      ? 'module-card'
+      : cameraMode !== 'perspective' && cameraMode !== 'axonometry'
+        ? '2d-ortho'
+        : '3d';
+  const currentWorkspaceRef = useRef<RecordingWorkspace>(currentWorkspace);
+  currentWorkspaceRef.current = currentWorkspace;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const pushNarrationCue = useCallback(
+    (
+      res: { title: string; phrase: string; category: RecordedCueCategory } | null,
+      workspaceOverride?: RecordingWorkspace,
+    ) => {
+      const rec = recorderRef.current;
+      if (!rec || recordingStatusRef.current !== 'recording' || !res) return;
+      const added = rec.pushCue(
+        res.title,
+        res.phrase,
+        res.category,
+        workspaceOverride ?? currentWorkspaceRef.current,
+      );
+      if (added) {
+        setLiveCueCount(rec.getCues().length);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -531,6 +706,26 @@ export default function App() {
     priceConfig,
   ]);
 
+  // Debounced persistence of material surface overrides (400 ms after last change)
+  useEffect(() => {
+    if (isInitialSurfaceSyncRef.current) {
+      isInitialSurfaceSyncRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (Object.keys(materialSurfaceOverrides).length === 0) {
+          localStorage.removeItem(SURFACE_OVERRIDES_KEY);
+        } else {
+          localStorage.setItem(SURFACE_OVERRIDES_KEY, JSON.stringify(materialSurfaceOverrides));
+        }
+      } catch {
+        // ignore quota errors
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [materialSurfaceOverrides]);
+
   const pushHistory = useCallback(
     (
       nextRoom: RoomConfig,
@@ -552,6 +747,29 @@ export default function App() {
   );
 
   const commitCurrentToHistory = useCallback(() => {
+    const prevSnapshot = lastCommittedRef.current;
+    if (recordingStatusRef.current === 'recording') {
+      const movedMod = modules.find((m) => {
+        const old = prevSnapshot.modules.find((om) => om.id === m.id);
+        return (
+          old &&
+          (Math.abs(old.x - m.x) > 1 ||
+            Math.abs(old.y - m.y) > 1 ||
+            Math.abs(old.z - m.z) > 1)
+        );
+      });
+      if (movedMod) {
+        const oldMod = prevSnapshot.modules.find((om) => om.id === movedMod.id);
+        if (oldMod) {
+          pushNarrationCue(
+            describeModuleMoved(movedMod, oldMod, recorderConfigRef.current.detailStyle),
+          );
+          if (recorderConfigRef.current.cameraEffect === 'follow-active') {
+            viewportRef.current?.focusModuleForVideo(movedMod.id);
+          }
+        }
+      }
+    }
     setHistory((h) => [...h.slice(-39), lastCommittedRef.current]);
     setFuture([]);
     lastCommittedRef.current = {
@@ -560,7 +778,7 @@ export default function App() {
       roomFeatures: roomFeatures.map((f) => ({ ...f })),
       customDimensions: customDimensions.map((d) => ({ ...d, p1: { ...d.p1 }, p2: { ...d.p2 } })),
     };
-  }, [room, modules, roomFeatures, customDimensions]);
+  }, [room, modules, roomFeatures, customDimensions, pushNarrationCue]);
 
   const handleUndo = useCallback(() => {
     setHistory((prevHist) => {
@@ -702,6 +920,7 @@ export default function App() {
           pickPlaneActive: false,
           pickCenterActive: false,
         }));
+        pushNarrationCue(describeSectionAction('disable', recorderConfigRef.current.detailStyle));
         return;
       }
       const b = getRoomBounds(room);
@@ -719,8 +938,9 @@ export default function App() {
         pickPlaneActive: false,
         pickCenterActive: prev.mode === 'local',
       }));
+      pushNarrationCue(describeSectionAction('enable', recorderConfigRef.current.detailStyle));
     },
-    [cameraMode, room, getCameraSectionNormal],
+    [cameraMode, room, getCameraSectionNormal, pushNarrationCue],
   );
 
   const handleChangeCameraMode = useCallback(
@@ -734,8 +954,14 @@ export default function App() {
       ) {
         handleAlignSectionToCamera(mode);
       }
+      const ws: RecordingWorkspace =
+        mode !== 'perspective' && mode !== 'axonometry' ? '2d-ortho' : '3d';
+      pushNarrationCue(
+        describeCameraModeChanged(mode, recorderConfigRef.current.detailStyle),
+        ws,
+      );
     },
-    [section.enabled, section.mode, handleAlignSectionToCamera],
+    [section.enabled, section.mode, handleAlignSectionToCamera, pushNarrationCue],
   );
 
   const handleCaptureSectionSnapshot = useCallback(() => {
@@ -766,8 +992,9 @@ export default function App() {
     };
     setSavedSections((prev) => [...prev, snap]);
     setSelectedDrawingSectionId(snap.id);
+    pushNarrationCue(describeSectionAction('snapshot', recorderConfigRef.current.detailStyle));
     notify(`«${name}» сохранён — автоматически подтянется в Чертежи`);
-  }, [savedSections.length, section, notify]);
+  }, [savedSections.length, section, notify, pushNarrationCue]);
 
   const handleDeleteSavedSection = useCallback(
     (id: string) => {
@@ -789,7 +1016,11 @@ export default function App() {
       setSelectedDrawingSectionId(null);
     }
     setDrawingModalOpen(true);
-  }, [section.enabled, savedSections]);
+    pushNarrationCue(
+      describeDrawingAction('open', drawingDocType, recorderConfigRef.current.detailStyle),
+      '2d-drawing',
+    );
+  }, [section.enabled, savedSections, drawingDocType, pushNarrationCue]);
 
   // Add module from template at specified or auto-snapped position
   const addModuleFromTemplate = useCallback(
@@ -827,6 +1058,7 @@ export default function App() {
         thickness: overrides?.thickness ?? 16,
         frontStyle: overrides?.frontStyle ?? tpl.defaultFrontStyle ?? 'profile-classic',
         frontProfileId: overrides?.frontProfileId,
+        edgeConfig: overrides?.edgeConfig,
         bodyMaterialId: overrides?.bodyMaterialId ?? tpl.defaultBodyMaterialId,
         frontMaterialId: overrides?.frontMaterialId ?? tpl.defaultFrontMaterialId,
         topMaterialId: overrides?.topMaterialId ?? tpl.defaultTopMaterialId,
@@ -858,8 +1090,15 @@ export default function App() {
       setSelectedId(candidate.id);
       setSelectedType('module');
       pushHistory(room, nextModules);
+      pushNarrationCue(describeModuleAdded(candidate, recorderConfigRef.current.detailStyle));
+      if (
+        recordingStatusRef.current === 'recording' &&
+        recorderConfigRef.current.cameraEffect === 'follow-active'
+      ) {
+        window.setTimeout(() => viewportRef.current?.focusModuleForVideo(candidate.id), 60);
+      }
     },
-    [modules, room, gridStepMm, magneticSnap, pushHistory],
+    [modules, room, gridStepMm, magneticSnap, pushHistory, pushNarrationCue],
   );
 
   // Add room feature (door, window, radiator, pipe, vent, outlet, column)
@@ -911,9 +1150,12 @@ export default function App() {
       setSelectedId(feat.id);
       setSelectedType('feature');
       pushHistory(room, modules, nextFeatures);
+      pushNarrationCue(
+        describeFeatureAdded(tpl.name, feat.w, feat.h, recorderConfigRef.current.detailStyle),
+      );
       notify(`Добавлено: ${tpl.name}`);
     },
-    [room, modules, roomFeatures, pushHistory, notify],
+    [room, modules, roomFeatures, pushHistory, notify, pushNarrationCue],
   );
 
   const handleMoveModuleLive = useCallback((id: string, x: number, y: number, z: number) => {
@@ -934,19 +1176,48 @@ export default function App() {
   const handleUpdateModule = useCallback(
     (id: string, patch: Partial<SceneModule>, commitHistory = true) => {
       const bounds = getRoomBounds(room);
+      const roundHalf = (v: number) => Math.round(v * 2) / 2;
       const clampMod = (m: SceneModule): SceneModule => {
         const { effW, effD } = getEffectiveFootprint(m.w, m.d, m.rotationY);
         return {
           ...m,
-          x: Math.round(
+          x: roundHalf(
             Math.max(bounds.minX + effW / 2, Math.min(bounds.maxX - effW / 2, m.x)),
           ),
-          z: Math.round(
+          z: roundHalf(
             Math.max(bounds.minZ + effD / 2, Math.min(bounds.maxZ - effD / 2, m.z)),
           ),
-          y: Math.round(Math.max(0, Math.min(Math.max(0, room.height - m.h), m.y))),
+          y: roundHalf(Math.max(0, Math.min(Math.max(0, room.height - m.h), m.y))),
         };
       };
+
+      if (commitHistory && recordingStatusRef.current === 'recording') {
+        const oldSnap = modulesRef.current.find((m) => m.id === id);
+        if (oldSnap) {
+          const nextSnap = clampMod({ ...oldSnap, ...patch });
+          const cue = describeModuleUpdated(
+            nextSnap,
+            oldSnap,
+            recorderConfigRef.current.detailStyle,
+            moduleInteraction,
+          );
+          if (cue) {
+            pushNarrationCue(cue);
+          } else if (
+            Math.abs(nextSnap.x - oldSnap.x) > 1 ||
+            Math.abs(nextSnap.y - oldSnap.y) > 1 ||
+            Math.abs(nextSnap.z - oldSnap.z) > 1
+          ) {
+            pushNarrationCue(
+              describeModuleMoved(nextSnap, oldSnap, recorderConfigRef.current.detailStyle),
+            );
+          }
+          if (recorderConfigRef.current.cameraEffect === 'follow-active') {
+            window.setTimeout(() => viewportRef.current?.focusModuleForVideo(id), 40);
+          }
+        }
+      }
+
       setModules((prev) => {
         const oldMod = prev.find((m) => m.id === id);
         if (!oldMod) return prev;
@@ -962,7 +1233,7 @@ export default function App() {
         return next;
       });
     },
-    [room, moduleInteraction, pushHistory],
+    [room, moduleInteraction, pushHistory, pushNarrationCue],
   );
 
   const handleSwapModules = useCallback(
@@ -971,23 +1242,39 @@ export default function App() {
       patchA: { x: number; y: number; z: number; rotationY: number },
       idB: string,
       patchB: { x: number; y: number; z: number; rotationY: number },
+      extraMoves?: Array<{ id: string; patch: { x: number; y: number; z: number; rotationY: number } }>,
     ) => {
       const modA = modules.find((m) => m.id === idA);
       const modB = modules.find((m) => m.id === idB);
+      const extraMap = new Map(extraMoves?.map((em) => [em.id, em.patch]) ?? []);
       setModules((prev) => {
         const next = prev.map((m) => {
           if (m.id === idA) return { ...m, ...patchA };
           if (m.id === idB) return { ...m, ...patchB };
+          const extra = extraMap.get(m.id);
+          if (extra) return { ...m, ...extra };
           return m;
         });
         pushHistory(room, next);
         return next;
       });
       if (modA && modB) {
-        notify(`Модули «${modA.name}» и «${modB.name}» поменялись местами`);
+        pushNarrationCue(
+          describeModulesSwapped(
+            modA.name,
+            modB.name,
+            extraMoves?.length ?? 0,
+            recorderConfigRef.current.detailStyle,
+          ),
+        );
+        const extraSuffix =
+          extraMoves && extraMoves.length > 0
+            ? ` (включая верхних модулей: ${extraMoves.length})`
+            : '';
+        notify(`Модули «${modA.name}» и «${modB.name}» поменялись местами${extraSuffix}`);
       }
     },
-    [modules, room, pushHistory, notify],
+    [modules, room, pushHistory, notify, pushNarrationCue],
   );
 
   const handleUpdateFeature = useCallback(
@@ -1011,12 +1298,26 @@ export default function App() {
       if (selectedModule) {
         const nextRot = (((selectedModule.rotationY + deltaDeg) % 360) + 360) % 360;
         handleUpdateModule(selectedModule.id, { rotationY: nextRot }, true);
+        pushNarrationCue(
+          describeModuleRotated(
+            selectedModule.name,
+            nextRot,
+            recorderConfigRef.current.detailStyle,
+          ),
+        );
       } else if (selectedFeature) {
         const nextRot = (((selectedFeature.rotationY + deltaDeg) % 360) + 360) % 360;
         handleUpdateFeature(selectedFeature.id, { rotationY: nextRot }, true);
+        pushNarrationCue(
+          describeModuleRotated(
+            selectedFeature.name,
+            nextRot,
+            recorderConfigRef.current.detailStyle,
+          ),
+        );
       }
     },
-    [selectedModule, selectedFeature, handleUpdateModule, handleUpdateFeature],
+    [selectedModule, selectedFeature, handleUpdateModule, handleUpdateFeature, pushNarrationCue],
   );
 
   const handleDuplicateSelected = useCallback(() => {
@@ -1045,6 +1346,9 @@ export default function App() {
       setSelectedId(copy.id);
       setSelectedType('module');
       pushHistory(room, next);
+      pushNarrationCue(
+        describeModuleDuplicated(selectedModule.name, recorderConfigRef.current.detailStyle),
+      );
     } else if (selectedFeature) {
       const copy: RoomFeature = {
         ...selectedFeature,
@@ -1057,8 +1361,21 @@ export default function App() {
       setSelectedId(copy.id);
       setSelectedType('feature');
       pushHistory(room, modules, next);
+      pushNarrationCue(
+        describeModuleDuplicated(selectedFeature.name, recorderConfigRef.current.detailStyle),
+      );
     }
-  }, [selectedModule, selectedFeature, modules, roomFeatures, room, gridStepMm, magneticSnap, pushHistory]);
+  }, [
+    selectedModule,
+    selectedFeature,
+    modules,
+    roomFeatures,
+    room,
+    gridStepMm,
+    magneticSnap,
+    pushHistory,
+    pushNarrationCue,
+  ]);
 
   const handleDuplicateModule = useCallback(
     (id: string) => {
@@ -1084,8 +1401,11 @@ export default function App() {
       setSelectedId(copy.id);
       setSelectedType('module');
       pushHistory(room, next);
+      pushNarrationCue(
+        describeModuleDuplicated(target.name, recorderConfigRef.current.detailStyle),
+      );
     },
-    [modules, room, gridStepMm, magneticSnap, pushHistory],
+    [modules, room, gridStepMm, magneticSnap, pushHistory, pushNarrationCue],
   );
 
   const handleToggleDimensionTool = useCallback(
@@ -1098,17 +1418,22 @@ export default function App() {
     [dimensionToolActive],
   );
 
-  const handleChangeRenderMode = useCallback((mode: RenderMode) => {
-    setRenderMode(mode);
-    try {
-      localStorage.setItem(LAST_RENDER_MODE_KEY, mode);
-    } catch {
-      // ignore quota errors
-    }
-  }, []);
+  const handleChangeRenderMode = useCallback(
+    (mode: RenderMode) => {
+      setRenderMode(mode);
+      pushNarrationCue(describeRenderModeChanged(mode, recorderConfigRef.current.detailStyle));
+      try {
+        localStorage.setItem(LAST_RENDER_MODE_KEY, mode);
+      } catch {
+        // ignore quota errors
+      }
+    },
+    [pushNarrationCue],
+  );
 
   const handleDeleteModule = useCallback(
     (id: string) => {
+      const target = modules.find((m) => m.id === id);
       const next = modules.filter((m) => m.id !== id);
       setModules(next);
       if (selectedId === id) {
@@ -1116,12 +1441,18 @@ export default function App() {
         setSelectedType(null);
       }
       pushHistory(room, next);
+      if (target) {
+        pushNarrationCue(
+          describeModuleDeleted(target.name, recorderConfigRef.current.detailStyle),
+        );
+      }
     },
-    [modules, selectedId, room, pushHistory],
+    [modules, selectedId, room, pushHistory, pushNarrationCue],
   );
 
   const handleDeleteFeature = useCallback(
     (id: string) => {
+      const target = roomFeatures.find((f) => f.id === id);
       const next = roomFeatures.filter((f) => f.id !== id);
       setRoomFeatures(next);
       if (selectedId === id) {
@@ -1129,8 +1460,13 @@ export default function App() {
         setSelectedType(null);
       }
       pushHistory(room, modules, next);
+      if (target) {
+        pushNarrationCue(
+          describeModuleDeleted(target.name, recorderConfigRef.current.detailStyle),
+        );
+      }
     },
-    [roomFeatures, selectedId, room, modules, pushHistory],
+    [roomFeatures, selectedId, room, modules, pushHistory, pushNarrationCue],
   );
 
   const handleDeleteSelected = useCallback(() => {
@@ -1157,9 +1493,12 @@ export default function App() {
       setCustomDimensions(nextDims);
       pushHistory(room, modules, roomFeatures, nextDims);
       const len = Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z));
+      pushNarrationCue(
+        describeDimensionAdded(len, 1, false, recorderConfigRef.current.detailStyle),
+      );
       notify(`Размер добавлен: ${extra?.customText || `${len} мм`}`);
     },
-    [customDimensions, room, modules, roomFeatures, pushHistory, notify],
+    [customDimensions, room, modules, roomFeatures, pushHistory, notify, pushNarrationCue],
   );
 
   const handleAddCustomDimensionsBatch = useCallback(
@@ -1172,10 +1511,13 @@ export default function App() {
       const nextDims = [...customDimensions, ...created];
       setCustomDimensions(nextDims);
       pushHistory(room, modules, roomFeatures, nextDims);
+      pushNarrationCue(
+        describeDimensionAdded(0, created.length, false, recorderConfigRef.current.detailStyle),
+      );
       notify(`Добавлено размеров: ${created.length}`);
       return created.map((c) => c.id);
     },
-    [customDimensions, room, modules, roomFeatures, pushHistory, notify],
+    [customDimensions, room, modules, roomFeatures, pushHistory, notify, pushNarrationCue],
   );
 
   const handleUpdateCustomDimension = useCallback(
@@ -1298,12 +1640,20 @@ export default function App() {
         const next = modules.map((m) => ({ ...m, [key]: materialId }));
         setModules(next);
         pushHistory(room, next);
+        pushNarrationCue(
+          describeMaterialApplied(
+            materialId,
+            slot,
+            'all',
+            recorderConfigRef.current.detailStyle,
+          ),
+        );
         notify('Материал применен ко всем модулям проекта');
       } else {
         handleUpdateModule(selectedModule.id, { [key]: materialId }, true);
       }
     },
-    [selectedModule, modules, room, pushHistory, handleUpdateModule, notify],
+    [selectedModule, modules, room, pushHistory, handleUpdateModule, notify, pushNarrationCue],
   );
 
   const handleApplyMaterialAll = useCallback(
@@ -1313,9 +1663,17 @@ export default function App() {
       const next = modules.map((m) => ({ ...m, [key]: materialId }));
       setModules(next);
       pushHistory(room, next);
+      pushNarrationCue(
+        describeMaterialApplied(
+          materialId,
+          slot,
+          'all',
+          recorderConfigRef.current.detailStyle,
+        ),
+      );
       notify('Материал применен ко всем модулям');
     },
-    [modules, room, pushHistory, notify],
+    [modules, room, pushHistory, notify, pushNarrationCue],
   );
 
   const handleApplyFrontStyleAll = useCallback(
@@ -1364,6 +1722,14 @@ export default function App() {
         const next = modules.map((m) => ({ ...m, [key]: materialId }));
         setModules(next);
         pushHistory(room, next);
+        pushNarrationCue(
+          describeMaterialApplied(
+            materialId,
+            slot,
+            'all',
+            recorderConfigRef.current.detailStyle,
+          ),
+        );
         notify(`Текстура «${mat.name}» (${slotLabel}) применена ко всем модулям`);
       } else {
         handleUpdateModule(targetModuleId, { [key]: materialId }, true);
@@ -1372,8 +1738,100 @@ export default function App() {
         notify(`Текстура «${mat.name}» → ${target.name} (${slotLabel})`);
       }
     },
-    [modules, room, pushHistory, handleUpdateModule, notify],
+    [modules, room, pushHistory, handleUpdateModule, notify, pushNarrationCue],
   );
+
+  const handleUpdateMaterialSurface = useCallback(
+    (materialId: string, patch: MaterialSurfaceOverride) => {
+      setMaterialSurfaceOverridesState((prev) => {
+        const next: Record<string, MaterialSurfaceOverride> = {
+          ...prev,
+          [materialId]: {
+            ...(prev[materialId] ?? {}),
+            ...patch,
+          },
+        };
+        setMaterialSurfaceOverrides(next);
+        return next;
+      });
+      setMaterialRevision((r) => r + 1);
+    },
+    [],
+  );
+
+  const handleResetMaterialSurface = useCallback((materialId: string) => {
+    setMaterialSurfaceOverridesState((prev) => {
+      if (!prev[materialId]) return prev;
+      const next = { ...prev };
+      delete next[materialId];
+      setMaterialSurfaceOverrides(next);
+      return next;
+    });
+    setMaterialRevision((r) => r + 1);
+  }, []);
+
+  const handleUpdateMaterialFolderSurface = useCallback(
+    (folderTitle: string, materialIds: string[], patch: MaterialSurfaceOverride) => {
+      if (materialIds.length === 0) return;
+      const idSet = new Set(materialIds);
+      setMaterialSurfaceOverridesState((prev) => {
+        const next: Record<string, MaterialSurfaceOverride> = { ...prev };
+        for (const mat of MATERIALS) {
+          if (idSet.has(mat.id)) {
+            next[mat.id] = {
+              ...(next[mat.id] ?? {}),
+              ...patch,
+            };
+          }
+        }
+        setMaterialSurfaceOverrides(next);
+        return next;
+      });
+      setMaterialRevision((r) => r + 1);
+      if (patch.texturePresetId) {
+        const presetName = TEXTURE_PRESET_MAP[patch.texturePresetId]?.name;
+        if (presetName) {
+          notify(`Пресет «${presetName}» назначен папке «${folderTitle}»`);
+        }
+      }
+    },
+    [notify],
+  );
+
+  const handleResetMaterialFolderSurface = useCallback(
+    (folderTitle: string, materialIds: string[]) => {
+      if (materialIds.length === 0) return;
+      const idSet = new Set(materialIds);
+      setMaterialSurfaceOverridesState((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const mat of MATERIALS) {
+          if (idSet.has(mat.id) && next[mat.id]) {
+            delete next[mat.id];
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        setMaterialSurfaceOverrides(next);
+        return next;
+      });
+      setMaterialRevision((r) => r + 1);
+      notify(`Настройки папки «${folderTitle}» сброшены`);
+    },
+    [notify],
+  );
+
+  const handleToggleAdvancedSurfaceMode = useCallback(() => {
+    setAdvancedSurfaceMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ADVANCED_SURFACE_MODE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const handleApplyMilling = useCallback(
     (profileId: string, applyToAll: boolean, targetModuleId?: string) => {
@@ -1395,6 +1853,9 @@ export default function App() {
         );
         setModules(next);
         pushHistory(room, next);
+        pushNarrationCue(
+          describeMillingApplied(profileId, 'all', recorderConfigRef.current.detailStyle),
+        );
         notify(`Геометрия фасада «${label}» применена ко всем модулям с фасадами`);
       } else if (targetMod) {
         if (targetMod.doorCount === 0 && targetMod.drawerCount === 0) {
@@ -1411,7 +1872,7 @@ export default function App() {
         notify('Выделите модуль с фасадом или примените ко всем');
       }
     },
-    [modules, selectedModule, room, pushHistory, handleUpdateModule, notify],
+    [modules, selectedModule, room, pushHistory, handleUpdateModule, notify, pushNarrationCue],
   );
 
   const handleSelectPreset = useCallback(
@@ -1560,6 +2021,378 @@ export default function App() {
     [pushHistory, notify],
   );
 
+  // Video Recorder lifecycle handlers
+  const handleChangeRecorderConfig = useCallback((patch: Partial<RecorderConfig>) => {
+    setRecorderConfig((prev) => {
+      const next = { ...prev, ...patch };
+      recorderRef.current?.updateOptions({
+        mode: next.mode,
+        narrationOutput: next.narrationOutput,
+        voiceEngine: next.voiceEngine,
+        geminiVoice: next.geminiVoice,
+        quality: next.quality,
+        micEnabled: next.micEnabled,
+        showStepBanner: next.showStepBanner,
+        sfxEnabled: next.sfxEnabled,
+      });
+      if (recordingStatusRef.current === 'recording' && next.mode !== 'timelapse') {
+        viewportRef.current?.setRecordingCameraEffect(next.cameraEffect, true);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStopRecording = useCallback(async () => {
+    if (!recorderRef.current || recordingStatusRef.current === 'finishing') return;
+    timelapseAbortRef.current = true;
+    recordingStatusRef.current = 'finishing';
+    setRecordingStatus('finishing');
+    viewportRef.current?.setRecordingCameraEffect('none', false);
+    viewportRef.current?.clearAssemblyState();
+    const result = await recorderRef.current.stop();
+    recorderRef.current = null;
+    setTimelapseProgress(null);
+
+    const saved = preTimelapseStateRef.current;
+    if (saved) {
+      setModules(saved.modules);
+      setRoomFeatures(saved.roomFeatures);
+      setCustomDimensions(saved.customDimensions);
+      setRenderMode(saved.renderMode);
+      setCameraMode(saved.cameraMode);
+      preTimelapseStateRef.current = null;
+    }
+
+    recordingStatusRef.current = 'idle';
+    setRecordingStatus('idle');
+    setRecordingElapsedSec(0);
+    setLiveCue(null);
+    setLiveCueCount(0);
+    if (result) {
+      setCompletedRecording(result);
+    }
+  }, []);
+
+  const handlePauseResumeRecording = useCallback(() => {
+    const rec = recorderRef.current;
+    if (!rec) return;
+    if (recordingStatusRef.current === 'recording') {
+      rec.pause();
+      viewportRef.current?.setRecordingCameraEffect(recorderConfigRef.current.cameraEffect, false);
+      recordingStatusRef.current = 'paused';
+      setRecordingStatus('paused');
+    } else if (recordingStatusRef.current === 'paused') {
+      rec.resume();
+      if (recorderConfigRef.current.mode !== 'timelapse') {
+        viewportRef.current?.setRecordingCameraEffect(recorderConfigRef.current.cameraEffect, true);
+      }
+      recordingStatusRef.current = 'recording';
+      setRecordingStatus('recording');
+    }
+  }, []);
+
+  const handleStartRecording = useCallback(async () => {
+    if (recordingStatusRef.current !== 'idle') return;
+    const cfg = recorderConfigRef.current;
+    timelapseAbortRef.current = false;
+
+    const recorder = new ProjectVideoRecorder({
+      onBeforeFrame: () => viewportRef.current?.renderFrameNow(),
+      onActiveCueChange: (cue) => setLiveCue(cue),
+      onStatsTick: (sec) => setRecordingElapsedSec(sec),
+      onTtsError: (msg) => notify(msg),
+    });
+
+    try {
+      await recorder.start({
+        mode: cfg.mode,
+        narrationOutput: cfg.narrationOutput,
+        voiceEngine: cfg.voiceEngine,
+        geminiVoice: cfg.geminiVoice,
+        quality: cfg.quality,
+        micEnabled: cfg.micEnabled,
+        showStepBanner: cfg.showStepBanner,
+        sfxEnabled: cfg.sfxEnabled,
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Не удалось запустить запись видео');
+      return;
+    }
+
+    recorderRef.current = recorder;
+    recordingStatusRef.current = 'recording';
+    setRecordingStatus('recording');
+    setRecordingElapsedSec(0);
+    setLiveCueCount(0);
+    setRecorderPanelOpen(false);
+    if (cfg.mode !== 'timelapse') {
+      viewportRef.current?.setRecordingCameraEffect(cfg.cameraEffect, true);
+    } else {
+      viewportRef.current?.setRecordingCameraEffect('none', false);
+    }
+
+    if (cfg.mode === 'tutorial') {
+      const intro = describeRoomIntro(room, cfg.detailStyle);
+      const added = recorder.pushCue(intro.title, intro.phrase, intro.category, currentWorkspaceRef.current);
+      if (added) setLiveCueCount(recorder.getCues().length);
+      notify('Запись обучающего ролика включена — работайте как обычно');
+      return;
+    }
+
+    if (cfg.mode === 'cinematic') {
+      if (cfg.cameraEffect === 'mode-reveal') {
+        setRenderMode('wireframe');
+        window.setTimeout(() => {
+          if (recordingStatusRef.current === 'recording') setRenderMode('textured');
+        }, 2400);
+        window.setTimeout(() => {
+          if (recordingStatusRef.current === 'recording') setRenderMode('realistic');
+        }, 5200);
+      }
+      notify('Запись презентационного видео включена');
+      return;
+    }
+
+    // Mode 3: Automatic Detailed Part-by-Part Assembly Timelapse
+    if (cfg.timelapseScenario === 'kitchen-pro') {
+      preTimelapseStateRef.current = {
+        modules,
+        roomFeatures,
+        customDimensions,
+        renderMode,
+        cameraMode,
+      };
+      const waitMs = (ms: number) =>
+        new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+      setDrawingModalOpen(false);
+      setOpenedCardModuleId(null);
+      setInspectedTemplate(null);
+      setSelectedId(null);
+      setSelectedType(null);
+      if (cameraMode !== 'perspective' && cameraMode !== 'axonometry') {
+        setCameraMode('perspective');
+      }
+      setModules([...modules]);
+      setRoomFeatures([]);
+      setCustomDimensions([]);
+
+      const intro = describeRoomIntro(room, cfg.detailStyle);
+      const introCue = recorder.pushCue(intro.title, intro.phrase, intro.category, '3d', true);
+      if (introCue) setLiveCueCount(recorder.getCues().length);
+
+      await waitMs(1100);
+      if (cfg.narrationOutput === 'voice-and-captions' || cfg.narrationOutput === 'voice-only') {
+        await recorder.waitForSpeechIdle(4500);
+      }
+
+      const getStatus = (): RecordingStatus => recordingStatusRef.current;
+
+      const completed = await viewportRef.current?.runKitchenScenario2(modules, {
+        onCue: (title, phraseDetailed, phraseConcise, category, speak) => {
+          const detail = recorderConfigRef.current.detailStyle;
+          const cue = recorder.pushCue(
+            title,
+            detail === 'detailed' ? phraseDetailed : phraseConcise,
+            category,
+            '3d',
+            speak,
+          );
+          if (cue) setLiveCueCount(recorder.getCues().length);
+        },
+        onSfx: (sfx, variant) => {
+          recorder.playAssemblySfx(sfx, variant);
+        },
+        onProgress: (cur, tot) => {
+          setTimelapseProgress({ current: cur, total: tot });
+        },
+        onSetRenderMode: (rm) => {
+          setRenderMode(rm);
+        },
+        onSetLuminaire: (lum, label) => {
+          setVisualizationSettings((prev) => ({ ...prev, luminaireType: lum }));
+          notify(label);
+        },
+        onApplyDecorPatch: (patch) => {
+          recorder.setRenderStall(true);
+          const nextMods = patch.applyToModules(modulesRef.current);
+          setModules(nextMods);
+          setVisualizationSettings((prev) => ({ ...prev, luminaireType: 'studio-softbox' }));
+          window.setTimeout(() => recorder.setRenderStall(false), 240);
+        },
+        onRestoreVisuals: () => {
+          const saved = preTimelapseStateRef.current;
+          if (saved) {
+            setModules(saved.modules);
+            setRoomFeatures(saved.roomFeatures);
+            setCustomDimensions(saved.customDimensions);
+            setRenderMode(saved.renderMode);
+            setCameraMode(saved.cameraMode);
+          }
+        },
+        onFadeOut: (alpha) => {
+          recorder.setFadeOutAlpha(alpha);
+        },
+        shouldAbort: () => {
+          const s = getStatus();
+          return timelapseAbortRef.current || (s !== 'recording' && s !== 'paused');
+        },
+        isPaused: () => getStatus() === 'paused',
+        detailStyle: () => recorderConfigRef.current.detailStyle,
+      });
+
+      if (completed && !timelapseAbortRef.current && getStatus() !== 'idle') {
+        await handleStopRecording();
+      }
+      return;
+    }
+
+    const sorted =
+      cfg.timelapseOrder === 'by-number'
+        ? [...modules]
+        : [...modules].sort((a, b) => {
+            const tier = (m: SceneModule) => {
+              if (m.kind === 'countertop-board') return 2;
+              if (m.y >= 900 && !m.hasPlinth) return 4;
+              if (m.h >= 1600) return 3;
+              return 1;
+            };
+            const ta = tier(a);
+            const tb = tier(b);
+            if (ta !== tb) return ta - tb;
+            if (Math.abs(a.x - b.x) > 40) return a.x - b.x;
+            return a.z - b.z;
+          });
+
+    if (sorted.length === 0) {
+      await handleStopRecording();
+      return;
+    }
+
+    preTimelapseStateRef.current = {
+      modules,
+      roomFeatures,
+      customDimensions,
+      renderMode,
+      cameraMode,
+    };
+
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+    setDrawingModalOpen(false);
+    setOpenedCardModuleId(null);
+    setInspectedTemplate(null);
+    setSelectedId(null);
+    setSelectedType(null);
+    if (cameraMode !== 'perspective' && cameraMode !== 'axonometry') {
+      setCameraMode('perspective');
+    }
+    if (cfg.cameraEffect === 'mode-reveal') {
+      setRenderMode('textured');
+    }
+
+    setModules([]);
+    setRoomFeatures([]);
+    setCustomDimensions([]);
+    setTimelapseProgress({ current: 0, total: sorted.length });
+
+    const intro = describeRoomIntro(room, cfg.detailStyle);
+    const introCue = recorder.pushCue(intro.title, intro.phrase, intro.category, '3d', true);
+    if (introCue) setLiveCueCount(recorder.getCues().length);
+
+    await waitMs(1100);
+    if (cfg.narrationOutput === 'voice-and-captions' || cfg.narrationOutput === 'voice-only') {
+      await recorder.waitForSpeechIdle(4500);
+    }
+
+    const getStatus = (): RecordingStatus => recordingStatusRef.current;
+
+    const built: SceneModule[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const curStatus = getStatus();
+      if (
+        timelapseAbortRef.current ||
+        (curStatus !== 'recording' && curStatus !== 'paused')
+      ) {
+        return;
+      }
+
+      const mod = sorted[i];
+      built.push(mod);
+      setTimelapseProgress({ current: i + 1, total: sorted.length });
+      viewportRef.current?.prepareAssemblyModuleId(mod.id);
+      setModules([...built]);
+
+      const completed = await viewportRef.current?.assembleModuleStepByStep(mod, {
+        onPhase: (phase) => {
+          const curStyle = recorderConfigRef.current.detailStyle;
+          const info = describeAssemblySubstep(mod, i + 1, sorted.length, phase, curStyle);
+          const speakPhase =
+            phase === 'approach-carcass' || phase === 'back-panel' || phase === 'facades';
+          const cue = recorder.pushCue(info.title, info.phrase, info.category, '3d', speakPhase);
+          if (cue) setLiveCueCount(recorder.getCues().length);
+        },
+        onSfx: (sfx, variant) => {
+          recorder.playAssemblySfx(sfx, variant);
+        },
+        shouldAbort: () => {
+          const s = getStatus();
+          return timelapseAbortRef.current || (s !== 'recording' && s !== 'paused');
+        },
+        isPaused: () => getStatus() === 'paused',
+      });
+
+      if (!completed) return;
+
+      if (cfg.narrationOutput === 'voice-and-captions' || cfg.narrationOutput === 'voice-only') {
+        await recorder.waitForSpeechIdle(3800);
+      }
+      await waitMs(320);
+    }
+
+    if (timelapseAbortRef.current || getStatus() === 'finishing') return;
+
+    viewportRef.current?.clearAssemblyState();
+    const saved = preTimelapseStateRef.current;
+    if (saved) {
+      setRoomFeatures(saved.roomFeatures);
+      setCustomDimensions(saved.customDimensions);
+    }
+    if (cfg.cameraEffect === 'mode-reveal' || renderMode !== 'realistic') {
+      setRenderMode('realistic');
+    }
+    viewportRef.current?.resetCamera();
+
+    const finishCue = recorder.pushCue(
+      'Готовый проект',
+      'Подетальная сборка всех модулей завершена. Оцениваем готовую композицию в 3D.',
+      'camera',
+      '3d',
+      true,
+    );
+    if (finishCue) setLiveCueCount(recorder.getCues().length);
+
+    await waitMs(2200);
+    if (cfg.narrationOutput === 'voice-and-captions' || cfg.narrationOutput === 'voice-only') {
+      await recorder.waitForSpeechIdle(5500);
+    }
+    await waitMs(500);
+
+    if (!timelapseAbortRef.current && getStatus() !== 'idle') {
+      await handleStopRecording();
+    }
+  }, [
+    room,
+    modules,
+    roomFeatures,
+    customDimensions,
+    renderMode,
+    cameraMode,
+    notify,
+    handleStopRecording,
+  ]);
+
   // Keyboard shortcuts (PRO100 style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1567,7 +2400,8 @@ export default function App() {
       const isEditingInput =
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT';
+        target?.tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
       if (isEditingInput) return;
       if (e.key === 'Escape' && (openedCardModuleId || inspectedTemplate)) {
         if (showroomModalOpen) {
@@ -1590,6 +2424,22 @@ export default function App() {
       }
 
       const modKey = e.ctrlKey || e.metaKey;
+
+      if (
+        !e.repeat &&
+        !modKey &&
+        !e.altKey &&
+        (e.code === 'KeyH' || e.key.toLowerCase() === 'h')
+      ) {
+        const hasBlockingDialog =
+          visualizationModalOpen ||
+          moveDialogOpen ||
+          Boolean(document.querySelector('[role="dialog"], [aria-modal="true"], .fixed.inset-0.z-50'));
+        if (hasBlockingDialog) return;
+        e.preventDefault();
+        setCleanViewMode((v) => !v);
+        return;
+      }
 
       if (modKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -1724,6 +2574,7 @@ export default function App() {
     drawingModalOpen,
     showroomModalOpen,
     visualizationModalOpen,
+    moveDialogOpen,
     roomModalOpen,
     costModalOpen,
     openedCardModuleId,
@@ -1746,8 +2597,17 @@ export default function App() {
   ]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
-      <TopToolbar
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
+      <div
+        inert={cleanViewMode}
+        aria-hidden={cleanViewMode}
+        className={`z-30 shrink-0 transition-[transform,opacity] duration-200 ease-out ${
+          cleanViewMode
+            ? 'absolute inset-x-0 top-0 -translate-y-full opacity-0 pointer-events-none'
+            : 'relative translate-y-0 opacity-100 pointer-events-auto'
+        }`}
+      >
+        <TopToolbar
         projectName={projectName}
         orderName={orderName}
         roomName={room.name}
@@ -1809,11 +2669,16 @@ export default function App() {
           viewportRef.current?.captureScreenshot(`${projectName || 'pro100'}_3d.png`);
           notify('Скриншот 3D-сцены сохранен');
         }}
+        recorderOpen={recorderPanelOpen}
+        recordingStatus={recordingStatus}
+        recordingElapsedSec={recordingElapsedSec}
+        onToggleRecorder={() => setRecorderPanelOpen((v) => !v)}
         totalCost={bom.totalCost}
       />
+      </div>
 
       {/* Main CAD Workspace */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[#eef1f6]">
         <LeftSidebar
           modules={modules}
           roomFeatures={roomFeatures}
@@ -1823,6 +2688,7 @@ export default function App() {
           room={room}
           priceConfig={priceConfig}
           collidingIds={collidingIds}
+          cleanView={cleanViewMode}
           onSelectEntity={handleSelectEntity}
           onOpenModuleCard={handleOpenModuleCard}
           onUpdateModule={handleUpdateModule}
@@ -1889,6 +2755,7 @@ export default function App() {
               const nextRot = (((target.rotationY + deltaDeg) % 360) + 360) % 360;
               handleUpdateModule(id, { rotationY: nextRot }, true);
             }}
+            materialRevision={materialRevision}
           />
 
           {/* Subtle Toast Notification */}
@@ -1907,6 +2774,14 @@ export default function App() {
             selectedModule && (selectedModule.doorCount > 0 || selectedModule.drawerCount > 0),
           )}
           priceConfig={priceConfig}
+          materialSurfaceOverrides={materialSurfaceOverrides}
+          onUpdateMaterialSurface={handleUpdateMaterialSurface}
+          onResetMaterialSurface={handleResetMaterialSurface}
+          onUpdateFolderSurface={handleUpdateMaterialFolderSurface}
+          onResetFolderSurface={handleResetMaterialFolderSurface}
+          advancedSurfaceMode={advancedSurfaceMode}
+          onToggleAdvancedSurfaceMode={handleToggleAdvancedSurfaceMode}
+          cleanView={cleanViewMode}
           onAddModule={(tplId) => addModuleFromTemplate(tplId)}
           onInspectTemplate={(tpl) => {
             setOpenedCardModuleId(null);
@@ -1915,29 +2790,40 @@ export default function App() {
           onAddFeature={(tplId) => addFeatureFromTemplate(tplId)}
           onApplyMaterial={handleApplyMaterial}
           onApplyMilling={(profileId, applyToAll) => handleApplyMilling(profileId, applyToAll)}
+          onOpenShowroom={() => setShowroomModalOpen(true)}
         />
       </div>
 
-      <BottomBar
-        cameraMode={cameraMode}
-        onChangeCameraMode={handleChangeCameraMode}
-        onResetCamera={() => viewportRef.current?.resetCamera()}
-        room={room}
-        orderName={orderName}
-        moduleCount={modules.length}
-        featureCount={roomFeatures.length}
-        gridStepMm={gridStepMm}
-        renderMode={renderMode}
-        selectedEntity={selectedEntity}
-        collidingCount={collidingIds.size}
-        section={section}
-        savedSectionCount={savedSections.length}
-        onToggleSectionEnabled={handleToggleSectionEnabled}
-        onUpdateSection={handleUpdateSection}
-        onAlignSectionToCamera={() => handleAlignSectionToCamera()}
-        onSetSectionPlaneAxis={handleSetSectionPlaneAxis}
-        onCaptureSectionSnapshot={handleCaptureSectionSnapshot}
-      />
+      <div
+        inert={cleanViewMode}
+        aria-hidden={cleanViewMode}
+        className={`z-30 shrink-0 transition-[transform,opacity] duration-200 ease-out ${
+          cleanViewMode
+            ? 'absolute inset-x-0 bottom-0 translate-y-full opacity-0 pointer-events-none'
+            : 'relative translate-y-0 opacity-100 pointer-events-auto'
+        }`}
+      >
+        <BottomBar
+          cameraMode={cameraMode}
+          onChangeCameraMode={handleChangeCameraMode}
+          onResetCamera={() => viewportRef.current?.resetCamera()}
+          room={room}
+          orderName={orderName}
+          moduleCount={modules.length}
+          featureCount={roomFeatures.length}
+          gridStepMm={gridStepMm}
+          renderMode={renderMode}
+          selectedEntity={selectedEntity}
+          collidingCount={collidingIds.size}
+          section={section}
+          savedSectionCount={savedSections.length}
+          onToggleSectionEnabled={handleToggleSectionEnabled}
+          onUpdateSection={handleUpdateSection}
+          onAlignSectionToCamera={() => handleAlignSectionToCamera()}
+          onSetSectionPlaneAxis={handleSetSectionPlaneAxis}
+          onCaptureSectionSnapshot={handleCaptureSectionSnapshot}
+        />
+      </div>
 
       <MoveDialog
         open={moveDialogOpen}
@@ -1984,7 +2870,13 @@ export default function App() {
         bom={bom}
         priceConfig={priceConfig}
         docType={drawingDocType}
-        onChangeDocType={setDrawingDocType}
+        onChangeDocType={(nextDoc) => {
+          setDrawingDocType(nextDoc);
+          pushNarrationCue(
+            describeDrawingAction('doc-type', nextDoc, recorderConfigRef.current.detailStyle),
+            '2d-drawing',
+          );
+        }}
         configsByDoc={drawingConfigs}
         onChangeConfig={(doc, next) =>
           setDrawingConfigs((prev) => ({
@@ -1995,16 +2887,34 @@ export default function App() {
         lineSettings={drawingLineSettings}
         onChangeLineSettings={setDrawingLineSettings}
         drawingDimensions={drawingDimensions}
-        onAddDrawingDimension={(dim) => setDrawingDimensions((prev) => [...prev, dim])}
-        onAddDrawingDimensionsBatch={(dims) =>
-          setDrawingDimensions((prev) => [...prev, ...dims])
-        }
+        onAddDrawingDimension={(dim) => {
+          setDrawingDimensions((prev) => [...prev, dim]);
+          pushNarrationCue(
+            describeDimensionAdded(0, 1, true, recorderConfigRef.current.detailStyle),
+            '2d-drawing',
+          );
+        }}
+        onAddDrawingDimensionsBatch={(dims) => {
+          setDrawingDimensions((prev) => [...prev, ...dims]);
+          if (dims.length > 0) {
+            pushNarrationCue(
+              describeDimensionAdded(0, dims.length, true, recorderConfigRef.current.detailStyle),
+              '2d-drawing',
+            );
+          }
+        }}
         onUpdateDrawingDimension={handleUpdateDrawingDimension}
         onDeleteDrawingDimension={(id) =>
           setDrawingDimensions((prev) => prev.filter((d) => d.id !== id))
         }
         drawingCallouts={drawingCallouts}
-        onAddDrawingCallout={(c) => setDrawingCallouts((prev) => [...prev, c])}
+        onAddDrawingCallout={(c) => {
+          setDrawingCallouts((prev) => [...prev, c]);
+          pushNarrationCue(
+            describeDrawingAction('callout', undefined, recorderConfigRef.current.detailStyle),
+            '2d-drawing',
+          );
+        }}
         onDeleteDrawingCallout={(id) =>
           setDrawingCallouts((prev) => prev.filter((c) => c.id !== id))
         }
@@ -2056,7 +2966,13 @@ export default function App() {
         onAddCustomDimensionsBatch={handleAddCustomDimensionsBatch}
         onUpdateCustomDimension={handleUpdateCustomDimension}
         onDeleteCustomDimension={handleDeleteCustomDimension}
-        onClose={() => setDrawingModalOpen(false)}
+        onClose={() => {
+          setDrawingModalOpen(false);
+          pushNarrationCue(
+            describeDrawingAction('close', undefined, recorderConfigRef.current.detailStyle),
+            '3d',
+          );
+        }}
       />
 
       <FacadeShowroomModal
@@ -2065,6 +2981,7 @@ export default function App() {
         currentMaterialId={selectedModule?.frontMaterialId ?? 'mdf-fiesta-teal'}
         priceConfig={priceConfig}
         selectedModule={selectedModule}
+        materialRevision={materialRevision}
         onSelectProfile={(profileId, materialId, applyToAll) => {
           const patch: Partial<SceneModule> = {
             frontStyle: 'profile-classic',
@@ -2115,6 +3032,8 @@ export default function App() {
         selectedModule={selectedModule}
         backlightCount={modules.filter((m) => m.hasBacklight).length}
         windowCount={roomFeatures.filter((f) => f.kind === 'window' && f.visible).length}
+        advancedSurfaceMode={advancedSurfaceMode}
+        onToggleAdvancedSurfaceMode={handleToggleAdvancedSurfaceMode}
         onChange={(patch) => setVisualizationSettings((prev) => ({ ...prev, ...patch }))}
         onReset={() => {
           setVisualizationSettings({ ...DEFAULT_VISUALIZATION_SETTINGS });
@@ -2175,9 +3094,25 @@ export default function App() {
         onUpdateModule={handleUpdateModule}
         onApplyMaterialAll={handleApplyMaterialAll}
         onApplyMillingAll={(profileId) => handleApplyMilling(profileId, true)}
+        onApplyEdgeConfigAll={(edgeConfig) => {
+          if (modules.length === 0) return;
+          const next = modules.map((m) => ({
+            ...m,
+            edgeConfig: { ...edgeConfig },
+          }));
+          setModules(next);
+          pushHistory(room, next);
+          pushNarrationCue(
+            describeEdgeConfig(edgeConfig, 'all', recorderConfigRef.current.detailStyle),
+          );
+          notify(
+            `Кромки (фасад ${edgeConfig.frontEdgeMm ?? 2} / лицо ${edgeConfig.bodyVisibleEdgeMm ?? 1} / скрытые ${edgeConfig.bodyHiddenEdgeMm ?? 0.5} мм) применены ко всем модулям`,
+          );
+        }}
         onDuplicateModule={handleDuplicateModule}
         onDeleteModule={handleDeleteModule}
         onOpenShowroom={() => setShowroomModalOpen(true)}
+        materialRevision={materialRevision}
         onAddCustomizedTemplate={(tplId, overrides) => {
           addModuleFromTemplate(tplId, undefined, undefined, undefined, overrides);
           notify('Модуль с выбранными параметрами добавлен в комнату');
@@ -2185,6 +3120,42 @@ export default function App() {
         onClose={() => {
           setOpenedCardModuleId(null);
           setInspectedTemplate(null);
+        }}
+      />
+
+      <VideoRecorderStudio
+        panelOpen={recorderPanelOpen}
+        onTogglePanel={(openVal) =>
+          setRecorderPanelOpen((prev) => (openVal === undefined ? !prev : openVal))
+        }
+        config={recorderConfig}
+        onChangeConfig={handleChangeRecorderConfig}
+        status={recordingStatus}
+        elapsedSec={recordingElapsedSec}
+        liveCue={liveCue}
+        liveCueCount={liveCueCount}
+        moduleCount={modules.length}
+        projectName={projectName}
+        timelapseProgress={timelapseProgress}
+        completedRecording={completedRecording}
+        onStartRecording={handleStartRecording}
+        onPauseResume={handlePauseResumeRecording}
+        onStopRecording={handleStopRecording}
+        onDiscardCompleted={() => {
+          if (completedRecording?.blobUrl) {
+            URL.revokeObjectURL(completedRecording.blobUrl);
+          }
+          setCompletedRecording(null);
+        }}
+        onUpdateCompletedCuePhrase={(cueId, phrase) => {
+          setCompletedRecording((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  cues: prev.cues.map((c) => (c.id === cueId ? { ...c, phrase } : c)),
+                }
+              : prev,
+          );
         }}
       />
     </div>

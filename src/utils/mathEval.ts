@@ -159,6 +159,8 @@ export function computeDirectionalResizePatch<
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
 
+  const roundHalf = (v: number) => Math.round(v * 2) / 2;
+
   if (axis === 'w') {
     const dw = nextVal - entity.w;
     if (dw === 0) return { w: nextVal };
@@ -167,8 +169,8 @@ export function computeDirectionalResizePatch<
     const worldDz = -localDx * sin;
     return {
       w: nextVal,
-      x: Math.round(entity.x + worldDx),
-      z: Math.round(entity.z + worldDz),
+      x: roundHalf(entity.x + worldDx),
+      z: roundHalf(entity.z + worldDz),
     };
   }
 
@@ -180,8 +182,8 @@ export function computeDirectionalResizePatch<
     const worldDz = localDz * cos;
     return {
       d: nextVal,
-      x: Math.round(entity.x + worldDx),
-      z: Math.round(entity.z + worldDz),
+      x: roundHalf(entity.x + worldDx),
+      z: roundHalf(entity.z + worldDz),
     };
   }
 
@@ -191,6 +193,6 @@ export function computeDirectionalResizePatch<
   const dy = dirs.h === 'neg' ? -dh : dirs.h === 'center' ? -dh * 0.5 : 0;
   return {
     h: nextVal,
-    y: Math.round(entity.y + dy),
+    y: roundHalf(entity.y + dy),
   };
 }

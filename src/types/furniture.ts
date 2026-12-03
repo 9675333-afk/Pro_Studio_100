@@ -2,6 +2,160 @@ export type MaterialCategory = 'ldsp' | 'mdf' | 'countertop' | 'glass' | 'metal'
 
 export type MaterialPattern = 'solid' | 'wood' | 'stone' | 'concrete' | 'metal' | 'glass';
 
+export type SurfaceGeneratorType =
+  | 'wood'
+  | 'stone'
+  | 'concrete'
+  | 'plastic'
+  | 'gloss'
+  | 'soft-touch'
+  | 'glass-mirror'
+  | 'metal';
+
+export type TexturePresetId =
+  | 'wood-natural'
+  | 'wood-walnut'
+  | 'wood-ash'
+  | 'wood-satin'
+  | 'wood-feelwood-rift'
+  | 'stone-polished'
+  | 'concrete-matte'
+  | 'plastic-matte'
+  | 'plastic-gloss'
+  | 'soft-touch'
+  | 'glass-satin'
+  | 'mirror-clear'
+  | 'aluminum-matte'
+  | 'stainless-brushed'
+  | 'metal-chrome'
+  | 'aluminum-anodized-dark';
+
+export interface WoodGeneratorParams {
+  kind: 'wood';
+  fiberDensity: number;
+  poreDepth: number;
+  poreWidth: number;
+  poreCount: number;
+  poreLengthMin: number;
+  poreLengthMax: number;
+  bandWidth: number;
+  bandContrast: number;
+  waveCurvature: number;
+  cathedralStrength: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+  plankCount?: number;
+  brushedDepth?: number;
+  cracksStrength?: number;
+}
+
+export interface StoneGeneratorParams {
+  kind: 'stone';
+  veinCount: number;
+  veinContrast: number;
+  veinWidth: number;
+  speckleDensity: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+}
+
+export interface ConcreteGeneratorParams {
+  kind: 'concrete';
+  grainDensity: number;
+  pitDepth: number;
+  patchScale: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+}
+
+export interface PlasticGeneratorParams {
+  kind: 'plastic';
+  stippleDensity: number;
+  stippleSize: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+}
+
+export interface GlossGeneratorParams {
+  kind: 'gloss';
+  rippleStrength: number;
+  microNoise: number;
+  roughnessSpread: number;
+}
+
+export interface SoftTouchGeneratorParams {
+  kind: 'soft-touch';
+  microGrainDensity: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+}
+
+export interface GlassMirrorGeneratorParams {
+  kind: 'glass-mirror';
+  frostDensity: number;
+  microNoise: number;
+  roughnessSpread: number;
+}
+
+export interface MetalGeneratorParams {
+  kind: 'metal';
+  scratchDensity: number;
+  scratchContrast: number;
+  streakWidth: number;
+  noiseStrength: number;
+  roughnessSpread: number;
+  polished?: boolean;
+}
+
+export type SurfaceGeneratorParams =
+  | WoodGeneratorParams
+  | StoneGeneratorParams
+  | ConcreteGeneratorParams
+  | PlasticGeneratorParams
+  | GlossGeneratorParams
+  | SoftTouchGeneratorParams
+  | GlassMirrorGeneratorParams
+  | MetalGeneratorParams;
+
+export type TexturePresetFolderId =
+  | 'wood'
+  | 'stone-concrete'
+  | 'plastic'
+  | 'soft-touch'
+  | 'glass-mirror'
+  | 'metal';
+
+export interface TexturePresetFolderDef {
+  id: TexturePresetFolderId;
+  name: string;
+}
+
+export interface TexturePresetDef {
+  id: TexturePresetId;
+  name: string;
+  folderId: TexturePresetFolderId;
+  generator: SurfaceGeneratorType;
+  baseBumpScale: number;
+  baseRoughness: number;
+  metalnessHint?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  anisotropy?: number;
+  anisotropyRotation?: number;
+  isGlass?: boolean;
+  transmission?: number;
+  ior?: number;
+  thickness?: number;
+  opacity?: number;
+  generatorParams: SurfaceGeneratorParams;
+}
+
+export interface MaterialSurfaceOverride {
+  texturePresetId?: TexturePresetId;
+  bumpMultiplier?: number;
+  roughnessMultiplier?: number;
+}
+
 export interface MaterialDef {
   id: string;
   name: string;
@@ -10,9 +164,15 @@ export interface MaterialDef {
   color: string;
   secondaryColor: string;
   pattern: MaterialPattern;
-  roughness: number;
+  texturePresetId: TexturePresetId;
+  bumpMultiplier: number;
+  roughnessMultiplier: number;
   metalness: number;
   defaultPricePerSqm: number;
+  builtinPhotoUrl?: string;
+  builtinPhotoLabel?: string;
+  builtinPhotoSheetDims?: { lengthMm: number; widthMm: number };
+  builtinPhotoImageSize?: { width: number; height: number };
 }
 
 export type ModuleCategory =
@@ -68,6 +228,15 @@ export interface ModuleTemplate {
 
 export type FrontStyle = 'flat' | 'profile-classic';
 
+export type EdgeThicknessMm = 0 | 0.5 | 1 | 2;
+
+export interface ModuleEdgeConfig {
+  frontEdgeMm?: EdgeThicknessMm;
+  bodyVisibleEdgeMm?: EdgeThicknessMm;
+  bodyHiddenEdgeMm?: EdgeThicknessMm;
+  topEdgeMm?: EdgeThicknessMm;
+}
+
 export interface SceneModule {
   id: string;
   templateId: string;
@@ -83,6 +252,7 @@ export interface SceneModule {
   thickness: number; // mm (16 or 18)
   frontStyle?: FrontStyle; // 'profile-classic' (22mm milled frame) or 'flat' (18mm smooth)
   frontProfileId?: string; // id from FACADE_PROFILES (e.g. 'fiesta-classic', 'provence', 'neo-classic', 'modern-line')
+  edgeConfig?: ModuleEdgeConfig; // PVC/ABS edge thickness (mm) controlling edge bevel radius
   bodyMaterialId: string;
   frontMaterialId: string;
   topMaterialId: string;
@@ -469,4 +639,17 @@ export interface ProjectData {
   activeSection?: SectionConfig;
   visualizationSettings?: SceneVisualizationSettings;
   priceConfig: PriceConfig;
+}
+
+export interface MaterialPhotoSheetMeta {
+  materialId: string;
+  fileName: string;
+  sheetLengthMm: number; // grain direction (V), e.g. 2800 mm for EGGER sheet
+  sheetWidthMm: number;  // cross-grain direction (U), e.g. 2070 mm for EGGER sheet
+  imageWidth: number;    // normalized pixel width (cross-grain U)
+  imageHeight: number;   // normalized pixel height (along-grain V)
+  approxVramMb: number;  // estimated RGBA + mipmaps VRAM footprint in realistic mode
+  thumbnailUrl?: string; // lightweight preview thumbnail for UI
+  isBuiltin?: boolean;   // true when served from bundled decor scan instead of user upload
+  updatedAt: number;
 }

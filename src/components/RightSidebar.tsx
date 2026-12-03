@@ -1,17 +1,43 @@
-import React, { useMemo, useState } from 'react';
-import { Check, PanelRightClose, PanelRightOpen, Plus, Search, ZoomIn } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Lightbulb,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  ZoomIn,
+} from 'lucide-react';
 import {
   MODULE_TEMPLATES,
   ROOM_FEATURE_TEMPLATES,
 } from '../data/catalog';
 import { MATERIALS } from '../data/materials';
+import { TEXTURE_PRESET_MAP } from '../data/texturePresets';
 import {
+  MaterialCategory,
+  MaterialDef,
+  MaterialSurfaceOverride,
   ModuleCategory,
   ModuleTemplate,
   PriceConfig,
   RoomFeatureTemplate,
 } from '../types/furniture';
+import {
+  getCachedDecorPreviewUrl,
+  schedulePreviewWarmup,
+  subscribePreviewCache,
+} from '../three/materialPreviewRenderer';
 import { formatCurrency } from '../utils/costCalculator';
+import {
+  MaterialSurfaceModal,
+  MaterialSurfaceModalTarget,
+} from './MaterialSurfaceModal';
 import {
   MILLING_CATALOG_ITEMS,
   MillingCatalogItem,
@@ -35,6 +61,41 @@ interface RightSidebarProps {
     applyToAll: boolean,
   ) => void;
   onApplyMilling: (profileId: string, applyToAll: boolean) => void;
+  materialSurfaceOverrides?: Record<string, MaterialSurfaceOverride>;
+  onUpdateMaterialSurface?: (materialId: string, patch: MaterialSurfaceOverride) => void;
+  onResetMaterialSurface?: (materialId: string) => void;
+  onUpdateFolderSurface?: (
+    folderTitle: string,
+    materialIds: string[],
+    patch: MaterialSurfaceOverride,
+  ) => void;
+  onResetFolderSurface?: (folderTitle: string, materialIds: string[]) => void;
+  advancedSurfaceMode?: boolean;
+  onToggleAdvancedSurfaceMode?: () => void;
+  onOpenShowroom?: () => void;
+  cleanView?: boolean;
+}
+
+const ROOT_MATERIAL_FOLDER_ORDER: Array<{
+  category: MaterialCategory;
+  title: string;
+}> = [
+  { category: 'ldsp', title: 'ЛДСП' },
+  { category: 'mdf', title: 'МДФ' },
+  { category: 'countertop', title: 'Столешницы' },
+  { category: 'glass', title: 'Стекло и зеркало' },
+  { category: 'metal', title: 'Металлы' },
+];
+
+function hasSurfaceOverride(mat: MaterialDef, ov?: MaterialSurfaceOverride): boolean {
+  if (!ov) return false;
+  return Boolean(
+    (ov.texturePresetId && ov.texturePresetId !== mat.texturePresetId) ||
+      (ov.bumpMultiplier !== undefined &&
+        Math.abs(ov.bumpMultiplier - mat.bumpMultiplier) > 0.001) ||
+      (ov.roughnessMultiplier !== undefined &&
+        Math.abs(ov.roughnessMultiplier - mat.roughnessMultiplier) > 0.001),
+  );
 }
 
 function ModuleThumbnail({ tpl }: { tpl: ModuleTemplate }) {
@@ -160,16 +221,53 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onAddFeature,
   onApplyMaterial,
   onApplyMilling,
+  materialSurfaceOverrides = {},
+  onUpdateMaterialSurface,
+  onResetMaterialSurface,
+  onUpdateFolderSurface,
+  onResetFolderSurface,
+  advancedSurfaceMode = false,
+  onToggleAdvancedSurfaceMode,
+  onOpenShowroom,
+  cleanView = false,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState<'furniture' | 'parts' | 'room' | 'millings' | 'materials'>('furniture');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ModuleCategory>('all');
   const [search, setSearch] = useState('');
   const [materialSlot, setMaterialSlot] = useState<'front' | 'body' | 'top'>('front');
+  const [selectedMaterialId, setSelectedMaterialId] = useState<string>('ldsp-oak-sonoma');
+  const [expandedRoots, setExpandedRoots] = useState<Record<string, boolean>>({});
+  const [expandedSubfolders, setExpandedSubfolders] = useState<Record<string, boolean>>({});
+  const [surfaceModalTarget, setSurfaceModalTarget] = useState<MaterialSurfaceModalTarget | null>(
+    null,
+  );
   const [inspectedMilling, setInspectedMilling] = useState<MillingCatalogItem | null>(null);
+  const [, setPreviewTick] = useState(0);
+  const overridesRef = useRef(materialSurfaceOverrides);
+  overridesRef.current = materialSurfaceOverrides;
 
   const millingThumbnails = useMemo(() => getMillingThumbnails(), []);
   const moduleThumbnails = useMemo(() => getModuleThumbnails(), []);
+
+  useEffect(() => {
+    const unsubscribe = subscribePreviewCache(() => {
+      setPreviewTick((t) => t + 1);
+    });
+    // Pre-warm catalog & preset sphere previews in idle slices after initial mount
+    const warmTimer = setTimeout(() => {
+      schedulePreviewWarmup('wood', overridesRef.current);
+    }, 450);
+    return () => {
+      unsubscribe();
+      clearTimeout(warmTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'materials') return;
+    schedulePreviewWarmup('wood', overridesRef.current);
+  }, [activeTab]);
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -200,6 +298,29 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     );
   }, [search]);
 
+  const materialTree = useMemo(() => {
+    return ROOT_MATERIAL_FOLDER_ORDER.map((root) => {
+      const rootItems = filteredMaterials.filter((m) => m.category === root.category);
+      const subfolders: Array<{ title: string; items: MaterialDef[] }> = [];
+      const bySub = new Map<string, MaterialDef[]>();
+      for (const mat of rootItems) {
+        let arr = bySub.get(mat.categoryLabel);
+        if (!arr) {
+          arr = [];
+          bySub.set(mat.categoryLabel, arr);
+          subfolders.push({ title: mat.categoryLabel, items: arr });
+        }
+        arr.push(mat);
+      }
+      return {
+        category: root.category,
+        title: root.title,
+        items: rootItems,
+        subfolders,
+      };
+    }).filter((root) => root.items.length > 0);
+  }, [filteredMaterials]);
+
   const filteredMillings = useMemo(() => {
     const q = search.trim().toLowerCase();
     return MILLING_CATALOG_ITEMS.filter(
@@ -220,9 +341,20 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     win.__pro100DragMilling = undefined;
   };
 
-  if (collapsed) {
-    return (
-      <div className="relative z-20 flex flex-col items-center border-l border-slate-200 bg-white py-2 px-1">
+  const isExpandedVisible = !collapsed && !cleanView;
+  const isCollapsedStripVisible = collapsed && !cleanView;
+
+  return (
+    <>
+      <div
+        inert={!isCollapsedStripVisible}
+        aria-hidden={!isCollapsedStripVisible}
+        className={`z-20 flex flex-col items-center border-l border-slate-200 bg-white py-2 px-1 transition-[transform,opacity] duration-200 ease-out ${
+          isCollapsedStripVisible
+            ? 'relative translate-x-0 opacity-100 pointer-events-auto'
+            : 'absolute inset-y-0 right-0 translate-x-full opacity-0 pointer-events-none'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setCollapsed(false)}
@@ -232,12 +364,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           <PanelRightOpen className="h-4 w-4" />
         </button>
       </div>
-    );
-  }
 
-  return (
-    <>
-      <aside className="relative z-20 flex w-[336px] shrink-0 flex-col border-l border-slate-200 bg-white">
+      <aside
+        inert={!isExpandedVisible}
+        aria-hidden={!isExpandedVisible}
+        className={`z-20 flex w-[336px] shrink-0 flex-col border-l border-slate-200 bg-white transition-[transform,opacity] duration-200 ease-out ${
+          isExpandedVisible
+            ? 'relative translate-x-0 opacity-100 pointer-events-auto'
+            : 'absolute inset-y-0 right-0 translate-x-full opacity-0 pointer-events-none'
+        }`}
+      >
         {/* Panel Title & Dedicated Collapse Control */}
         <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -363,6 +499,30 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         <div className="cad-scroll flex-1 overflow-y-auto p-2.5">
           {activeTab === 'millings' ? (
             <div className="flex flex-col gap-2">
+              {onOpenShowroom && (
+                <button
+                  type="button"
+                  onClick={onOpenShowroom}
+                  title="Открыть 3D выставочный зал фрезеровок и освещения"
+                  className="flex items-center justify-between gap-2.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left text-white shadow-xs hover:bg-slate-800 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-teal-500/20 text-teal-300 border border-teal-400/30">
+                      <Lightbulb className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">
+                        Шоурум фасадов и света
+                      </div>
+                      <div className="truncate text-[10px] text-slate-300">
+                        3D-зал сравнения профилей под разным освещением
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-teal-300" />
+                </button>
+              )}
+
               <p className="text-[11px] text-slate-500 px-0.5 leading-snug">
                 Перетащите фрезеровку на фасад модуля или нажмите ✓ для замены геометрии (Shift — на все). Клик по карточке — 3D-осмотр.
               </p>
@@ -439,52 +599,278 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             </div>
           ) : activeTab === 'materials' ? (
             <div className="flex flex-col gap-2">
-              <p className="text-[11px] text-slate-500 px-0.5">
-                Перетащите текстуру прямо на фасад, корпус или столешницу нужного 3D-модуля (Shift — на весь проект).
-              </p>
-              <div className="grid grid-cols-1 gap-1.5">
-                {filteredMaterials.map((mat) => {
-                  const price = priceConfig.materialPrices[mat.id] ?? mat.defaultPricePerSqm;
-                  return (
-                    <div
-                      key={mat.id}
-                      draggable
-                      onDragStart={(e) => {
-                        clearDragGlobals();
-                        e.dataTransfer.setData('application/x-pro100-material', mat.id);
-                        e.dataTransfer.effectAllowed = 'copy';
-                        (window as unknown as { __pro100DragMat?: string }).__pro100DragMat = mat.id;
-                      }}
-                      onDragEnd={clearDragGlobals}
-                      onClick={(e) => {
-                        onApplyMaterial(mat.id, materialSlot, e.shiftKey);
-                      }}
-                      className="flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 hover:border-blue-400 hover:bg-blue-50/40 transition-colors"
-                    >
+              <div className="flex items-start justify-between gap-2 px-0.5">
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Клик или перетаскивание — применить декор (Shift — ко всем). Клик по сфере превью — точечная настройка.
+                </p>
+                {onToggleAdvancedSurfaceMode && (
+                  <button
+                    type="button"
+                    onClick={onToggleAdvancedSurfaceMode}
+                    title={
+                      advancedSurfaceMode
+                        ? 'Расширенный режим текстур включён (слайдеры рельефа и матовости доступны в настройках)'
+                        : 'Включить расширенный режим текстур (слайдеры рельефа и матовости)'
+                    }
+                    className={`shrink-0 rounded-md border p-1 transition-colors ${
+                      advancedSurfaceMode
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Folder -> Subfolder -> Texture Catalog Tree (folders start collapsed) */}
+              <div className="space-y-1.5">
+                {(() => {
+                  const renderDecorCard = (mat: MaterialDef) => {
+                    const price =
+                      priceConfig.materialPrices[mat.id] ?? mat.defaultPricePerSqm;
+                    const isSelected = mat.id === selectedMaterialId;
+                    const matOverride = materialSurfaceOverrides[mat.id];
+                    const matOverridden = hasSurfaceOverride(mat, matOverride);
+                    const thumbUrl = getCachedDecorPreviewUrl(mat, matOverride);
+                    const presetId = matOverride?.texturePresetId ?? mat.texturePresetId;
+                    const presetName =
+                      TEXTURE_PRESET_MAP[presetId]?.name ?? mat.categoryLabel;
+
+                    return (
                       <div
-                        className="h-9 w-9 shrink-0 rounded border border-slate-300"
-                        style={{
-                          background:
-                            mat.pattern === 'wood'
-                              ? `repeating-linear-gradient(90deg, ${mat.color}, ${mat.color} 4px, ${mat.secondaryColor} 5px)`
-                              : mat.pattern === 'stone'
-                                ? `linear-gradient(135deg, ${mat.color} 0%, ${mat.secondaryColor} 100%)`
-                                : mat.color,
+                        key={mat.id}
+                        draggable
+                        onDragStart={(e) => {
+                          clearDragGlobals();
+                          setSelectedMaterialId(mat.id);
+                          e.dataTransfer.setData('application/x-pro100-material', mat.id);
+                          e.dataTransfer.effectAllowed = 'copy';
+                          (
+                            window as unknown as { __pro100DragMat?: string }
+                          ).__pro100DragMat = mat.id;
                         }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-slate-900">{mat.name}</div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 mt-0.5">
-                          <span>{mat.categoryLabel}</span>
-                          <span className="font-mono-num font-medium text-slate-700">
-                            {formatCurrency(price)}/м²
+                        onDragEnd={clearDragGlobals}
+                        onClick={(e) => {
+                          setSelectedMaterialId(mat.id);
+                          onApplyMaterial(mat.id, materialSlot, e.shiftKey);
+                        }}
+                        title="Клик — применить к модулю (Shift — ко всем) · Перетащите на 3D-модель"
+                        className={`flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-lg border p-1.5 transition-colors ${
+                          isSelected
+                            ? 'border-blue-500 bg-blue-50/50'
+                            : 'border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/35'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          draggable={false}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMaterialId(mat.id);
+                            setSurfaceModalTarget({
+                              kind: 'decor',
+                              materialId: mat.id,
+                            });
+                          }}
+                          title="Нажмите на превью для настройки поверхности текстуры"
+                          className="group/thumb relative h-10 w-10 shrink-0 overflow-hidden rounded-md border border-slate-300 bg-slate-100 hover:border-blue-500 transition-colors cursor-pointer"
+                        >
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={mat.name}
+                              draggable={false}
+                              className="h-full w-full object-cover pointer-events-none"
+                            />
+                          ) : (
+                            <div
+                              className="h-full w-full animate-pulse"
+                              style={{ backgroundColor: mat.color }}
+                            />
+                          )}
+                          <span className="pointer-events-none absolute right-0.5 bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded bg-slate-900/70 text-white opacity-75 group-hover/thumb:bg-blue-600 group-hover/thumb:opacity-100 transition-colors">
+                            <SlidersHorizontal className="h-2 w-2" />
                           </span>
+                          {matOverridden && (
+                            <span className="pointer-events-none absolute left-0.5 top-0.5 h-2 w-2 rounded-full bg-blue-600 ring-1 ring-white" />
+                          )}
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-slate-900">
+                            {mat.name}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-slate-500 mt-0.5 gap-1">
+                            <span className="truncate">{presetName}</span>
+                            <span className="font-mono-num shrink-0 font-medium text-slate-700">
+                              {formatCurrency(price)}/м²
+                            </span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  };
+
+                  return materialTree.map((root) => {
+                    const isSearching = search.trim().length > 0;
+                    const rootExpanded = isSearching || Boolean(expandedRoots[root.category]);
+                    const rootMaterialIds = root.items.map((m) => m.id);
+                    const rootHasOverrides = root.items.some((m) =>
+                      hasSurfaceOverride(m, materialSurfaceOverrides[m.id]),
+                    );
+                    const hasMultipleSubfolders = root.subfolders.length > 1;
+
+                    return (
+                      <div
+                        key={root.category}
+                        className="rounded-lg border border-slate-200 bg-slate-50/60 overflow-hidden"
+                      >
+                        {/* Root Folder Header */}
+                        <div className="flex items-center justify-between gap-1 bg-slate-100/80 px-2.5 py-2 hover:bg-slate-100 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRoots((prev) => ({
+                                ...prev,
+                                [root.category]: !prev[root.category],
+                              }))
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            {rootExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            )}
+                            {rootExpanded ? (
+                              <FolderOpen className="h-4 w-4 shrink-0 text-amber-600" />
+                            ) : (
+                              <Folder className="h-4 w-4 shrink-0 text-amber-600" />
+                            )}
+                            <span className="truncate text-xs font-bold text-slate-800">
+                              {root.title}
+                            </span>
+                            <span className="ml-auto rounded bg-white/80 px-1.5 py-0.2 font-mono-num text-[10px] font-medium text-slate-500 border border-slate-200/70">
+                              {root.items.length}
+                            </span>
+                            {rootHasOverrides && (
+                              <span
+                                title="Есть изменённые настройки текстур"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600"
+                              />
+                            )}
+                          </button>
+
+                          {advancedSurfaceMode && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSurfaceModalTarget({
+                                  kind: 'folder',
+                                  title: root.title,
+                                  materialIds: rootMaterialIds,
+                                })
+                              }
+                              title={`Настроить физику поверхности для папки «${root.title}»`}
+                              className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 transition-colors shrink-0"
+                            >
+                              <SlidersHorizontal className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Folder contents: Subfolders (if multiple) OR direct Decor cards */}
+                        {rootExpanded && (
+                          <div className="p-1.5 space-y-1.5 bg-white">
+                            {!hasMultipleSubfolders ? (
+                              <div className="grid grid-cols-1 gap-1.5">
+                                {root.items.map(renderDecorCard)}
+                              </div>
+                            ) : (
+                              root.subfolders.map((sub) => {
+                                const subKey = `${root.category}:${sub.title}`;
+                                const subExpanded =
+                                  isSearching || Boolean(expandedSubfolders[subKey]);
+                                const subIds = sub.items.map((m) => m.id);
+                                const subHasOverrides = sub.items.some((m) =>
+                                  hasSurfaceOverride(m, materialSurfaceOverrides[m.id]),
+                                );
+
+                                return (
+                                  <div
+                                    key={subKey}
+                                    className="ml-1.5 border-l-2 border-slate-200 pl-2 space-y-1"
+                                  >
+                                    <div className="flex items-center justify-between gap-1 rounded px-1.5 py-1 hover:bg-slate-50 transition-colors">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSubfolders((prev) => ({
+                                            ...prev,
+                                            [subKey]: !prev[subKey],
+                                          }))
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                      >
+                                        {subExpanded ? (
+                                          <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+                                        ) : (
+                                          <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                                        )}
+                                        {subExpanded ? (
+                                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                                        ) : (
+                                          <Folder className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                                        )}
+                                        <span className="truncate text-[11px] font-semibold text-slate-700">
+                                          {sub.title}
+                                        </span>
+                                        <span className="ml-auto font-mono-num text-[10px] text-slate-400">
+                                          {sub.items.length}
+                                        </span>
+                                        {subHasOverrides && (
+                                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600" />
+                                        )}
+                                      </button>
+
+                                      {advancedSurfaceMode && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSurfaceModalTarget({
+                                              kind: 'folder',
+                                              title: sub.title,
+                                              parentTitle: root.title,
+                                              materialIds: subIds,
+                                            })
+                                          }
+                                          title={`Настроить физику поверхности подпапки «${sub.title}»`}
+                                          className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition-colors shrink-0"
+                                        >
+                                          <SlidersHorizontal className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {subExpanded && (
+                                      <div className="grid grid-cols-1 gap-1.5 pl-1">
+                                        {sub.items.map(renderDecorCard)}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
               </div>
+
               {(!selectedId || selectedType !== 'module') && (
                 <p className="mt-1 text-[11px] text-amber-700">
                   Перетащите карточку декора мышкой прямо на нужный 3D-модуль на сцене.
@@ -609,6 +995,31 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         onApplySelected={(profileId) => onApplyMilling(profileId, false)}
         onApplyAll={(profileId) => onApplyMilling(profileId, true)}
         onClose={() => setInspectedMilling(null)}
+      />
+
+      <MaterialSurfaceModal
+        target={surfaceModalTarget}
+        materialSlot={materialSlot}
+        onChangeMaterialSlot={setMaterialSlot}
+        hasSelectedModule={Boolean(selectedId && selectedType === 'module')}
+        selectedModuleName={selectedModuleName}
+        priceConfig={priceConfig}
+        materialSurfaceOverrides={materialSurfaceOverrides}
+        advancedSurfaceMode={advancedSurfaceMode}
+        onToggleAdvancedSurfaceMode={onToggleAdvancedSurfaceMode}
+        onUpdateMaterialSurface={(materialId, patch) =>
+          onUpdateMaterialSurface?.(materialId, patch)
+        }
+        onResetMaterialSurface={(materialId) => onResetMaterialSurface?.(materialId)}
+        onUpdateFolderSurface={(title, materialIds, patch) =>
+          onUpdateFolderSurface?.(title, materialIds, patch)
+        }
+        onResetFolderSurface={(title, materialIds) =>
+          onResetFolderSurface?.(title, materialIds)
+        }
+        onApplyMaterial={onApplyMaterial}
+        onSelectTarget={setSurfaceModalTarget}
+        onClose={() => setSurfaceModalTarget(null)}
       />
     </>
   );

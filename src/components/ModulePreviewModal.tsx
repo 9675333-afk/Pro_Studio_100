@@ -170,13 +170,37 @@ export const ModulePreviewModal: React.FC<ModulePreviewModalProps> = ({
     const width = container.clientWidth || 560;
     const height = container.clientHeight || 420;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    const isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return true;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      return;
+    }
+
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
@@ -196,7 +220,7 @@ export const ModulePreviewModal: React.FC<ModulePreviewModalProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfffaf0, rakingLight ? 1.75 : 1.25);
     keyLight.position.set(rakingLight ? -2.4 : 1.4, 3.2, rakingLight ? 1.8 : 2.6);
-    keyLight.castShadow = true;
+    keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0003;
     scene.add(keyLight);
@@ -214,7 +238,7 @@ export const ModulePreviewModal: React.FC<ModulePreviewModalProps> = ({
     const grp = buildFurnitureGroup(previewMod, 4, showEdges ? 'textured' : 'realistic');
     grp.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
-        (obj as THREE.Mesh).castShadow = true;
+        (obj as THREE.Mesh).castShadow = !isSoftwareGl;
         (obj as THREE.Mesh).receiveShadow = true;
       }
     });
@@ -248,35 +272,102 @@ export const ModulePreviewModal: React.FC<ModulePreviewModalProps> = ({
     camera.position.copy(center).addScaledVector(viewDir, fitDist);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.minDistance = maxDim * 0.65;
     controls.maxDistance = maxDim * 5.0;
     controls.target.copy(center);
     controls.update();
 
-    let animId = 0;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
+    let disposed = false;
+    let frameId = 0;
+    let renderBusy = false;
+    let renderDirty = false;
+    let contextLost = false;
+
+    function afterDraw(cb: () => void) {
+      if (disposed) return;
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || !gl.fenceSync) {
+        frameId = window.setTimeout(cb, 80);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) return;
+        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (state === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    function requestRender() {
+      if (disposed || contextLost) return;
+      if (renderBusy) {
+        renderDirty = true;
+        return;
+      }
+      renderBusy = true;
+      frameId = requestAnimationFrame(() => {
+        renderDirty = false;
+        if (disposed || contextLost) {
+          renderBusy = false;
+          return;
+        }
+        const controlsMoving = controls.update();
+        renderer.render(scene, camera);
+        const done = () => {
+          renderBusy = false;
+          if (!disposed && !contextLost && (renderDirty || controlsMoving)) {
+            requestRender();
+          }
+        };
+        if (isSoftwareGl) afterDraw(done);
+        else done();
+      });
+    }
+
+    controls.addEventListener('change', requestRender);
+    requestRender();
+
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+      contextLost = true;
+      renderBusy = false;
     };
-    animate();
+    const handleContextRestored = () => {
+      contextLost = false;
+      requestRender();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
       if (w <= 0 || h <= 0) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('change', requestRender);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       controls.dispose();
       grp.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {

@@ -29,6 +29,7 @@ import {
   SunMedium,
   Trash2,
   Undo2,
+  Video,
 } from 'lucide-react';
 import { PROJECT_PRESETS } from '../data/presets';
 import { DimToolMode, GridStepMm, RenderMode } from '../types/furniture';
@@ -81,6 +82,10 @@ interface TopToolbarProps {
   onOpenCostModal: () => void;
   onExportCsv: () => void;
   onCaptureScreenshot: () => void;
+  recorderOpen?: boolean;
+  recordingStatus?: 'idle' | 'recording' | 'paused' | 'finishing';
+  recordingElapsedSec?: number;
+  onToggleRecorder?: () => void;
   totalCost: number;
 }
 
@@ -188,6 +193,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenCostModal,
   onExportCsv,
   onCaptureScreenshot,
+  recorderOpen = false,
+  recordingStatus = 'idle',
+  recordingElapsedSec = 0,
+  onToggleRecorder,
   totalCost,
 }) => {
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -664,6 +673,34 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         >
           <Camera className="h-3.5 w-3.5 text-slate-500" />
         </button>
+
+        {onToggleRecorder && (
+          <button
+            type="button"
+            onClick={onToggleRecorder}
+            title="Видеозапись 3D / 2D сцены: обучение, облёт камеры, озвучка и титры"
+            className={`flex items-center gap-1 rounded-md border px-2 py-1.5 font-medium whitespace-nowrap transition-colors ${
+              recordingStatus === 'recording'
+                ? 'border-red-600 bg-red-600 text-white'
+                : recordingStatus === 'paused'
+                  ? 'border-amber-500 bg-amber-50 text-amber-800'
+                  : recorderOpen
+                    ? 'border-slate-800 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Video className="h-3.5 w-3.5 shrink-0" />
+            {recordingStatus === 'recording' || recordingStatus === 'paused' ? (
+              <span className="font-mono-num text-[11px] font-semibold">
+                {`${String(Math.floor(recordingElapsedSec / 60)).padStart(2, '0')}:${String(
+                  Math.floor(recordingElapsedSec % 60),
+                ).padStart(2, '0')}`}
+              </span>
+            ) : (
+              <span className="hidden xl:inline">Видео</span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

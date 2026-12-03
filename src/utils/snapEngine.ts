@@ -478,6 +478,12 @@ export function resolveBlockedDragPosition(
   };
 }
 
+export interface SnapSwapExtraMove {
+  id: string;
+  name: string;
+  target: { x: number; y: number; z: number; rotationY: number };
+}
+
 export interface SnapSwapCandidate {
   draggedId: string;
   draggedName: string;
@@ -486,12 +492,15 @@ export interface SnapSwapCandidate {
   matchedAxis: 'x' | 'z';
   targetDragged: { x: number; y: number; z: number; rotationY: number };
   targetNeighbor: { x: number; y: number; z: number; rotationY: number };
+  extraMoves?: SnapSwapExtraMove[];
 }
 
 /**
  * Detects when a dragged module passed onto/over a neighbor (via Shift+LMB or unblocked drag)
  * AND at least one side/center snapped flush with that neighbor.
  * Computes clean anchor-preserving swap positions even when module widths differ.
+ * Preserves each module's own elevation Y and moves stacked upper wall cabinets along with
+ * a lower module when swapping with a tall column.
  */
 export function findSnapSwapCandidate(
   draggedMod: SceneModule,
@@ -644,10 +653,83 @@ export function findSnapSwapCandidate(
       Math.max(roomBounds.minZ + newFootB.effD / 2, Math.min(roomBounds.maxZ - newFootB.effD / 2, bz)),
     );
 
-    const ay = Math.round(Math.max(0, Math.min(room.height - draggedMod.h, other.y)));
-    const by = Math.round(Math.max(0, Math.min(room.height - other.h, dragStart.y)));
+    // 1. Preserve each module's own height Y on swap
+    const ay = Math.round(Math.max(0, Math.min(room.height - draggedMod.h, dragStart.y)));
+    const by = Math.round(Math.max(0, Math.min(room.height - other.h, other.y)));
 
-    const areaScore = overlapX * overlapZ;
+    // 2. When swapping a tall column with a lower module, also move upper module(s) stacked above the lower module
+    const extraMoves: SnapSwapExtraMove[] = [];
+    const startMaxY = ay + draggedMod.h;
+    const otherMaxY = by + other.h;
+    if (Math.abs(startMaxY - otherMaxY) >= 250) {
+      const lowIsDragged = startMaxY < otherMaxY;
+      const tallMod = lowIsDragged ? other : draggedMod;
+      const oldLowB = lowIsDragged ? startB : b;
+      const oldLowMaxY = lowIsDragged ? startMaxY : otherMaxY;
+      const oldLowRotY = lowIsDragged ? dragStart.rotationY : other.rotationY;
+      const newLow = lowIsDragged
+        ? { x: ax, y: ay, z: az, rotationY: swappedRotA }
+        : { x: bx, y: by, z: bz, rotationY: swappedRotB };
+      const newTall = lowIsDragged
+        ? { x: bx, y: by, z: bz, rotationY: swappedRotB }
+        : { x: ax, y: ay, z: az, rotationY: swappedRotA };
+      const newTallMinY = newTall.y;
+      const newTallMaxY = newTall.y + tallMod.h;
+
+      const deltaRot = newLow.rotationY - oldLowRotY;
+      const rad = (deltaRot * Math.PI) / 180;
+      const cosR = Math.cos(rad);
+      const sinR = Math.sin(rad);
+
+      for (const u of others) {
+        if (u.id === draggedMod.id || u.id === other.id || !u.visible || u.locked) continue;
+        const uB = getModuleBounds(u);
+        if (uB.minY < oldLowMaxY - 30) continue;
+        if (uB.minY >= newTallMaxY - 10 || uB.maxY <= newTallMinY + 10) continue;
+
+        const oxLow = Math.min(uB.maxX, oldLowB.maxX) - Math.max(uB.minX, oldLowB.minX);
+        const ozLow = Math.min(uB.maxZ, oldLowB.maxZ) - Math.max(uB.minZ, oldLowB.minZ);
+        if (
+          oxLow < Math.max(40, Math.min(uB.effW, oldLowB.effW) * 0.45) ||
+          ozLow < Math.max(40, Math.min(uB.effD, oldLowB.effD) * 0.45)
+        ) {
+          continue;
+        }
+
+        const dx0 = u.x - oldLowB.cx;
+        const dz0 = u.z - oldLowB.cz;
+        const rx = dx0 * cosR + dz0 * sinR;
+        const rz = -dx0 * sinR + dz0 * cosR;
+        const nextURot = (((u.rotationY + deltaRot) % 360) + 360) % 360;
+        const uFoot = getEffectiveFootprint(u.w, u.d, nextURot);
+        const ux = Math.round(
+          Math.max(
+            roomBounds.minX + uFoot.effW / 2,
+            Math.min(roomBounds.maxX - uFoot.effW / 2, newLow.x + rx),
+          ),
+        );
+        const uz = Math.round(
+          Math.max(
+            roomBounds.minZ + uFoot.effD / 2,
+            Math.min(roomBounds.maxZ - uFoot.effD / 2, newLow.z + rz),
+          ),
+        );
+        extraMoves.push({
+          id: u.id,
+          name: u.name,
+          target: {
+            x: ux,
+            y: Math.round(u.y),
+            z: uz,
+            rotationY: nextURot,
+          },
+        });
+      }
+    }
+
+    // Prefer floor-tier / matching-elevation swap partner so a tall column swaps with base unit rather than floating wall unit
+    const tierMatch = Math.abs(dragStart.y - other.y) <= 100 ? 1 : 0;
+    const areaScore = overlapX * overlapZ + tierMatch * 1e9;
     if (!best || areaScore > best.score) {
       best = {
         score: areaScore,
@@ -659,6 +741,7 @@ export function findSnapSwapCandidate(
           matchedAxis,
           targetDragged: { x: ax, y: ay, z: az, rotationY: swappedRotA },
           targetNeighbor: { x: bx, y: by, z: bz, rotationY: swappedRotB },
+          extraMoves: extraMoves.length > 0 ? extraMoves : undefined,
         },
       };
     }
@@ -669,7 +752,8 @@ export function findSnapSwapCandidate(
 
 /**
  * Coupled neighbor resize when "Взаимодействие модулей" is ON.
- * Resizing one module automatically expands/shrinks touching adjacent modules so seams stay closed.
+ * Resizing one module automatically expands/shrinks touching adjacent modules ONLY on their touching face,
+ * keeping each dependent neighbor's opposite face strictly stationary.
  */
 export function computeCoupledNeighborResize(
   modules: SceneModule[],
@@ -684,8 +768,9 @@ export function computeCoupledNeighborResize(
     Math.abs(mergedMod.d - oldMod.d) > 0.5;
   if (!dimsChanged) return null;
 
+  const roundHalf = (v: number) => Math.round(v * 2) / 2;
   const oldB = getModuleBounds(oldMod);
-  let edited: SceneModule = { ...mergedMod };
+  const edited: SceneModule = { ...mergedMod };
   const updatedNeighbors = new Map<string, SceneModule>();
   const roomBounds = getRoomBounds(room);
 
@@ -733,12 +818,15 @@ export function computeCoupledNeighborResize(
     const delta = newEdge - oldEdge;
     if (Math.abs(delta) <= 0.5) return;
 
-    // Positive shrinkSign means moving edge in +delta direction SHRINKS the neighbor
-    // (when edited's max edge moves +delta, neighbor's min edge moves +delta -> neighbor shrinks by +delta;
-    //  when edited's min edge moves +delta, neighbor's max edge moves +delta -> neighbor expands by +delta)
     const shrinkSign = edgeSide === 'max' ? 1 : -1;
 
-    const candidates: Array<{ mod: SceneModule; bounds: ModuleBounds; field: 'w' | 'd'; minMm: number }> = [];
+    const candidates: Array<{
+      mod: SceneModule;
+      bounds: ModuleBounds;
+      anchoredFarEdge: number;
+      field: 'w' | 'd';
+      minMm: number;
+    }> = [];
     for (const rawNb of modules) {
       if (rawNb.id === editedId || !rawNb.visible || rawNb.locked) continue;
       const nb = updatedNeighbors.get(rawNb.id) ?? rawNb;
@@ -765,23 +853,35 @@ export function computeCoupledNeighborResize(
       if (Math.abs(nbTouchingEdge - oldEdge) > edgeTol) continue;
       const axisInfo = resolveLocalHorizAxis(nb, worldAxis);
       if (!axisInfo) continue;
-      candidates.push({ mod: nb, bounds: nbB, ...axisInfo });
+
+      const anchoredFarEdge =
+        worldAxis === 'x'
+          ? edgeSide === 'max'
+            ? nbB.maxX
+            : nbB.minX
+          : edgeSide === 'max'
+            ? nbB.maxZ
+            : nbB.minZ;
+
+      candidates.push({ mod: nb, bounds: nbB, anchoredFarEdge, ...axisInfo });
     }
 
     if (candidates.length === 0) return;
 
-    // Respect minimum size on all touching neighbors
-    let actualDelta = delta;
+    // Respect minimum size on all touching neighbors relative to their fixed far edge
+    let finalEdge = newEdge;
     for (const c of candidates) {
-      const curSpan = c.mod[c.field];
-      const maxShrink = Math.max(0, curSpan - c.minMm);
-      if (delta * shrinkSign > maxShrink) {
-        actualDelta = shrinkSign * maxShrink;
+      if (edgeSide === 'max') {
+        const maxFinalEdge = c.anchoredFarEdge - c.minMm;
+        if (finalEdge > maxFinalEdge) finalEdge = maxFinalEdge;
+      } else {
+        const minFinalEdge = c.anchoredFarEdge + c.minMm;
+        if (finalEdge < minFinalEdge) finalEdge = minFinalEdge;
       }
     }
 
-    // Also clamp edited module if neighbor hit minimum dimension
-    const excess = delta - actualDelta;
+    // Clamp edited module's moving edge if neighbor hit minimum dimension (opposite edge of edited stays intact)
+    const excess = newEdge - finalEdge;
     if (Math.abs(excess) > 0.5) {
       const edAxisInfo = resolveLocalHorizAxis(edited, worldAxis);
       if (edAxisInfo) {
@@ -790,33 +890,25 @@ export function computeCoupledNeighborResize(
         const appliedDiff = nextEdVal - curEdVal;
         edited[edAxisInfo.field] = nextEdVal;
         if (worldAxis === 'x') {
-          edited.x = Math.round(edited.x + (appliedDiff * shrinkSign) / 2);
+          edited.x = roundHalf(edited.x + (appliedDiff * shrinkSign) / 2);
         } else {
-          edited.z = Math.round(edited.z + (appliedDiff * shrinkSign) / 2);
+          edited.z = roundHalf(edited.z + (appliedDiff * shrinkSign) / 2);
         }
       }
     }
 
-    const finalEdge = oldEdge + actualDelta;
     for (const c of candidates) {
       const nextNb = { ...c.mod };
-      const curSpan = nextNb[c.field];
-      const nextSpan = Math.max(c.minMm, Math.round(curSpan - actualDelta * shrinkSign));
+      const rawSpan =
+        edgeSide === 'max' ? c.anchoredFarEdge - finalEdge : finalEdge - c.anchoredFarEdge;
+      const nextSpan = Math.max(c.minMm, Math.round(rawSpan));
       nextNb[c.field] = nextSpan;
 
-      const anchoredFarEdge =
-        worldAxis === 'x'
-          ? edgeSide === 'max'
-            ? c.bounds.maxX
-            : c.bounds.minX
-          : edgeSide === 'max'
-            ? c.bounds.maxZ
-            : c.bounds.minZ;
-
-      const nextCenter =
+      const nextCenter = roundHalf(
         edgeSide === 'max'
-          ? Math.round((finalEdge + anchoredFarEdge) / 2)
-          : Math.round((anchoredFarEdge + finalEdge) / 2);
+          ? c.anchoredFarEdge - nextSpan / 2
+          : c.anchoredFarEdge + nextSpan / 2,
+      );
 
       if (worldAxis === 'x') nextNb.x = nextCenter;
       else nextNb.z = nextCenter;
@@ -833,8 +925,7 @@ export function computeCoupledNeighborResize(
     if (Math.abs(delta) <= 0.5) return;
 
     const shrinkSign = edgeSide === 'max' ? 1 : -1;
-    const edB = getModuleBounds(edited);
-    const candidates: Array<{ mod: SceneModule; bounds: ModuleBounds }> = [];
+    const candidates: Array<{ mod: SceneModule; bounds: ModuleBounds; anchoredFarY: number }> = [];
 
     for (const rawNb of modules) {
       if (rawNb.id === editedId || !rawNb.visible || rawNb.locked) continue;
@@ -847,38 +938,46 @@ export function computeCoupledNeighborResize(
 
       const nbTouchingY = edgeSide === 'max' ? nbB.minY : nbB.maxY;
       if (Math.abs(nbTouchingY - oldEdge) > edgeTol) continue;
-      candidates.push({ mod: nb, bounds: nbB });
+      candidates.push({
+        mod: nb,
+        bounds: nbB,
+        anchoredFarY: edgeSide === 'max' ? nbB.maxY : nbB.minY,
+      });
     }
 
     if (candidates.length === 0) return;
 
-    let actualDelta = delta;
+    let finalEdge = newEdge;
     for (const c of candidates) {
-      const maxShrink = Math.max(0, c.mod.h - 16);
-      if (delta * shrinkSign > maxShrink) {
-        actualDelta = shrinkSign * maxShrink;
+      if (edgeSide === 'max') {
+        const maxFinalY = c.anchoredFarY - 16;
+        if (finalEdge > maxFinalY) finalEdge = maxFinalY;
+      } else {
+        const minFinalY = c.anchoredFarY + 16;
+        if (finalEdge < minFinalY) finalEdge = minFinalY;
       }
     }
 
-    const excess = delta - actualDelta;
+    const excess = newEdge - finalEdge;
     if (Math.abs(excess) > 0.5) {
       const nextH = Math.max(16, Math.round(edited.h - excess * shrinkSign));
       const appliedDiff = nextH - edited.h;
       edited.h = nextH;
       if (edgeSide === 'min') {
-        edited.y = Math.round(edited.y - appliedDiff);
+        edited.y = roundHalf(edited.y - appliedDiff);
       }
-      // keep edB consistent only locally
-      void edB;
     }
 
-    const finalEdge = oldEdge + actualDelta;
     for (const c of candidates) {
       const nextNb = { ...c.mod };
-      const nextH = Math.max(16, Math.round(nextNb.h - actualDelta * shrinkSign));
-      nextNb.h = nextH;
       if (edgeSide === 'max') {
-        nextNb.y = Math.round(finalEdge);
+        const nextH = Math.max(16, Math.round(c.anchoredFarY - finalEdge));
+        nextNb.h = nextH;
+        nextNb.y = roundHalf(c.anchoredFarY - nextH);
+      } else {
+        const nextH = Math.max(16, Math.round(finalEdge - c.anchoredFarY));
+        nextNb.h = nextH;
+        nextNb.y = roundHalf(c.anchoredFarY);
       }
       updatedNeighbors.set(nextNb.id, nextNb);
     }
@@ -897,9 +996,9 @@ export function computeCoupledNeighborResize(
     const { effW, effD } = getEffectiveFootprint(m.w, m.d, m.rotationY);
     return {
       ...m,
-      x: Math.round(Math.max(roomBounds.minX + effW / 2, Math.min(roomBounds.maxX - effW / 2, m.x))),
-      z: Math.round(Math.max(roomBounds.minZ + effD / 2, Math.min(roomBounds.maxZ - effD / 2, m.z))),
-      y: Math.round(Math.max(0, Math.min(Math.max(0, room.height - m.h), m.y))),
+      x: roundHalf(Math.max(roomBounds.minX + effW / 2, Math.min(roomBounds.maxX - effW / 2, m.x))),
+      z: roundHalf(Math.max(roomBounds.minZ + effD / 2, Math.min(roomBounds.maxZ - effD / 2, m.z))),
+      y: roundHalf(Math.max(0, Math.min(Math.max(0, room.height - m.h), m.y))),
     };
   };
 

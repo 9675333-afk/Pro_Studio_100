@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { FACADE_PROFILES, FacadeProfileDef } from '../data/facadeProfiles';
-import { MATERIAL_MAP, MATERIALS } from '../data/materials';
+import { MATERIAL_MAP, MATERIALS, getEffectiveMaterialRoughness } from '../data/materials';
 import { PriceConfig, SceneModule } from '../types/furniture';
 import { getFurnitureMaterial } from '../three/proceduralTextures';
 import { getMilledFrontGeometry } from '../three/furnitureBuilder';
@@ -31,6 +31,7 @@ interface FacadeShowroomModalProps {
   currentMaterialId?: string;
   priceConfig?: PriceConfig;
   selectedModule?: SceneModule | null;
+  materialRevision?: number;
   onSelectProfile: (profileId: string, materialId?: string, applyToAll?: boolean) => void;
   onClose: () => void;
 }
@@ -179,6 +180,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
   currentMaterialId = 'mdf-fiesta-teal',
   priceConfig,
   selectedModule,
+  materialRevision = 0,
   onSelectProfile,
   onClose,
 }) => {
@@ -245,7 +247,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     materialIdRef.current = materialId;
     applyMaterialRef.current(materialId);
     requestRenderRef.current();
-  }, [materialId]);
+  }, [materialId, materialRevision]);
 
   useEffect(() => {
     autoRotateRef.current = autoRotate;
@@ -285,11 +287,16 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       }
     })();
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-      alpha: false,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+        alpha: false,
+      });
+    } catch {
+      return;
+    }
     renderer.setSize(initW, initH);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -608,8 +615,19 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       const baseMat = getFurnitureMaterial(def.id, maxAniso) as THREE.MeshStandardMaterial;
       facadeMaterial.color.set(def.color);
       facadeMaterial.map = baseMat.map ?? null;
-      facadeMaterial.roughness = def.roughness;
-      facadeMaterial.metalness = def.metalness;
+      facadeMaterial.normalMap = baseMat.normalMap ?? null;
+      if (baseMat.normalMap && baseMat.normalScale) {
+        facadeMaterial.normalScale.copy(baseMat.normalScale);
+      } else {
+        facadeMaterial.normalScale.set(1, 1);
+      }
+      facadeMaterial.bumpMap = baseMat.bumpMap ?? null;
+      facadeMaterial.bumpScale = baseMat.bumpScale ?? 0;
+      facadeMaterial.roughnessMap = baseMat.roughnessMap ?? null;
+      facadeMaterial.roughness = baseMat.roughnessMap
+        ? baseMat.roughness
+        : getEffectiveMaterialRoughness(def);
+      facadeMaterial.metalness = baseMat.metalness ?? def.metalness;
       // Satin clearcoat for MDF enamel / gloss finishes so bevels gleam realistically
       if (def.id === 'mdf-ivory-gloss') {
         facadeMaterial.clearcoat = 0.75;
@@ -1102,8 +1120,10 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       else done();
     }
 
+    let contextLost = false;
+
     function requestRender() {
-      if (disposed) return;
+      if (disposed || contextLost) return;
       if (renderBusy) {
         renderDirty = true;
         return;
@@ -1111,9 +1131,25 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       renderBusy = true;
       frameId = requestAnimationFrame(() => {
         renderDirty = false;
+        if (disposed || contextLost) {
+          renderBusy = false;
+          return;
+        }
         stepAndRender();
       });
     }
+
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+      contextLost = true;
+      renderBusy = false;
+    };
+    const handleContextRestored = () => {
+      contextLost = false;
+      requestRender();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     requestRenderRef.current = requestRender;
     requestRender();
@@ -1126,7 +1162,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      requestRender();
+      if (!contextLost) requestRender();
     };
     const resizeObserver = new ResizeObserver(handleResize);
     resizeObserver.observe(container);
@@ -1140,6 +1176,8 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       controls.dispose();

@@ -16,7 +16,14 @@ import {
   disposeCachedTexturesAndMaterials,
   sectionShaderUniforms,
   sharedSectionClipPlanes,
+  syncRealisticPhotoSheetsForScene,
+  syncSectionMaterialsSide,
 } from '../three/proceduralTextures';
+import {
+  getEffectivePhotoSheetMeta,
+  initPhotoSheetStore,
+  subscribePhotoSheets,
+} from '../utils/photoSheetStore';
 import {
   CameraViewMode,
   CustomDimension,
@@ -26,11 +33,34 @@ import {
   RenderMode,
   RoomConfig,
   RoomFeature,
+  SceneLuminaireType,
   SceneModule,
   SceneVisualizationSettings,
   SectionConfig,
   SnapGuide,
 } from '../types/furniture';
+import {
+  AssemblySfxKind,
+  AssemblyVisualPhase,
+  CameraEffectPreset,
+  NarrationDetailStyle,
+  RecordedCueCategory,
+} from '../types/recording';
+import {
+  KitchenScenario2Director,
+  Scenario2DecorPatch,
+} from '../three/kitchenScenarioChoreographer';
+import {
+  applyAssemblyPhaseFrame,
+  AssemblyHardwareVisuals,
+  buildPhaseSchedule,
+  collectModuleAssemblyParts,
+  computeFastenersForModule,
+  getIdealCameraPoseForPhase,
+  ModuleAssemblyPlan,
+  PhaseFrameTracker,
+  restoreModuleAssemblyParts,
+} from '../three/assemblyChoreographer';
 import { DEFAULT_VISUALIZATION_SETTINGS, kelvinToColor } from '../utils/sceneLighting';
 import { getRoomBounds, getRoomPolygon, getRoomWalls, snapToNearestWall } from '../utils/roomGeometry';
 import {
@@ -46,6 +76,7 @@ import {
   RowLevelOverallDimItem,
 } from '../utils/sectionMath';
 import { UNIFIED_DIM_TOOLS, UNIFIED_DIM_TOOL_MAP, getUnifiedRadialCommands } from '../utils/dimTools';
+import { getWebGLSupportState, markWebGLUnavailable } from '../utils/webglSupport';
 import {
   playDimensionCascadeNote,
   playDimensionCompleteChime,
@@ -56,6 +87,7 @@ import {
 } from '../utils/soundFx';
 import {
   findAllCollidingIds,
+  findCollisions,
   findSnapSwapCandidate,
   getModuleBounds,
   resolveBlockedDragPosition,
@@ -71,6 +103,42 @@ export interface SceneViewportHandle {
   captureScreenshot: (filename?: string) => void;
   resetCamera: () => void;
   getCardinalViewNormal: () => { x: number; y: number; z: number };
+  renderFrameNow: () => void;
+  setRecordingCameraEffect: (effect: CameraEffectPreset, active: boolean) => void;
+  focusModuleForVideo: (moduleId: string) => void;
+  prepareAssemblyModuleId: (moduleId: string | null) => void;
+  assembleModuleStepByStep: (
+    mod: SceneModule,
+    options: {
+      onPhase?: (phase: AssemblyVisualPhase) => void;
+      onSfx?: (sfx: AssemblySfxKind, variant?: number) => void;
+      shouldAbort: () => boolean;
+      isPaused: () => boolean;
+    },
+  ) => Promise<boolean>;
+  clearAssemblyState: () => void;
+  runKitchenScenario2: (
+    modules: SceneModule[],
+    callbacks: {
+      onCue: (
+        title: string,
+        phraseDetailed: string,
+        phraseConcise: string,
+        category: RecordedCueCategory,
+        speak: boolean,
+      ) => void;
+      onSfx: (sfx: AssemblySfxKind, variant?: number) => void;
+      onProgress?: (current: number, total: number) => void;
+      onSetRenderMode: (mode: RenderMode) => void;
+      onSetLuminaire: (luminaire: SceneLuminaireType, label: string) => void;
+      onApplyDecorPatch: (patch: Scenario2DecorPatch) => void;
+      onRestoreVisuals: () => void;
+      onFadeOut: (alpha: number) => void;
+      shouldAbort: () => boolean;
+      isPaused: () => boolean;
+      detailStyle: () => NarrationDetailStyle;
+    },
+  ) => Promise<boolean>;
 }
 
 interface SceneViewportProps {
@@ -110,6 +178,7 @@ interface SceneViewportProps {
     patchA: { x: number; y: number; z: number; rotationY: number },
     idB: string,
     patchB: { x: number; y: number; z: number; rotationY: number },
+    extraMoves?: Array<{ id: string; patch: { x: number; y: number; z: number; rotationY: number } }>,
   ) => void;
   onCommitHistory: () => void;
   onDropTemplate: (templateId: string, x: number, y: number, z: number) => void;
@@ -133,6 +202,7 @@ interface SceneViewportProps {
   onDeleteFeature?: (id: string) => void;
   onDuplicateModule?: (id: string) => void;
   onRotateModule?: (id: string, deltaDeg: number) => void;
+  materialRevision?: number;
 }
 
 interface DragState {
@@ -145,6 +215,10 @@ interface DragState {
   startY: number;
   startZ: number;
   startRotY: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  originRotY: number;
   lastValidX: number;
   lastValidY: number;
   lastValidZ: number;
@@ -219,14 +293,30 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
     const [webglError, setWebglError] = useState<string | null>(null);
     const [hoverState, setHoverState] = useState<'none' | 'grab' | 'crosshair'>('none');
     const [materialDropHint, setMaterialDropHint] = useState<string | null>(null);
+    const [scenario2FadeAlpha, setScenario2FadeAlpha] = useState(0);
     const [dimDraftInfo, setDimDraftInfo] = useState<{
       step: 1 | 2 | 3;
       distMm?: number;
       count?: number;
     } | null>(null);
     const [selectedDimId, setSelectedDimId] = useState<string | null>(null);
+    const [photoSheetRev, setPhotoSheetRev] = useState(0);
     const selectedDimIdRef = useRef<string | null>(null);
     selectedDimIdRef.current = selectedDimId;
+
+    useEffect(() => {
+      let mounted = true;
+      void initPhotoSheetStore().then(() => {
+        if (mounted) setPhotoSheetRev((r) => r + 1);
+      });
+      const unsub = subscribePhotoSheets(() => {
+        if (mounted) setPhotoSheetRev((r) => r + 1);
+      });
+      return () => {
+        mounted = false;
+        unsub();
+      };
+    }, []);
 
     const [pendingInteriorPrompt, setPendingInteriorPrompt] = useState<{
       clientX: number;
@@ -251,6 +341,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       candidate: SnapSwapCandidate;
       fromDragged: { x: number; y: number; z: number; rotY: number };
       fromNeighbor: { x: number; y: number; z: number; rotY: number };
+      extraFroms?: Array<{
+        id: string;
+        from: { x: number; y: number; z: number; rotY: number };
+        arcSign: 1 | -0.45;
+      }>;
     } | null>(null);
 
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -265,6 +360,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
     const propsRef = useRef(props);
     propsRef.current = props;
+
+    // Remembers each module's last non-colliding position before an overlapping Shift+drag drop
+    const preOverlapOriginsRef = useRef<
+      Map<string, { x: number; y: number; z: number; rotationY: number }>
+    >(new Map());
 
     const engineRef = useRef<{
       scene: THREE.Scene;
@@ -340,6 +440,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         idB: string;
         fromB: { x: number; y: number; z: number; rotY: number };
         toB: { x: number; y: number; z: number; rotY: number };
+        extraAnims?: Array<{
+          id: string;
+          from: { x: number; y: number; z: number; rotY: number };
+          to: { x: number; y: number; z: number; rotY: number };
+          arcSign: 1 | -0.45;
+        }>;
         arcPerpX: number;
         arcPerpZ: number;
         startTime: number;
@@ -351,6 +457,48 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         targetLook: THREE.Vector3;
         targetOrthoZoom: number;
       };
+      recordingFx: {
+        effect: CameraEffectPreset;
+        active: boolean;
+        userInteracting: boolean;
+        resumeAt: number;
+        pendulumElapsed: number;
+        pendulumBaseOffset: THREE.Vector3;
+      };
+      pendingAssemblyModuleId: string | null;
+      assemblyHw: AssemblyHardwareVisuals;
+      camOrbit: {
+        active: boolean;
+        curLook: THREE.Vector3;
+        targetLook: THREE.Vector3;
+        curAz: number;
+        targetAz: number;
+        curR: number;
+        targetR: number;
+        curH: number;
+        targetH: number;
+      };
+      stepAssemblyTick: (dt: number, nowMs: number) => boolean;
+      startAssemblyForModule: (
+        mod: SceneModule,
+        options: {
+          onPhase?: (phase: AssemblyVisualPhase) => void;
+          onSfx?: (sfx: AssemblySfxKind, variant?: number) => void;
+          shouldAbort: () => boolean;
+          isPaused: () => boolean;
+        },
+      ) => Promise<boolean>;
+      clearAssembly: () => void;
+      isAssemblingModule: (id: string) => boolean;
+      setCamOrbitTarget: (pose: {
+        lookX: number;
+        lookY: number;
+        lookZ: number;
+        azimuthRad: number;
+        radiusM: number;
+        heightOffsetM: number;
+      }) => void;
+      kitchenScenario2Director: KitchenScenario2Director | null;
     } | null>(null);
 
     useImperativeHandle(ref, () => ({
@@ -399,6 +547,138 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
         return { x: 0, y: 0, z: dir.z >= 0 ? 1 : -1 };
       },
+      renderFrameNow() {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const now = performance.now();
+        eng.stepAssemblyTick(0.033, now);
+        eng.controls.update();
+        eng.renderer.render(eng.scene, eng.activeCam);
+      },
+      setRecordingCameraEffect(effect: CameraEffectPreset, active: boolean) {
+        const eng = engineRef.current;
+        if (!eng) return;
+        eng.recordingFx.effect = effect;
+        eng.recordingFx.active = active;
+        eng.recordingFx.userInteracting = false;
+        eng.recordingFx.resumeAt = 0;
+        eng.recordingFx.pendulumElapsed = 0;
+        eng.recordingFx.pendulumBaseOffset.copy(eng.activeCam.position).sub(eng.controls.target);
+        if (active && effect !== 'none') {
+          eng.requestRender();
+        }
+      },
+      focusModuleForVideo(moduleId: string) {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const mod = propsRef.current.modules.find((m) => m.id === moduleId);
+        if (!mod) return;
+        const look = new THREE.Vector3(
+          mod.x * MM_TO_M,
+          (mod.y + mod.h * 0.55) * MM_TO_M,
+          mod.z * MM_TO_M,
+        );
+        const span = Math.max(mod.w, mod.h, mod.d, 600) * MM_TO_M;
+        const dist = Math.max(1.65, span * 2.15);
+        const rad = THREE.MathUtils.degToRad(mod.rotationY);
+        const fwdX = Math.sin(rad);
+        const fwdZ = Math.cos(rad);
+        const sideX = Math.cos(rad);
+        const sideZ = -Math.sin(rad);
+        const pos = new THREE.Vector3(
+          look.x + fwdX * dist * 0.88 + sideX * dist * 0.48,
+          look.y + dist * 0.42,
+          look.z + fwdZ * dist * 0.88 + sideZ * dist * 0.48,
+        );
+        if (eng.activeCam !== eng.perspCam) {
+          eng.perspCam.position.copy(eng.activeCam.position);
+          eng.activeCam = eng.perspCam;
+          eng.controls.object = eng.perspCam;
+          eng.controls.enableRotate = true;
+        }
+        eng.camAnim.targetLook.copy(look);
+        eng.camAnim.targetPos.copy(pos);
+        eng.camAnim.active = true;
+        eng.recordingFx.pendulumBaseOffset.copy(pos).sub(look);
+        eng.recordingFx.pendulumElapsed = 0;
+        eng.requestRender();
+      },
+      prepareAssemblyModuleId(moduleId: string | null) {
+        const eng = engineRef.current;
+        if (!eng) return;
+        eng.pendingAssemblyModuleId = moduleId;
+      },
+      assembleModuleStepByStep(mod, options) {
+        const eng = engineRef.current;
+        if (!eng) return Promise.resolve(false);
+        return eng.startAssemblyForModule(mod, options);
+      },
+      clearAssemblyState() {
+        const eng = engineRef.current;
+        if (eng?.kitchenScenario2Director) {
+          eng.scene.remove(eng.kitchenScenario2Director.root);
+          eng.kitchenScenario2Director.dispose();
+          eng.kitchenScenario2Director = null;
+        }
+        setScenario2FadeAlpha(0);
+        eng?.clearAssembly();
+      },
+      runKitchenScenario2(modules, callbacks) {
+        const eng = engineRef.current;
+        if (!eng) return Promise.resolve(false);
+        if (eng.kitchenScenario2Director) {
+          eng.scene.remove(eng.kitchenScenario2Director.root);
+          eng.kitchenScenario2Director.dispose();
+          eng.kitchenScenario2Director = null;
+        }
+        const bounds = getRoomBounds(propsRef.current.room);
+        const roomCenter = {
+          x: (bounds.minX + bounds.maxX) * 0.5,
+          z: (bounds.minZ + bounds.maxZ) * 0.5,
+        };
+        const director = new KitchenScenario2Director(
+          modules,
+          roomCenter,
+          eng.moduleMeshes,
+          eng.maxAnisotropy,
+          {
+            onCue: callbacks.onCue,
+            onSfx: callbacks.onSfx,
+            onProgress: callbacks.onProgress,
+            onSetRenderMode: callbacks.onSetRenderMode,
+            onSetLuminaire: callbacks.onSetLuminaire,
+            onApplyDecorPatch: (patch) => {
+              callbacks.onApplyDecorPatch(patch);
+              window.setTimeout(() => director.rebindModuleGroups(), 90);
+            },
+            onRestoreVisuals: callbacks.onRestoreVisuals,
+            onFadeOut: (alpha) => {
+              setScenario2FadeAlpha(alpha);
+              callbacks.onFadeOut(alpha);
+            },
+            onCameraTarget: (pose) => {
+              eng.setCamOrbitTarget(pose);
+            },
+            shouldAbort: callbacks.shouldAbort,
+            isPaused: callbacks.isPaused,
+            detailStyle: callbacks.detailStyle,
+          },
+        );
+        eng.scene.add(director.root);
+        eng.kitchenScenario2Director = director;
+        eng.requestRender();
+
+        return director.start().then((completed) => {
+          eng.scene.remove(director.root);
+          director.dispose();
+          if (eng.kitchenScenario2Director === director) {
+            eng.kitchenScenario2Director = null;
+          }
+          setScenario2FadeAlpha(0);
+          eng.requestRender();
+          return completed;
+        });
+      },
     }));
 
     // Initialize WebGL Scene once
@@ -406,19 +686,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       const container = mountRef.current;
       if (!container) return;
 
-      const isSoftwareGl = (() => {
-        try {
-          const probe = document.createElement('canvas').getContext('webgl2');
-          if (!probe) return true;
-          const ext = probe.getExtension('WEBGL_debug_renderer_info');
-          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-          const gpu = String(probe.getParameter(param));
-          probe.getExtension('WEBGL_lose_context')?.loseContext();
-          return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-        } catch {
-          return true;
-        }
-      })();
+      const webglSupport = getWebGLSupportState();
+      if (!webglSupport.supported) {
+        setWebglError('Не удалось инициализировать WebGL 3D-сцену в текущем браузере.');
+        return;
+      }
+      const isSoftwareGl = webglSupport.isSoftwareGl;
 
       let renderer: THREE.WebGLRenderer;
       try {
@@ -427,6 +700,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           powerPreference: 'high-performance',
         });
       } catch {
+        markWebGLUnavailable();
         setWebglError('Не удалось инициализировать WebGL 3D-сцену в текущем браузере.');
         return;
       }
@@ -441,6 +715,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
+      renderer.domElement.dataset.recorderSource = '3d';
 
       const width = container.clientWidth || window.innerWidth;
       const height = container.clientHeight || window.innerHeight;
@@ -547,15 +822,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       }
 
       const aspect = width / Math.max(1, height);
-      const perspCam = new THREE.PerspectiveCamera(42, aspect, 0.05, 60);
+      const perspCam = new THREE.PerspectiveCamera(42, aspect, 0.12, 42);
       const frustumHalfH = 2.4;
       const orthoCam = new THREE.OrthographicCamera(
         -frustumHalfH * aspect,
         frustumHalfH * aspect,
         frustumHalfH,
         -frustumHalfH,
-        -30,
-        50,
+        -18,
+        28,
       );
 
       const controls = new OrbitControls(perspCam as THREE.Camera, renderer.domElement);
@@ -677,6 +952,310 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         targetPos: new THREE.Vector3(),
         targetLook: new THREE.Vector3(),
         targetOrthoZoom: 1,
+      };
+
+      const recordingFx = {
+        effect: 'none' as CameraEffectPreset,
+        active: false,
+        userInteracting: false,
+        resumeAt: 0,
+        pendulumElapsed: 0,
+        pendulumBaseOffset: new THREE.Vector3(),
+      };
+
+      const assemblyHw = new AssemblyHardwareVisuals();
+      scene.add(assemblyHw.root);
+
+      const camOrbit = {
+        active: false,
+        curLook: new THREE.Vector3(),
+        targetLook: new THREE.Vector3(),
+        curAz: -0.52,
+        targetAz: -0.52,
+        curR: 2.2,
+        targetR: 2.2,
+        curH: 0.9,
+        targetH: 0.9,
+      };
+
+      interface ActiveAssemblySession {
+        moduleId: string;
+        plan: ModuleAssemblyPlan;
+        schedule: ReturnType<typeof buildPhaseSchedule>;
+        scheduleIndex: number;
+        phaseStartedAt: number;
+        pausedTotalMs: number;
+        pauseStartedAt: number | null;
+        tracker: PhaseFrameTracker;
+        onPhase?: (phase: AssemblyVisualPhase) => void;
+        onSfx?: (sfx: AssemblySfxKind, variant?: number) => void;
+        shouldAbort: () => boolean;
+        isPaused: () => boolean;
+        resolve: (completed: boolean) => void;
+      }
+      let assemblySession: ActiveAssemblySession | null = null;
+      let lastAssemblyStepAt = 0;
+
+      const setCamOrbitTarget = (pose: {
+        lookX: number;
+        lookY: number;
+        lookZ: number;
+        azimuthRad: number;
+        radiusM: number;
+        heightOffsetM: number;
+      }) => {
+        if (!camOrbit.active) {
+          // Initialize smoothly from current perspective camera relative to target
+          const relX = perspCam.position.x - pose.lookX;
+          const relZ = perspCam.position.z - pose.lookZ;
+          const relY = perspCam.position.y - pose.lookY;
+          camOrbit.curLook.copy(controls.target);
+          camOrbit.curAz = Math.atan2(relX, relZ);
+          camOrbit.curR = Math.max(0.8, Math.hypot(relX, relZ));
+          camOrbit.curH = relY;
+          camOrbit.active = true;
+        }
+        camOrbit.targetLook.set(pose.lookX, pose.lookY, pose.lookZ);
+        camOrbit.targetAz = pose.azimuthRad;
+        camOrbit.targetR = pose.radiusM;
+        camOrbit.targetH = pose.heightOffsetM;
+      };
+
+      const clearAssembly = () => {
+        if (assemblySession) {
+          const prev = assemblySession;
+          assemblySession = null;
+          restoreModuleAssemblyParts(prev.plan.parts);
+          prev.plan.group.position.set(
+            prev.plan.finalXMm * MM_TO_M,
+            prev.plan.finalYMm * MM_TO_M,
+            prev.plan.finalZMm * MM_TO_M,
+          );
+          prev.plan.group.rotation.set(0, THREE.MathUtils.degToRad(prev.plan.finalRotDeg), 0);
+          prev.plan.group.visible = prev.plan.mod.visible;
+          prev.resolve(false);
+        }
+        if (engineRef.current) {
+          engineRef.current.pendingAssemblyModuleId = null;
+        }
+        assemblyHw.hideAllFasteners();
+        assemblyHw.root.visible = false;
+        camOrbit.active = false;
+        requestRender();
+      };
+
+      const stepAssemblyTick = (dtInput: number, nowMs: number): boolean => {
+        if (nowMs - lastAssemblyStepAt < 10) {
+          return Boolean(assemblySession || camOrbit.active);
+        }
+        const dt =
+          lastAssemblyStepAt > 0
+            ? Math.min(0.06, Math.max(0.008, (nowMs - lastAssemblyStepAt) / 1000))
+            : Math.min(0.05, dtInput || 0.016);
+        lastAssemblyStepAt = nowMs;
+
+        let keepAnimating = false;
+        const eng = engineRef.current;
+
+        if (assemblySession && eng) {
+          const s = assemblySession;
+          if (s.shouldAbort()) {
+            clearAssembly();
+            return false;
+          }
+
+          if (s.isPaused()) {
+            if (s.pauseStartedAt === null) {
+              s.pauseStartedAt = nowMs;
+            }
+            return true;
+          } else if (s.pauseStartedAt !== null) {
+            s.pausedTotalMs += Math.max(0, nowMs - s.pauseStartedAt);
+            s.pauseStartedAt = null;
+          }
+
+          s.plan.group.visible = s.plan.mod.visible;
+          const entry = s.schedule[s.scheduleIndex];
+          if (entry) {
+            const elapsed = Math.max(0, nowMs - s.phaseStartedAt - s.pausedTotalMs);
+            const rawT = Math.min(1, elapsed / Math.max(120, entry.durationMs));
+            applyAssemblyPhaseFrame(s.plan, assemblyHw, entry.phase, rawT, s.tracker, s.onSfx);
+
+            if (rawT >= 1) {
+              s.scheduleIndex += 1;
+              if (s.scheduleIndex < s.schedule.length) {
+                const nextEntry = s.schedule[s.scheduleIndex];
+                s.phaseStartedAt = nowMs;
+                s.pausedTotalMs = 0;
+                s.pauseStartedAt = null;
+                s.onPhase?.(nextEntry.phase);
+                setCamOrbitTarget(getIdealCameraPoseForPhase(s.plan, nextEntry.phase));
+              } else {
+                // Finished full per-part assembly of this module!
+                restoreModuleAssemblyParts(s.plan.parts);
+                s.plan.group.position.set(
+                  s.plan.finalXMm * MM_TO_M,
+                  s.plan.finalYMm * MM_TO_M,
+                  s.plan.finalZMm * MM_TO_M,
+                );
+                s.plan.group.rotation.set(
+                  0,
+                  THREE.MathUtils.degToRad(s.plan.finalRotDeg),
+                  0,
+                );
+                assemblyHw.hideAllFasteners();
+                assemblySession = null;
+                eng.pendingAssemblyModuleId = null;
+                s.resolve(true);
+              }
+            }
+          }
+          keepAnimating = true;
+        }
+
+        if (camOrbit.active && eng) {
+          if (eng.activeCam !== eng.perspCam) {
+            eng.perspCam.position.copy(eng.activeCam.position);
+            eng.activeCam = eng.perspCam;
+            eng.controls.object = eng.perspCam;
+            eng.controls.enableRotate = true;
+          }
+          const k = 5.4;
+          const alpha = 1 - Math.exp(-k * dt);
+          const diffAz = Math.atan2(
+            Math.sin(camOrbit.targetAz - camOrbit.curAz),
+            Math.cos(camOrbit.targetAz - camOrbit.curAz),
+          );
+          camOrbit.curAz += diffAz * alpha;
+          camOrbit.curR = THREE.MathUtils.lerp(camOrbit.curR, camOrbit.targetR, alpha);
+          camOrbit.curH = THREE.MathUtils.lerp(camOrbit.curH, camOrbit.targetH, alpha);
+          camOrbit.curLook.lerp(camOrbit.targetLook, alpha);
+
+          eng.activeCam.position.set(
+            camOrbit.curLook.x + Math.sin(camOrbit.curAz) * camOrbit.curR,
+            Math.max(0.2, camOrbit.curLook.y + camOrbit.curH),
+            camOrbit.curLook.z + Math.cos(camOrbit.curAz) * camOrbit.curR,
+          );
+          eng.controls.target.copy(camOrbit.curLook);
+          keepAnimating = true;
+        }
+
+        return keepAnimating;
+      };
+
+      const startAssemblyForModule = (
+        mod: SceneModule,
+        options: {
+          onPhase?: (phase: AssemblyVisualPhase) => void;
+          onSfx?: (sfx: AssemblySfxKind, variant?: number) => void;
+          shouldAbort: () => boolean;
+          isPaused: () => boolean;
+        },
+      ): Promise<boolean> => {
+        clearAssembly();
+        if (engineRef.current) {
+          engineRef.current.pendingAssemblyModuleId = mod.id;
+        }
+        return new Promise<boolean>((resolve) => {
+          let waitAttempts = 0;
+          const tryBindGroup = () => {
+            if (options.shouldAbort()) {
+              if (engineRef.current) engineRef.current.pendingAssemblyModuleId = null;
+              resolve(false);
+              return;
+            }
+            const grp = moduleMeshes.get(mod.id);
+            if (!grp) {
+              waitAttempts++;
+              if (waitAttempts < 40) {
+                window.requestAnimationFrame(tryBindGroup);
+                return;
+              }
+              if (engineRef.current) engineRef.current.pendingAssemblyModuleId = null;
+              resolve(false);
+              return;
+            }
+
+            const bounds = getRoomBounds(propsRef.current.room);
+            const cxMm = (bounds.minX + bounds.maxX) * 0.5;
+            const czMm = (bounds.minZ + bounds.maxZ) * 0.5;
+            const stageY = mod.y >= 900 ? Math.min(360, mod.y * 0.32) : 0;
+
+            const parts = collectModuleAssemblyParts(grp);
+            const { bolts, nails } = computeFastenersForModule(mod);
+            const hasLeft = parts.some((p) => p.stage === 'side-left');
+            const hasRight = parts.some((p) => p.stage === 'side-right');
+            const hasBottomOrRoof = parts.some((p) => p.stage === 'bottom' || p.stage === 'roof');
+            const isStandaloneBoard =
+              mod.kind === 'panel' || mod.kind === 'shelf-board' || mod.kind === 'countertop-board';
+
+            const plan: ModuleAssemblyPlan = {
+              mod,
+              group: grp,
+              parts,
+              stageXMm: cxMm,
+              stageYMm: stageY,
+              stageZMm: czMm,
+              finalXMm: mod.x,
+              finalYMm: mod.y,
+              finalZMm: mod.z,
+              finalRotDeg: mod.rotationY,
+              spanM: Math.max(mod.w, mod.h, mod.d, 550) * MM_TO_M,
+              hasScrews: !isStandaloneBoard && hasLeft && hasRight && hasBottomOrRoof,
+              hasBack: parts.some((p) => p.stage === 'back'),
+              hasInterior: parts.some((p) => p.stage === 'interior'),
+              hasFacades: parts.some((p) => p.stage === 'facade' || p.stage === 'countertop'),
+              isStandaloneBoard,
+              bolts,
+              nails,
+            };
+
+            const schedule = buildPhaseSchedule(plan);
+            const tracker: PhaseFrameTracker = {
+              firedPartSlides: new Set(),
+              firedCarcassLock: false,
+              firedBolts: new Set(),
+              firedNails: new Set(),
+              firedInterior: new Set(),
+              firedFacades: new Set(),
+              firedDock: false,
+            };
+
+            assemblyHw.root.visible = true;
+            assemblyHw.hideAllFasteners();
+            assemblyHw.positionStagePad(
+              plan.stageXMm * MM_TO_M,
+              plan.stageZMm * MM_TO_M,
+              mod.w,
+              mod.d,
+            );
+
+            const firstPhase = schedule[0].phase;
+            applyAssemblyPhaseFrame(plan, assemblyHw, firstPhase, 0, tracker, options.onSfx);
+            grp.visible = mod.visible;
+            options.onPhase?.(firstPhase);
+            setCamOrbitTarget(getIdealCameraPoseForPhase(plan, firstPhase));
+
+            assemblySession = {
+              moduleId: mod.id,
+              plan,
+              schedule,
+              scheduleIndex: 0,
+              phaseStartedAt: performance.now(),
+              pausedTotalMs: 0,
+              pauseStartedAt: null,
+              tracker,
+              onPhase: options.onPhase,
+              onSfx: options.onSfx,
+              shouldAbort: options.shouldAbort,
+              isPaused: options.isPaused,
+              resolve,
+            };
+            lastAssemblyStepAt = 0;
+            requestRender();
+          };
+          tryBindGroup();
+        });
       };
 
       function afterDraw(cb: () => void) {
@@ -1099,11 +1678,71 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 0,
               );
             }
+            if (sa.extraAnims) {
+              for (const ea of sa.extraAnims) {
+                const grpE = moduleMeshes.get(ea.id);
+                if (!grpE) continue;
+                grpE.position.set(
+                  (THREE.MathUtils.lerp(ea.from.x, ea.to.x, ease) +
+                    sa.arcPerpX * ea.arcSign * arc) *
+                    MM_TO_M,
+                  THREE.MathUtils.lerp(ea.from.y, ea.to.y, ease) * MM_TO_M,
+                  (THREE.MathUtils.lerp(ea.from.z, ea.to.z, ease) +
+                    sa.arcPerpZ * ea.arcSign * arc) *
+                    MM_TO_M,
+                );
+                grpE.rotation.set(
+                  0,
+                  THREE.MathUtils.degToRad(lerpAngle(ea.from.rotY, ea.to.rotY, ease)),
+                  0,
+                );
+              }
+            }
             if (rawT < 1) {
               renderDirty = true;
             } else {
               eng.swapAnim = null;
             }
+          }
+
+          if (
+            recordingFx.active &&
+            recordingFx.effect !== 'none' &&
+            !recordingFx.userInteracting &&
+            performance.now() > recordingFx.resumeAt &&
+            !eng.dragState &&
+            !eng.dimSlideDrag &&
+            !eng.rapidDrag &&
+            !camAnim.active &&
+            eng.controls.enableRotate &&
+            !eng.isSoftwareGl
+          ) {
+            if (recordingFx.effect === 'orbit-slow' || recordingFx.effect === 'mode-reveal') {
+              const offset = eng.activeCam.position.clone().sub(eng.controls.target);
+              offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.24 * dt);
+              eng.activeCam.position.copy(eng.controls.target).add(offset);
+              renderDirty = true;
+            } else if (recordingFx.effect === 'follow-active') {
+              const offset = eng.activeCam.position.clone().sub(eng.controls.target);
+              offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.12 * dt);
+              eng.activeCam.position.copy(eng.controls.target).add(offset);
+              renderDirty = true;
+            } else if (recordingFx.effect === 'pendulum') {
+              recordingFx.pendulumElapsed += dt;
+              const angle = Math.sin(recordingFx.pendulumElapsed * 0.48) * 0.44;
+              const bobY = Math.sin(recordingFx.pendulumElapsed * 0.34) * 0.14;
+              const offset = recordingFx.pendulumBaseOffset
+                .clone()
+                .applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+              offset.y = Math.max(0.25, offset.y + bobY);
+              eng.activeCam.position.copy(eng.controls.target).add(offset);
+              renderDirty = true;
+            }
+          }
+
+          const isScenario2Running = eng.kitchenScenario2Director?.tick(performance.now()) ?? false;
+          if (stepAssemblyTick(dt, performance.now()) || isScenario2Running) {
+            renderDirty = true;
           }
 
           eng.controls.update();
@@ -1121,7 +1760,18 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       controls.addEventListener('change', requestRender);
       controls.addEventListener('start', () => {
         camAnim.active = false;
+        recordingFx.userInteracting = true;
       });
+      controls.addEventListener('end', () => {
+        recordingFx.userInteracting = false;
+        recordingFx.resumeAt = performance.now() + 950;
+        recordingFx.pendulumBaseOffset.copy(activeCamRefGet().position).sub(controls.target);
+        recordingFx.pendulumElapsed = 0;
+      });
+
+      function activeCamRefGet(): THREE.Camera {
+        return engineRef.current?.activeCam ?? perspCam;
+      }
 
       const disposeGroupChildren = (grp: THREE.Group) => {
         while (grp.children.length > 0) {
@@ -1191,10 +1841,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               roughness: 0.92,
               metalness: 0.0,
               polygonOffset: true,
-              polygonOffsetFactor: 1,
-              polygonOffsetUnits: 1,
+              polygonOffsetFactor: 2,
+              polygonOffsetUnits: 2,
             })
-          : new THREE.MeshStandardMaterial({ color: '#f6f3ee', roughness: 0.92, metalness: 0.0 });
+          : new THREE.MeshStandardMaterial({
+              color: '#f6f3ee',
+              roughness: 0.92,
+              metalness: 0.0,
+              polygonOffset: true,
+              polygonOffsetFactor: 2,
+              polygonOffsetUnits: 2,
+            });
 
         const floorMesh = new THREE.Mesh(floorGeo, floorMat);
         floorMesh.receiveShadow = true;
@@ -1218,8 +1875,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               metalness: 0.0,
               side: THREE.FrontSide,
               polygonOffset: true,
-              polygonOffsetFactor: 1,
-              polygonOffsetUnits: 1,
+              polygonOffsetFactor: 2,
+              polygonOffsetUnits: 2,
             });
           } else {
             wallMat = new THREE.MeshStandardMaterial({
@@ -1227,6 +1884,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               roughness: 0.92,
               metalness: 0.0,
               side: THREE.FrontSide,
+              polygonOffset: true,
+              polygonOffsetFactor: 2,
+              polygonOffsetUnits: 2,
             });
           }
 
@@ -1426,6 +2086,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
 
         for (const mod of modules) {
+          const bodyMeta = renderMode === 'realistic' ? getEffectivePhotoSheetMeta(mod.bodyMaterialId) : undefined;
+          const frontMeta = renderMode === 'realistic' ? getEffectivePhotoSheetMeta(mod.frontMaterialId) : undefined;
+          const topMeta = renderMode === 'realistic' ? getEffectivePhotoSheetMeta(mod.topMaterialId) : undefined;
+          const sheetCutSig =
+            renderMode === 'realistic'
+              ? [
+                  bodyMeta ? `${bodyMeta.sheetWidthMm}x${bodyMeta.sheetLengthMm}` : '',
+                  frontMeta ? `${frontMeta.sheetWidthMm}x${frontMeta.sheetLengthMm}` : '',
+                  topMeta ? `${topMeta.sheetWidthMm}x${topMeta.sheetLengthMm}` : '',
+                ].join('|')
+              : '';
           const sig = JSON.stringify([
             renderMode,
             mod.kind,
@@ -1435,9 +2106,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             mod.thickness,
             mod.frontStyle ?? 'profile-classic',
             mod.frontProfileId ?? 'fiesta-classic',
+            mod.edgeConfig ? JSON.stringify(mod.edgeConfig) : '',
             mod.bodyMaterialId,
             mod.frontMaterialId,
             mod.topMaterialId,
+            sheetCutSig,
             mod.doorCount,
             mod.drawerCount,
             mod.shelfCount,
@@ -1477,11 +2150,20 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           const isSwapAnimating =
             activeSwap !== null &&
             activeSwap !== undefined &&
-            (mod.id === activeSwap.idA || mod.id === activeSwap.idB);
-          grp.visible = mod.visible;
-          if (!isSwapAnimating) {
-            grp.position.set(mod.x * MM_TO_M, mod.y * MM_TO_M, mod.z * MM_TO_M);
-            grp.rotation.set(0, THREE.MathUtils.degToRad(mod.rotationY), 0);
+            (mod.id === activeSwap.idA ||
+              mod.id === activeSwap.idB ||
+              Boolean(activeSwap.extraAnims?.some((ea) => ea.id === mod.id)));
+          const isAssemblingThis =
+            engineRef.current?.isAssemblingModule(mod.id) ||
+            engineRef.current?.pendingAssemblyModuleId === mod.id;
+          if (isAssemblingThis) {
+            grp.visible = Boolean(assemblySession && assemblySession.moduleId === mod.id) && mod.visible;
+          } else {
+            grp.visible = mod.visible;
+            if (!isSwapAnimating) {
+              grp.position.set(mod.x * MM_TO_M, mod.y * MM_TO_M, mod.z * MM_TO_M);
+              grp.rotation.set(0, THREE.MathUtils.degToRad(mod.rotationY), 0);
+            }
           }
         }
 
@@ -2424,11 +3106,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           sharedSectionClipPlanes[0].set(new THREE.Vector3(0, 1, 0), 1e6);
           sectionShaderUniforms.uLocalCutEnabled.value = 0;
           sectionShaderUniforms.uSectionAnyEnabled.value = 0;
+          syncSectionMaterialsSide(false, scene);
           requestRender();
           return;
         }
 
         sectionShaderUniforms.uSectionAnyEnabled.value = 1;
+        syncSectionMaterialsSide(true, scene);
         const noopRay = () => {};
 
         if (section.mode === 'plane') {
@@ -3129,6 +3813,16 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         dragState: null,
         swapAnim: null,
         camAnim,
+        recordingFx,
+        pendingAssemblyModuleId: null,
+        assemblyHw,
+        camOrbit,
+        setCamOrbitTarget,
+        kitchenScenario2Director: null,
+        stepAssemblyTick,
+        startAssemblyForModule,
+        clearAssembly,
+        isAssemblingModule: (id: string) => assemblySession?.moduleId === id,
       };
 
       rebuildRoom();
@@ -3404,7 +4098,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
 
       let rmbDownPos: { x: number; y: number } | null = null;
       let rmbDownTime = 0;
-      let pendingCardClick: { moduleId: string; clientX: number; clientY: number } | null = null;
 
       const onPointerDown = (e: PointerEvent) => {
         if (e.button === 2) {
@@ -3676,7 +4369,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         setSelectedDimId(null);
         const hit = findHitEntity(e.clientX, e.clientY);
         if (!hit) {
-          pendingCardClick = null;
           if (propsRef.current.selectedId !== null) {
             propsRef.current.onSelectEntity(null, null);
           }
@@ -3685,10 +4377,6 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
 
         propsRef.current.onSelectEntity(hit.entityId, hit.entityType);
-        pendingCardClick =
-          hit.entityType === 'module' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey
-            ? { moduleId: hit.entityId, clientX: e.clientX, clientY: e.clientY }
-            : null;
 
         const entity =
           hit.entityType === 'module'
@@ -3716,6 +4404,23 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         );
         const grabOffset = new THREE.Vector3().subVectors(hit.point, entPos);
 
+        let cleanOrigin = {
+          x: entity.x,
+          y: entity.y,
+          z: entity.z,
+          rotationY: entity.rotationY,
+        };
+        if (hit.entityType === 'module') {
+          const modEntity = entity as SceneModule;
+          const currentlyColliding =
+            findCollisions(modEntity, propsRef.current.modules).length > 0;
+          if (!currentlyColliding) {
+            preOverlapOriginsRef.current.set(modEntity.id, cleanOrigin);
+          } else {
+            cleanOrigin = preOverlapOriginsRef.current.get(modEntity.id) ?? cleanOrigin;
+          }
+        }
+
         setPendingSwapPrompt(null);
         eng.dragState = {
           entityType: hit.entityType,
@@ -3727,6 +4432,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           startY: entity.y,
           startZ: entity.z,
           startRotY: entity.rotationY,
+          originX: cleanOrigin.x,
+          originY: cleanOrigin.y,
+          originZ: cleanOrigin.z,
+          originRotY: cleanOrigin.rotationY,
           lastValidX: entity.x,
           lastValidY: entity.y,
           lastValidZ: entity.z,
@@ -4120,17 +4829,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           return;
         }
 
-        const pendingClick = pendingCardClick;
-        pendingCardClick = null;
-
         if (!eng.dragState) {
-          if (
-            e.button === 0 &&
-            pendingClick &&
-            Math.hypot(e.clientX - pendingClick.clientX, e.clientY - pendingClick.clientY) <= 5
-          ) {
-            propsRef.current.onOpenModuleCard?.(pendingClick.moduleId);
-          }
           return;
         }
         const dragSnapshot = { ...eng.dragState };
@@ -4152,13 +4851,20 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 y: dragSnapshot.lastValidY,
                 z: dragSnapshot.lastValidZ,
               };
+              const modulesWithDropped = propsRef.current.modules.map((m) =>
+                m.id === droppedMod.id ? droppedMod : m,
+              );
+              const stillColliding = findCollisions(droppedMod, modulesWithDropped).length > 0;
+              if (!stillColliding) {
+                preOverlapOriginsRef.current.delete(curMod.id);
+              }
               const swapCand = findSnapSwapCandidate(
                 droppedMod,
                 {
-                  x: dragSnapshot.startX,
-                  y: dragSnapshot.startY,
-                  z: dragSnapshot.startZ,
-                  rotationY: dragSnapshot.startRotY,
+                  x: dragSnapshot.originX,
+                  y: dragSnapshot.originY,
+                  z: dragSnapshot.originZ,
+                  rotationY: dragSnapshot.originRotY,
                 },
                 propsRef.current.modules,
                 propsRef.current.room,
@@ -4166,6 +4872,18 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               if (swapCand) {
                 const nb = propsRef.current.modules.find((m) => m.id === swapCand.neighborId);
                 if (nb) {
+                  const lowIsDragged = dragSnapshot.originY + curMod.h < nb.y + nb.h;
+                  const extraFroms = swapCand.extraMoves
+                    ?.map((em) => {
+                      const uMod = propsRef.current.modules.find((m) => m.id === em.id);
+                      if (!uMod) return null;
+                      return {
+                        id: em.id,
+                        from: { x: uMod.x, y: uMod.y, z: uMod.z, rotY: uMod.rotationY },
+                        arcSign: (lowIsDragged ? 1 : -0.45) as 1 | -0.45,
+                      };
+                    })
+                    .filter((item): item is NonNullable<typeof item> => item !== null);
                   setPendingSwapPrompt({
                     clientX: e.clientX,
                     clientY: e.clientY,
@@ -4182,17 +4900,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                       z: nb.z,
                       rotY: nb.rotationY,
                     },
+                    extraFroms: extraFroms && extraFroms.length > 0 ? extraFroms : undefined,
                   });
                 }
               }
             }
           }
-        } else if (
-          e.button === 0 &&
-          pendingClick &&
-          Math.hypot(e.clientX - pendingClick.clientX, e.clientY - pendingClick.clientY) <= 5
-        ) {
-          propsRef.current.onOpenModuleCard?.(pendingClick.moduleId);
         }
       };
 
@@ -4318,7 +5031,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         }
       };
 
-      const onDblClick = () => {
+      const onDblClick = (e: MouseEvent) => {
         const eng = engineRef.current;
         if (!eng) return;
         if (propsRef.current.dimensionToolActive) {
@@ -4327,6 +5040,15 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           setPendingRowLevelPrompt(null);
           propsRef.current.onToggleDimensionTool?.(false);
           playToolExitClick();
+          return;
+        }
+        const sec = propsRef.current.section;
+        if (sec.enabled && sec.mode === 'plane' && sec.pickPlaneActive) return;
+        if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+        const hit = findHitEntity(e.clientX, e.clientY);
+        if (hit && hit.entityType === 'module') {
+          propsRef.current.onSelectEntity(hit.entityId, 'module');
+          propsRef.current.onOpenModuleCard?.(hit.entityId);
         }
       };
 
@@ -4402,6 +5124,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         ghostMat.dispose();
         dimCursorGeo.dispose();
         dimCursorMat.dispose();
+        clearAssembly();
+        assemblyHw.dispose();
+        scene.remove(assemblyHw.root);
+        syncRealisticPhotoSheetsForScene(false, [], 1);
         disposeCachedTexturesAndMaterials();
         renderer.dispose();
         if (renderer.domElement.parentElement === container) {
@@ -4423,6 +5149,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       props.roomFeatures,
       props.renderMode,
       props.cameraMode,
+      props.materialRevision,
     ]);
 
     useEffect(() => {
@@ -4439,7 +5166,47 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       props.collisionDetection,
       props.showDimensions,
       props.renderMode,
+      props.materialRevision,
+      photoSheetRev,
     ]);
+
+    useEffect(() => {
+      if (engineRef.current?.dragState) return;
+      for (const id of Array.from(preOverlapOriginsRef.current.keys())) {
+        const mod = props.modules.find((m) => m.id === id);
+        if (!mod || findCollisions(mod, props.modules).length === 0) {
+          preOverlapOriginsRef.current.delete(id);
+        }
+      }
+    }, [props.modules]);
+
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const isRealistic = props.renderMode === 'realistic';
+      const activeIds = new Set<string>();
+      if (isRealistic) {
+        for (const mod of props.modules) {
+          if (!mod.visible) continue;
+          activeIds.add(mod.bodyMaterialId);
+          activeIds.add(mod.frontMaterialId);
+          if (mod.hasCountertop) {
+            activeIds.add(mod.topMaterialId);
+          }
+        }
+      }
+      syncRealisticPhotoSheetsForScene(
+        isRealistic,
+        Array.from(activeIds),
+        eng.maxAnisotropy,
+        () => {
+          const currentEng = engineRef.current;
+          if (!currentEng) return;
+          currentEng.syncEntities();
+          currentEng.requestRender();
+        },
+      );
+    }, [props.renderMode, props.modules, props.materialRevision, photoSheetRev]);
 
     useEffect(() => {
       engineRef.current?.updateSectionVisuals();
@@ -5663,6 +6430,12 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
             </div>
             <p className="mt-1 text-[11px] leading-snug text-slate-600">
               Сторона «{pendingSwapPrompt.candidate.draggedName}» совпала с «{pendingSwapPrompt.candidate.neighborName}». Поменять их местами?
+              {pendingSwapPrompt.candidate.extraMoves &&
+                pendingSwapPrompt.candidate.extraMoves.length > 0 && (
+                  <span className="mt-1 block text-indigo-700 font-medium">
+                    Верхний модуль ({pendingSwapPrompt.candidate.extraMoves.map((m) => `«${m.name}»`).join(', ')}) также перенесётся с нижним модулем.
+                  </span>
+                )}
             </p>
             <div className="mt-2.5 flex items-center justify-end gap-1.5">
               <button
@@ -5677,7 +6450,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                 onClick={() => {
                   const p = pendingSwapPrompt;
                   setPendingSwapPrompt(null);
-                  const { candidate, fromDragged, fromNeighbor } = p;
+                  const { candidate, fromDragged, fromNeighbor, extraFroms } = p;
+                  const extraMovesPayload = candidate.extraMoves?.map((em) => ({
+                    id: em.id,
+                    patch: em.target,
+                  }));
                   const eng = engineRef.current;
                   if (eng) {
                     const vx = candidate.targetNeighbor.x - fromNeighbor.x;
@@ -5690,6 +6467,23 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                       perpZ = -perpZ;
                     }
                     const arcMag = Math.min(340, Math.max(140, len * 0.28));
+                    const extraAnims = candidate.extraMoves
+                      ?.map((em) => {
+                        const fromInfo = extraFroms?.find((f) => f.id === em.id);
+                        if (!fromInfo) return null;
+                        return {
+                          id: em.id,
+                          from: fromInfo.from,
+                          to: {
+                            x: em.target.x,
+                            y: em.target.y,
+                            z: em.target.z,
+                            rotY: em.target.rotationY,
+                          },
+                          arcSign: fromInfo.arcSign,
+                        };
+                      })
+                      .filter((item): item is NonNullable<typeof item> => item !== null);
                     eng.swapAnim = {
                       idA: candidate.draggedId,
                       fromA: fromDragged,
@@ -5707,6 +6501,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                         z: candidate.targetNeighbor.z,
                         rotY: candidate.targetNeighbor.rotationY,
                       },
+                      extraAnims: extraAnims && extraAnims.length > 0 ? extraAnims : undefined,
                       arcPerpX: perpX * arcMag,
                       arcPerpZ: perpZ * arcMag,
                       startTime: performance.now(),
@@ -5715,11 +6510,17 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
                     playDimensionRustleSound(true);
                     eng.requestRender();
                   }
+                  preOverlapOriginsRef.current.delete(candidate.draggedId);
+                  preOverlapOriginsRef.current.delete(candidate.neighborId);
+                  candidate.extraMoves?.forEach((em) =>
+                    preOverlapOriginsRef.current.delete(em.id),
+                  );
                   propsRef.current.onSwapModules?.(
                     candidate.draggedId,
                     candidate.targetDragged,
                     candidate.neighborId,
                     candidate.targetNeighbor,
+                    extraMovesPayload,
                   );
                 }}
                 className="rounded-md bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
@@ -5737,6 +6538,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
               <p className="mt-2 text-sm text-slate-600">{webglError}</p>
             </div>
           </div>
+        )}
+
+        {scenario2FadeAlpha > 0 && (
+          <div
+            className="pointer-events-none fixed inset-0 z-40 bg-slate-950 transition-opacity duration-75"
+            style={{ opacity: scenario2FadeAlpha }}
+          />
         )}
       </div>
     );
