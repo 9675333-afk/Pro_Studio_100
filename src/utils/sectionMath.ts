@@ -1,6 +1,9 @@
 import { FACADE_PROFILE_MAP } from '../data/facadeProfiles';
-import { RoomConfig, SceneModule, SectionConfig } from '../types/furniture';
+import { RoomConfig, SceneModule, SectionConfig, StructuralBox } from '../types/furniture';
+import { buildModuleAssemblySpec } from './partSpecBuilder';
 import { getRoomBounds } from './roomGeometry';
+
+export type { StructuralBox };
 
 export interface Vec3Mm {
   x: number;
@@ -15,18 +18,6 @@ export interface PlaneMm {
   px: number;
   py: number;
   pz: number;
-}
-
-export interface StructuralBox {
-  cx: number;
-  cy: number;
-  cz: number;
-  w: number;
-  h: number;
-  d: number;
-  rotY: number;
-  role: 'body' | 'front' | 'top';
-  frontProfileId?: string;
 }
 
 export function createDefaultSectionConfig(room: RoomConfig): SectionConfig {
@@ -203,141 +194,27 @@ export function computeBoxPlaneIntersection(
 }
 
 /**
- * Decomposes a SceneModule into its structural panel boxes in world space (mm)
- * so 2D/3D drawing sections can hatch individual walls, shelves, tops, and fronts!
+ * Читает уже рассчитанные панели из Единого списка деталей (buildModuleAssemblySpec)
+ * и переводит их локальные боксы в мировые координаты (мм) для разрезов и чертежей.
  */
 export function getModuleStructuralBoxes(mod: SceneModule): StructuralBox[] {
-  const boxes: StructuralBox[] = [];
+  const spec = buildModuleAssemblySpec(mod);
   const rad = (mod.rotationY * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
 
-  const pushLocal = (
-    lx: number,
-    ly: number,
-    lz: number,
-    w: number,
-    h: number,
-    d: number,
-    role: 'body' | 'front' | 'top',
-    frontProfileId?: string,
-  ) => {
-    boxes.push({
-      cx: mod.x + lx * cos + lz * sin,
-      cy: mod.y + ly,
-      cz: mod.z - lx * sin + lz * cos,
-      w,
-      h,
-      d,
-      rotY: mod.rotationY,
-      role,
-      ...(frontProfileId ? { frontProfileId } : {}),
-    });
-  };
-
-  const W = mod.w;
-  const H = mod.h;
-  const D = mod.d;
-  const t = mod.thickness || 16;
-
-  if (mod.kind === 'panel' || mod.kind === 'shelf-board' || mod.kind === 'countertop-board') {
-    pushLocal(0, H / 2, 0, W, H, D, mod.kind === 'countertop-board' ? 'top' : 'body');
-    return boxes;
-  }
-
-  const plinthH = mod.hasPlinth ? 100 : 0;
-  const topThick = mod.hasCountertop ? 38 : 0;
-  const carcassH = Math.max(120, H - plinthH - topThick);
-  const carcassD = mod.hasCountertop
-    ? Math.max(200, D - 35)
-    : D - (mod.doorCount > 0 || mod.drawerCount > 0 ? 18 : 0);
-  const carcassCenterZ = mod.hasCountertop ? -12 : -9;
-  const carcassBaseY = plinthH;
-
-  // Left & Right sides
-  pushLocal(-W / 2 + t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, t, carcassH, carcassD, 'body');
-  pushLocal(W / 2 - t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, t, carcassH, carcassD, 'body');
-
-  // Bottom & Top
-  const innerW = Math.max(80, W - t * 2);
-  pushLocal(0, carcassBaseY + t / 2, carcassCenterZ, innerW, t, carcassD, 'body');
-  if (!mod.hasCountertop) {
-    pushLocal(0, carcassBaseY + carcassH - t / 2, carcassCenterZ, innerW, t, carcassD, 'body');
-  }
-
-  // Divider for wide wardrobes / cabinets
-  const hasDivider = mod.kind === 'wardrobe-sliding' || W >= 1200;
-  if (hasDivider) {
-    pushLocal(0, carcassBaseY + carcassH / 2, carcassCenterZ - 15, t, carcassH - t * 2, Math.max(80, carcassD - 60), 'body');
-  }
-
-  // Shelves
-  if (mod.shelfCount > 0) {
-    const usableH = carcassH - t * 2;
-    const shelfD = Math.max(100, carcassD - 36);
-    const shelfW = hasDivider ? innerW / 2 - t / 2 : innerW;
-    const shelfX = hasDivider ? -innerW / 4 - t / 4 : 0;
-    for (let s = 1; s <= mod.shelfCount; s++) {
-      const sy = carcassBaseY + t + (usableH / (mod.shelfCount + 1)) * s;
-      pushLocal(shelfX, sy, carcassCenterZ - 8, shelfW, t, shelfD, 'body');
+  const boxes: StructuralBox[] = [];
+  for (const row of spec.allRows) {
+    for (const lb of row.localBoxes) {
+      boxes.push({
+        ...lb,
+        cx: mod.x + lb.cx * cos + lb.cz * sin,
+        cy: mod.y + lb.cy,
+        cz: mod.z - lb.cx * sin + lb.cz * cos,
+        rotY: mod.rotationY + (lb.rotY || 0),
+      });
     }
   }
-
-  // Plinth
-  if (mod.hasPlinth) {
-    pushLocal(0, plinthH / 2, carcassCenterZ - 20, W - 4, plinthH, Math.max(120, carcassD - 55), 'body');
-  }
-
-  // Countertop
-  if (mod.hasCountertop) {
-    pushLocal(0, H - topThick / 2, 0, W, topThick, D, 'top');
-  }
-
-  // Doors or Drawers
-  const isMilled =
-    (mod.frontStyle ?? 'profile-classic') === 'profile-classic' &&
-    mod.kind !== 'wardrobe-sliding' &&
-    mod.kind !== 'wall-glass';
-  const activeProfId = isMilled ? (mod.frontProfileId ?? 'fiesta-classic') : undefined;
-  const activeProf = activeProfId
-    ? (FACADE_PROFILE_MAP[activeProfId] ?? FACADE_PROFILE_MAP['fiesta-classic'])
-    : null;
-  const frontThick = activeProf ? activeProf.thicknessMm : 18;
-  const frontZ = carcassCenterZ + carcassD / 2 + 10;
-  if (mod.doorCount > 0 && !mod.hasOven) {
-    const gap = 3;
-    const doorW = (W - gap * (mod.doorCount + 1)) / mod.doorCount;
-    for (let i = 0; i < mod.doorCount; i++) {
-      const dx = -W / 2 + gap + doorW / 2 + i * (doorW + gap);
-      pushLocal(
-        dx,
-        carcassBaseY + carcassH / 2,
-        isMilled ? frontZ + 2 : frontZ,
-        doorW,
-        carcassH - 4,
-        frontThick,
-        'front',
-        activeProfId,
-      );
-    }
-  } else if (mod.drawerCount > 0) {
-    const gap = 3;
-    const eachH = (carcassH - gap * (mod.drawerCount + 1)) / mod.drawerCount;
-    for (let i = 0; i < mod.drawerCount; i++) {
-      const cy = carcassBaseY + gap + eachH / 2 + i * (eachH + gap);
-      pushLocal(
-        0,
-        cy,
-        isMilled ? frontZ + 2 : frontZ,
-        W - 4,
-        eachH,
-        frontThick,
-        'front',
-        activeProfId,
-      );
-    }
-  }
-
   return boxes;
 }
 

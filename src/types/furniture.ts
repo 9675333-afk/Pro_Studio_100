@@ -657,3 +657,60 @@ export interface MaterialPhotoSheetMeta {
   isBuiltin?: boolean;   // true when served from bundled decor scan instead of user upload
   updatedAt: number;
 }
+
+export type AssemblyStageTag =
+  | 'side-left'
+  | 'side-right'
+  | 'bottom'
+  | 'roof'
+  | 'back'
+  | 'plinth'
+  | 'interior'
+  | 'facade'
+  | 'countertop';
+
+export type PanelBevelPreset =
+  | 'front'
+  | 'body-side'
+  | 'body-horiz'
+  | 'body-stretcher'
+  | 'body-plinth'
+  | 'top'
+  | 'single'
+  | 'desk-top'
+  | 'none';
+
+export interface FacadeBoxMeta {
+  kind: 'door' | 'drawer' | 'sliding';
+  hingeSide?: 'left' | 'right';
+  hingeXMm?: number;
+  hingeZMm?: number;
+  doorW?: number;
+  doorH?: number;
+  wMm?: number;
+  hMm?: number;
+  cxMm?: number;
+  cyMm?: number;
+  czMm?: number;
+}
+
+export interface StructuralBox {
+  cx: number;
+  cy: number;
+  cz: number;
+  w: number;
+  h: number;
+  d: number;
+  rotY: number;
+  role: 'body' | 'front' | 'top';
+  frontProfileId?: string;
+  partRole3d?: 'body' | 'front' | 'top' | 'hardware';
+  assemblyStage?: AssemblyStageTag;
+  assemblySubIndex?: number;
+  bevelPreset?: PanelBevelPreset;
+  materialIdOverride?: string;
+  withEdges?: boolean;
+  isPlinthBoard?: boolean;
+  facadeMeta?: FacadeBoxMeta;
+}
+

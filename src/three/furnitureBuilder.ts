@@ -1,6 +1,17 @@
 import * as THREE from 'three';
-import { RenderMode, RoomFeature, SceneModule } from '../types/furniture';
+import {
+  isSingleBoardKind,
+  resolveCarcassGeometryMetrics,
+} from '../data/constructionRules';
 import { FACADE_PROFILE_MAP } from '../data/facadeProfiles';
+import {
+  PanelBevelPreset,
+  RenderMode,
+  RoomFeature,
+  SceneModule,
+  StructuralBox,
+} from '../types/furniture';
+import { buildModuleAssemblySpec } from '../utils/partSpecBuilder';
 import { getEffectivePhotoSheetMeta } from '../utils/photoSheetStore';
 import {
   getFurnitureMaterial,
@@ -1323,64 +1334,143 @@ export function buildFurnitureGroup(
   const sinkSteelMat = getSharedAccentMaterial('sink-steel');
   const glassMat = getFurnitureMaterial('glass-tinted', maxAnisotropy);
 
-  const W = mod.w;
-  const H = mod.h;
-  const D = mod.d;
-  const t = mod.thickness || 16;
+  const spec = buildModuleAssemblySpec(mod);
+  const metrics = resolveCarcassGeometryMetrics(mod);
+  const { W, H, D, plinthH, topThick, carcassH, carcassD, carcassCenterZ, carcassBaseY, innerW, hasDivider } =
+    metrics;
   const isMilled = (mod.frontStyle ?? 'profile-classic') === 'profile-classic';
 
   const rFront = mod.edgeConfig?.frontEdgeMm ?? 2;
   const rBodyVis = mod.edgeConfig?.bodyVisibleEdgeMm ?? 1;
   const rBodyHid = mod.edgeConfig?.bodyHiddenEdgeMm ?? 0.5;
   const rTop = mod.edgeConfig?.topEdgeMm ?? 2;
+  const rSingle = mod.kind === 'countertop-board' ? rTop : rFront;
 
-  const frontPerimeterBevels: PanelEdgeBevelsMm = {
-    posX: rFront,
-    negX: rFront,
-    posY: rFront,
-    negY: rFront,
-  };
-  const bodySideBevels: PanelEdgeBevelsMm = {
-    posZ: rBodyVis,
-    negZ: rBodyHid,
-    posY: rBodyHid,
-    negY: rBodyHid,
-  };
-  const bodyHorizontalFrontBevels: PanelEdgeBevelsMm = {
-    posZ: rBodyVis,
-    negZ: rBodyHid,
-  };
-  const bodyStretcherBevels: PanelEdgeBevelsMm = {
-    posZ: rBodyHid,
-    negZ: rBodyHid,
-  };
-  const bodyPlinthBevels: PanelEdgeBevelsMm = {
-    posY: rBodyHid,
-    negY: rBodyHid,
-  };
-  const topBevels: PanelEdgeBevelsMm = {
-    posZ: rTop,
-    posX: rTop,
-    negX: rTop,
-  };
-
-  // 1. Standalone panels / shelves / countertops
-  if (mod.kind === 'panel' || mod.kind === 'shelf-board' || mod.kind === 'countertop-board') {
-    const role: PartRole = mod.kind === 'countertop-board' ? 'top' : 'body';
-    const rSingle = mod.kind === 'countertop-board' ? rTop : rFront;
-    const singleBevels: PanelEdgeBevelsMm = {
+  const bevelMap: Record<PanelBevelPreset, PanelEdgeBevelsMm | undefined> = {
+    front: { posX: rFront, negX: rFront, posY: rFront, negY: rFront },
+    'body-side': { posZ: rBodyVis, negZ: rBodyHid, posY: rBodyHid, negY: rBodyHid },
+    'body-horiz': { posZ: rBodyVis, negZ: rBodyHid },
+    'body-stretcher': { posZ: rBodyHid, negZ: rBodyHid },
+    'body-plinth': { posY: rBodyHid, negY: rBodyHid },
+    top: { posZ: rTop, posX: rTop, negX: rTop },
+    'desk-top': { posZ: rTop, negZ: rBodyHid, posX: rTop, negX: rTop },
+    single: {
       posX: rSingle,
       negX: rSingle,
       posY: rSingle,
       negY: rSingle,
       posZ: rSingle,
       negZ: rSingle,
-    };
-    tagPart(
-      addPartBox(group, W, H, D, 0, H / 2, 0, bodyMat, role, renderMode, mod.bodyMaterialId, true, singleBevels),
-      mod.kind === 'countertop-board' ? 'countertop' : 'bottom',
-      0,
-    );
+    },
+    none: undefined,
+  };
+
+  const resolveBoxMaterial = (lb: StructuralBox): { mat: THREE.Material; matKey: string } => {
+    if (lb.materialIdOverride === 'hdf') return { mat: hdfMat, matKey: 'hdf' };
+    if (lb.materialIdOverride === 'glass-tinted') return { mat: glassMat, matKey: 'glass' };
+    if (lb.materialIdOverride === 'alu') return { mat: aluMat, matKey: 'alu' };
+    if (lb.role === 'top') return { mat: topMat, matKey: mod.topMaterialId };
+    if (lb.role === 'front') return { mat: frontMat, matKey: mod.frontMaterialId };
+    return { mat: bodyMat, matKey: mod.bodyMaterialId };
+  };
+
+  // Читаем все панели (корпус, фасады, столешница) из Единого списка деталей
+  const allFacadeBoxes: StructuralBox[] = [];
+  for (const row of spec.allRows) {
+    for (const lb of row.localBoxes) {
+      if (lb.role === 'front') {
+        allFacadeBoxes.push(lb);
+      }
+      const { mat, matKey } = resolveBoxMaterial(lb);
+      const role3d: PartRole = lb.partRole3d ?? lb.role;
+      const stage = lb.assemblyStage ?? (lb.role === 'top' ? 'countertop' : lb.role === 'front' ? 'facade' : 'interior');
+      const subIdx = lb.assemblySubIndex ?? 0;
+      const bevels = lb.bevelPreset ? bevelMap[lb.bevelPreset] : undefined;
+      const withEdges = lb.withEdges ?? true;
+
+      let placedObj: THREE.Object3D;
+      if (lb.rotY && Math.abs(lb.rotY) > 0.01) {
+        const rotGroup = new THREE.Group();
+        rotGroup.userData.moduleId = `${mod.id}_rot_${subIdx}`;
+        rotGroup.position.set(lb.cx * MM_TO_M, lb.cy * MM_TO_M, lb.cz * MM_TO_M);
+        rotGroup.rotation.y = (lb.rotY * Math.PI) / 180;
+        if (lb.frontProfileId) {
+          addMilledFrontPart(
+            rotGroup,
+            lb.w,
+            lb.h,
+            lb.d,
+            0,
+            0,
+            0,
+            mat,
+            role3d,
+            renderMode,
+            matKey,
+            withEdges,
+            lb.frontProfileId,
+          );
+        } else {
+          addPartBox(
+            rotGroup,
+            lb.w,
+            lb.h,
+            lb.d,
+            0,
+            0,
+            0,
+            mat,
+            role3d,
+            renderMode,
+            matKey,
+            withEdges,
+            bevels,
+          );
+        }
+        group.add(rotGroup);
+        placedObj = rotGroup;
+      } else if (lb.frontProfileId) {
+        placedObj = addMilledFrontPart(
+          group,
+          lb.w,
+          lb.h,
+          lb.d,
+          lb.cx,
+          lb.cy,
+          lb.cz,
+          mat,
+          role3d,
+          renderMode,
+          matKey,
+          withEdges,
+          lb.frontProfileId,
+        );
+      } else {
+        placedObj = addPartBox(
+          group,
+          lb.w,
+          lb.h,
+          lb.d,
+          lb.cx,
+          lb.cy,
+          lb.cz,
+          mat,
+          role3d,
+          renderMode,
+          matKey,
+          withEdges,
+          bevels,
+        );
+      }
+
+      tagPart(placedObj, stage, subIdx);
+      if (lb.isPlinthBoard) placedObj.userData.isPlinthBoard = true;
+      if (lb.facadeMeta) placedObj.userData.facadeMeta = lb.facadeMeta;
+    }
+  }
+
+  // Декоративная 3D-фурнитура и аксессуары (позиционируются по тем же расчётным координатам)
+  if (isSingleBoardKind(mod.kind)) {
     if (mod.kind === 'shelf-board') {
       tagPart(addPartBox(group, 24, 18, 18, -W * 0.35, H / 2, -D / 2 + 10, aluMat, 'hardware', renderMode, 'alu', false), 'interior', 0);
       tagPart(addPartBox(group, 24, 18, 18, W * 0.35, H / 2, -D / 2 + 10, aluMat, 'hardware', renderMode, 'alu', false), 'interior', 1);
@@ -1400,300 +1490,52 @@ export function buildFurnitureGroup(
     return group;
   }
 
-  // 2. Writing Desk
   if (mod.kind === 'desk') {
-    const topThick = Math.max(22, t);
-    const legH = H - topThick;
-    tagPart(
-      addPartBox(group, W, topThick, D, 0, H - topThick / 2, 0, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, {
-        posZ: rTop,
-        negZ: rBodyHid,
-        posX: rTop,
-        negX: rTop,
-      }),
-      'roof',
-      0,
-    );
-    tagPart(
-      addPartBox(group, t, legH, D - 40, -W / 2 + t / 2 + 10, legH / 2, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels),
-      'side-left',
-      0,
-    );
-    if (mod.drawerCount > 0) {
-      const pedW = Math.min(400, W * 0.35);
-      const pedX = W / 2 - pedW / 2 - 10;
-      tagPart(
-        addPartBox(group, t, legH, D - 40, pedX - pedW / 2 + t / 2, legH / 2, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels),
-        'interior',
-        0,
-      );
-      tagPart(
-        addPartBox(group, t, legH, D - 40, pedX + pedW / 2 - t / 2, legH / 2, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels),
-        'side-right',
-        0,
-      );
-      tagPart(
-        addPartBox(group, pedW - t * 2, t, D - 40, pedX, t / 2 + 40, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels),
-        'bottom',
-        0,
-      );
-      const stackH = Math.min(legH - 50, mod.drawerCount * 165);
-      const eachH = stackH / mod.drawerCount;
-      for (let i = 0; i < mod.drawerCount; i++) {
-        const dy = legH - eachH / 2 - i * eachH - 4;
-        if (isMilled) {
-          tagPart(
-            addMilledFrontPart(group, pedW - 6, eachH - 4, 22, pedX, dy, D / 2 - 20, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic'),
-            'facade',
-            i,
-          );
-          addBarHandle(group, pedX, dy, D / 2 - 9, 120, false, chromeMat, renderMode, 'facade', i);
-        } else {
-          tagPart(
-            addPartBox(group, pedW - 6, eachH - 4, 18, pedX, dy, D / 2 - 22, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels),
-            'facade',
-            i,
-          );
-          addBarHandle(group, pedX, dy, D / 2 - 13, 120, false, chromeMat, renderMode, 'facade', i);
-        }
-      }
-    } else {
-      tagPart(
-        addPartBox(group, t, legH, D - 40, W / 2 - t / 2 - 10, legH / 2, -10, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels),
-        'side-right',
-        0,
-      );
-    }
-    tagPart(
-      addPartBox(group, W - 40, Math.min(340, legH * 0.5), t, 0, H - topThick - 170, -D / 2 + 40, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyPlinthBevels),
-      'back',
-      0,
-    );
-    return group;
-  }
-
-  // 2b. L-Shaped Corner Base Cabinet
-  if (mod.kind === 'corner-cabinet') {
-    const plinthH = mod.hasPlinth ? 100 : 0;
-    const topThick = mod.hasCountertop ? 38 : 0;
-    const carcassH = Math.max(120, H - plinthH - topThick);
-    const wingD = Math.min(580, Math.round(D * 0.64));
-    const wingW = Math.min(580, Math.round(W * 0.64));
-    const baseY = plinthH;
-
-    if (mod.hasPlinth) {
-      tagPart(
-        addPartBox(group, W - 4, plinthH, wingD - 45, 0, plinthH / 2, -D / 2 + (wingD - 45) / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyPlinthBevels),
-        'plinth',
-        0,
-      );
-      tagPart(
-        addPartBox(
-          group,
-          wingW - 45,
-          plinthH,
-          D - wingD + 45,
-          -W / 2 + (wingW - 45) / 2,
-          plinthH / 2,
-          D / 2 - (D - wingD + 45) / 2,
-          bodyMat,
-          'body',
-          renderMode,
-          mod.bodyMaterialId,
-          true,
-          bodyPlinthBevels,
-        ),
-        'plinth',
-        1,
-      );
-    }
-
-    tagPart(addPartBox(group, t, carcassH, wingD, W / 2 - t / 2, baseY + carcassH / 2, -D / 2 + wingD / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels), 'side-right', 0);
-    tagPart(addPartBox(group, t, carcassH, D, -W / 2 + t / 2, baseY + carcassH / 2, 0, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels), 'side-left', 0);
-    tagPart(addPartBox(group, W - t * 2, t, wingD, 0, baseY + t / 2, -D / 2 + wingD / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels), 'bottom', 0);
-    tagPart(addPartBox(group, wingW - t, t, D - wingD, -W / 2 + (wingW + t) / 2, baseY + t / 2, D / 2 - (D - wingD) / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels), 'bottom', 1);
-    tagPart(addPartBox(group, wingW - t, Math.max(40, carcassH - t), t, -W / 2 + (wingW + t) / 2, baseY + t + Math.max(40, carcassH - t) / 2, D / 2 - t / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyStretcherBevels), 'roof', 0);
-    tagPart(addPartBox(group, Math.max(60, W - t * 2), Math.max(60, carcassH - t - 1), 4, 0, baseY + t + Math.max(60, carcassH - t - 1) / 2, -D / 2 + 2.6, hdfMat, 'body', renderMode, 'hdf', false), 'back', 0);
-
-    if (mod.shelfCount > 0) {
-      tagPart(addPartBox(group, W - t * 2, t, wingD - 24, 0, baseY + carcassH * 0.5, -D / 2 + wingD / 2, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels), 'interior', 0);
-    }
-
-    const doorW1 = Math.max(140, W - wingW - 6);
-    const doorZ1 = -D / 2 + wingD + 9;
-    if (isMilled) {
-      tagPart(addMilledFrontPart(group, doorW1, carcassH - 4, 22, W / 2 - doorW1 / 2 - 2, baseY + carcassH / 2, doorZ1 + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic'), 'facade', 0);
-      addBarHandle(group, W / 2 - doorW1 + 32, baseY + carcassH - 95, doorZ1 + 13, 140, true, chromeMat, renderMode, 'facade', 0);
-    } else {
-      tagPart(addPartBox(group, doorW1, carcassH - 4, 18, W / 2 - doorW1 / 2 - 2, baseY + carcassH / 2, doorZ1, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', 0);
-      addBarHandle(group, W / 2 - doorW1 + 32, baseY + carcassH - 95, doorZ1 + 9, 140, true, chromeMat, renderMode, 'facade', 0);
-    }
-
-    const doorW2 = Math.max(140, D - wingD - 6);
-    const doorX2 = -W / 2 + wingW + 9;
-    if (isMilled) {
-      const d2Group = new THREE.Group();
-      d2Group.userData.moduleId = `${mod.id}_d2`;
-      d2Group.position.set((doorX2 + 2) * MM_TO_M, (baseY + carcassH / 2) * MM_TO_M, (D / 2 - doorW2 / 2 - 2) * MM_TO_M);
-      d2Group.rotation.y = -Math.PI / 2;
-      addMilledFrontPart(d2Group, doorW2, carcassH - 4, 22, 0, 0, 0, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic');
-      tagPart(d2Group, 'facade', 1);
-      group.add(d2Group);
-    } else {
-      tagPart(
-        addPartBox(group, 18, carcassH - 4, doorW2, doorX2, baseY + carcassH / 2, D / 2 - doorW2 / 2 - 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, {
-          posZ: rFront,
-          negZ: rFront,
-          posY: rFront,
-          negY: rFront,
-        }),
-        'facade',
-        1,
-      );
-    }
-
-    if (mod.hasCountertop) {
-      const topY = H - topThick / 2;
-      const topWing = Math.min(600, Math.round(D * 0.66));
-      tagPart(addPartBox(group, W, topThick, topWing, 0, topY, -D / 2 + topWing / 2, topMat, 'top', renderMode, mod.topMaterialId, true, topBevels), 'countertop', 0);
-      tagPart(
-        addPartBox(
-          group,
-          topWing,
-          topThick,
-          D - topWing,
-          -W / 2 + topWing / 2,
-          topY,
-          D / 2 - (D - topWing) / 2,
-          topMat,
-          'top',
-          renderMode,
-          mod.topMaterialId,
-          true,
-          topBevels,
-        ),
-        'countertop',
-        1,
-      );
-    }
-
-    return group;
-  }
-
-  // 3. Standard Cabinet / Wardrobe / Kitchen
-  const plinthH = mod.hasPlinth ? 100 : 0;
-  const topThick = mod.hasCountertop ? 38 : 0;
-  const carcassH = Math.max(120, H - plinthH - topThick);
-  const carcassD = mod.hasCountertop
-    ? Math.max(200, D - 35)
-    : D - (mod.doorCount > 0 || mod.drawerCount > 0 ? 18 : 0);
-  const carcassCenterZ = mod.hasCountertop ? -12 : -9;
-  const carcassBaseY = plinthH;
-
-  if (mod.hasPlinth) {
-    const plinthD = Math.max(120, carcassD - 55);
-    const pBoard = tagPart(
-      addPartBox(group, W - 4, plinthH, plinthD, 0, plinthH / 2, carcassCenterZ - 20, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyPlinthBevels),
-      'plinth',
-      0,
-    );
-    pBoard.userData.isPlinthBoard = true;
-    if (renderMode !== 'wireframe') {
-      const legGeo = new THREE.CylinderGeometry(0.02, 0.02, plinthH * MM_TO_M, 12);
-      const lx = (W / 2 - 45) * MM_TO_M;
-      const lzFront = (carcassCenterZ + carcassD / 2 - 80) * MM_TO_M;
-      const lzBack = (carcassCenterZ - carcassD / 2 + 45) * MM_TO_M;
-      let legIdx = 1;
-      for (const [fx, fz] of [
-        [-lx, lzFront],
-        [lx, lzFront],
-        [-lx, lzBack],
-        [lx, lzBack],
-      ]) {
-        const leg = new THREE.Mesh(legGeo, resolveMaterialForMode(darkSteelMat, renderMode, 'darksteel'));
-        leg.position.set(fx, (plinthH / 2) * MM_TO_M, fz);
-        leg.userData.partRole = 'hardware';
-        leg.userData.isLeg = true;
-        tagPart(leg, 'plinth', legIdx++);
-        group.add(leg);
-      }
-    }
-  }
-
-  tagPart(addPartBox(group, t, carcassH, carcassD, -W / 2 + t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels), 'side-left', 0);
-  tagPart(addPartBox(group, t, carcassH, carcassD, W / 2 - t / 2, carcassBaseY + carcassH / 2, carcassCenterZ, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodySideBevels), 'side-right', 0);
-
-  const innerW = Math.max(80, W - t * 2);
-  tagPart(addPartBox(group, innerW, t, carcassD, 0, carcassBaseY + t / 2, carcassCenterZ, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels), 'bottom', 0);
-
-  if (mod.hasCountertop) {
-    tagPart(addPartBox(group, innerW, t, 90, 0, carcassBaseY + carcassH - t / 2, carcassCenterZ + carcassD / 2 - 45, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyStretcherBevels), 'roof', 0);
-    tagPart(addPartBox(group, innerW, t, 90, 0, carcassBaseY + carcassH - t / 2, carcassCenterZ - carcassD / 2 + 45, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyStretcherBevels), 'roof', 1);
-  } else {
-    tagPart(addPartBox(group, innerW, t, carcassD, 0, carcassBaseY + carcassH - t / 2, carcassCenterZ, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels), 'roof', 0);
-  }
-
-  tagPart(
-    addPartBox(
-      group,
-      Math.max(60, innerW),
-      Math.max(60, carcassH - t * 2),
-      4,
-      0,
-      carcassBaseY + carcassH / 2,
-      carcassCenterZ - carcassD / 2 + 2.6,
-      hdfMat,
-      'body',
-      renderMode,
-      'hdf',
-      false,
-    ),
-    'back',
-    0,
-  );
-
-  let interiorSeq = 0;
-  const hasDivider = mod.kind === 'wardrobe-sliding' || W >= 1200;
-  if (hasDivider) {
-    tagPart(
-      addPartBox(
+    for (const fb of allFacadeBoxes) {
+      if (!fb.facadeMeta) continue;
+      const handleZ = isMilled ? fb.cz + 11 : fb.cz + 9;
+      addBarHandle(
         group,
-        t,
-        carcassH - t * 2,
-        carcassD - 60,
-        0,
-        carcassBaseY + carcassH / 2,
-        carcassCenterZ - 15,
-        bodyMat,
-        'body',
+        fb.cx,
+        fb.cy,
+        handleZ,
+        Math.min(120, fb.w * 0.45),
+        false,
+        chromeMat,
         renderMode,
-        mod.bodyMaterialId,
-        true,
-        { posZ: rBodyVis, negZ: rBodyHid },
-      ),
-      'interior',
-      interiorSeq++,
-    );
+        'facade',
+        fb.assemblySubIndex ?? 0,
+      );
+    }
+    return group;
   }
 
-  if (mod.shelfCount > 0) {
-    const shelfW = hasDivider ? innerW / 2 - t / 2 : innerW;
-    const shelfX = hasDivider ? -innerW / 4 - t / 4 : 0;
-    const shelfD = Math.max(100, carcassD - 36);
-    const usableH = carcassH - t * 2;
-    for (let s = 1; s <= mod.shelfCount; s++) {
-      const sy = carcassBaseY + t + (usableH / (mod.shelfCount + 1)) * s;
-      tagPart(
-        addPartBox(group, shelfW, t, shelfD, shelfX, sy, carcassCenterZ - 8, bodyMat, 'body', renderMode, mod.bodyMaterialId, true, bodyHorizontalFrontBevels),
-        'interior',
-        interiorSeq++,
-      );
+  // Опоры под цоколем
+  if (mod.hasPlinth && renderMode !== 'wireframe' && mod.kind !== 'corner-cabinet') {
+    const legGeo = new THREE.CylinderGeometry(0.02, 0.02, plinthH * MM_TO_M, 12);
+    const lx = (W / 2 - 45) * MM_TO_M;
+    const lzFront = (carcassCenterZ + carcassD / 2 - 80) * MM_TO_M;
+    const lzBack = (carcassCenterZ - carcassD / 2 + 45) * MM_TO_M;
+    let legIdx = 1;
+    for (const [fx, fz] of [
+      [-lx, lzFront],
+      [lx, lzFront],
+      [-lx, lzBack],
+      [lx, lzBack],
+    ]) {
+      const leg = new THREE.Mesh(legGeo, resolveMaterialForMode(darkSteelMat, renderMode, 'darksteel'));
+      leg.position.set(fx, (plinthH / 2) * MM_TO_M, fz);
+      leg.userData.partRole = 'hardware';
+      leg.userData.isLeg = true;
+      tagPart(leg, 'plinth', legIdx++);
+      group.add(leg);
     }
   }
 
+  // Штанга для одежды
   if (mod.hasRod && renderMode !== 'wireframe') {
-    const rodW = hasDivider ? innerW / 2 - t : innerW - 12;
-    const rodX = hasDivider ? innerW / 4 + t / 4 : 0;
+    const rodW = hasDivider ? innerW / 2 - metrics.t : innerW - 12;
+    const rodX = hasDivider ? innerW / 4 + metrics.t / 4 : 0;
     const rodY = carcassBaseY + carcassH - 180;
     const rodGeo = new THREE.CylinderGeometry(0.013, 0.013, rodW * MM_TO_M, 14);
     rodGeo.rotateZ(Math.PI / 2);
@@ -1704,18 +1546,19 @@ export function buildFurnitureGroup(
     rodMesh.position.set(rodX * MM_TO_M, rodY * MM_TO_M, carcassCenterZ * MM_TO_M);
     rodMesh.userData.partRole = 'hardware';
     rodMesh.castShadow = true;
-    tagPart(rodMesh, 'interior', interiorSeq++);
+    tagPart(rodMesh, 'interior', 80);
     group.add(rodMesh);
   }
 
   const frontZ = carcassCenterZ + carcassD / 2 + 10;
 
+  // Духовой шкаф (техника)
   if (mod.hasOven) {
     const ovenH = Math.min(595, carcassH - 150);
     const ovenY = carcassBaseY + carcassH - ovenH / 2 - 4;
     const ctrlH = 92;
     const glassH = Math.max(200, ovenH - ctrlH - 10);
-    const ovenIdx = interiorSeq++;
+    const ovenIdx = 82;
     tagPart(addPartBox(group, W - 8, glassH, 22, 0, ovenY - (ctrlH + 2) / 2, frontZ, ovenGlassMat, 'hardware', renderMode, 'ovenglass', true), 'interior', ovenIdx);
     tagPart(addPartBox(group, W - 8, ctrlH, 22, 0, ovenY + ovenH / 2 - ctrlH / 2 - 4, frontZ, aluMat, 'hardware', renderMode, 'alu', false), 'interior', ovenIdx);
     if (renderMode !== 'wireframe') {
@@ -1735,110 +1578,77 @@ export function buildFurnitureGroup(
     addBarHandle(group, 0, ovenY + ovenH / 2 - 126, frontZ + 2, W - 90, false, chromeMat, renderMode, 'interior', ovenIdx);
   }
 
-  let facadeSeq = 0;
-  if (mod.drawerCount > 0) {
-    const drawerAreaH = mod.hasOven ? carcassH - 600 : carcassH;
-    const gap = 3;
-    const eachH = (drawerAreaH - gap * (mod.drawerCount + 1)) / mod.drawerCount;
-    const drW = mod.kind === 'wardrobe-sliding' ? innerW / 2 - 20 : W - 4;
-    const drX = mod.kind === 'wardrobe-sliding' ? -innerW / 4 - 4 : 0;
-    const drZ = mod.kind === 'wardrobe-sliding' ? carcassCenterZ + carcassD / 2 - 55 : frontZ;
-    for (let i = 0; i < mod.drawerCount; i++) {
-      const fIdx = facadeSeq++;
-      const cy = carcassBaseY + gap + eachH / 2 + i * (eachH + gap);
-      let dMesh: THREE.Mesh;
-      if (isMilled && mod.kind !== 'wardrobe-sliding') {
-        dMesh = tagPart(addMilledFrontPart(group, drW, eachH, 22, drX, cy, drZ + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic'), 'facade', fIdx);
-        addBarHandle(group, drX, cy, drZ + 13, Math.min(180, drW * 0.35), false, chromeMat, renderMode, 'facade', fIdx);
-      } else {
-        dMesh = tagPart(addPartBox(group, drW, eachH, 18, drX, cy, drZ, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', fIdx);
-        if (mod.kind !== 'wardrobe-sliding') {
-          addBarHandle(group, drX, cy, drZ + 9, Math.min(180, drW * 0.35), false, chromeMat, renderMode, 'facade', fIdx);
-        }
-      }
-      dMesh.userData.facadeMeta = {
-        kind: 'drawer',
-        wMm: drW,
-        hMm: eachH,
-        cxMm: drX,
-        cyMm: cy,
-        czMm: drZ,
-      };
+  // Ручки на фасадах (по facadeMeta из единого списка)
+  if (mod.kind === 'corner-cabinet') {
+    const firstFront = allFacadeBoxes[0];
+    if (firstFront) {
+      const handleZ = isMilled ? firstFront.cz + 11 : firstFront.cz + 9;
+      addBarHandle(
+        group,
+        firstFront.cx - firstFront.w * 0.5 + 34,
+        carcassBaseY + carcassH - 95,
+        handleZ,
+        140,
+        true,
+        chromeMat,
+        renderMode,
+        'facade',
+        0,
+      );
     }
-  }
+  } else {
+    const handledSubIndices = new Set<number>();
+    for (const fb of allFacadeBoxes) {
+      const meta = fb.facadeMeta;
+      const subIdx = fb.assemblySubIndex ?? 0;
+      if (!meta || meta.kind === 'sliding') continue;
+      if (handledSubIndices.has(subIdx)) continue;
+      handledSubIndices.add(subIdx);
 
-  if (mod.doorCount > 0 && !mod.hasOven) {
-    const gap = 3;
-    const doorW = (W - gap * (mod.doorCount + 1)) / mod.doorCount;
-    const doorH = carcassH - 4;
-    const doorY = carcassBaseY + carcassH / 2;
-
-    for (let i = 0; i < mod.doorCount; i++) {
-      const fIdx = facadeSeq++;
-      const dx = -W / 2 + gap + doorW / 2 + i * (doorW + gap);
-      const isSliding = mod.kind === 'wardrobe-sliding';
-      const dz = isSliding ? frontZ + (i % 2 === 0 ? 0 : 24) : frontZ;
-      const hingeSide: 'left' | 'right' =
-        mod.doorCount === 1 ? 'left' : i % 2 === 0 ? 'left' : 'right';
-      const hingeXMm = hingeSide === 'left' ? dx - doorW / 2 + 2 : dx + doorW / 2 - 2;
-      const hingeZMm = dz - 8;
-
-      const markDoorMeta = (obj: THREE.Object3D) => {
-        obj.userData.facadeMeta = {
-          kind: isSliding ? 'sliding' : 'door',
-          hingeSide,
-          hingeXMm,
-          hingeZMm,
-          doorW,
-          doorH,
-          cyMm: doorY,
-        };
-      };
-
-      if (mod.kind === 'wall-glass') {
-        const frame = 54;
-        markDoorMeta(tagPart(addPartBox(group, frame, doorH, 18, dx - doorW / 2 + frame / 2, doorY, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, frame, doorH, 18, dx + doorW / 2 - frame / 2, doorY, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, doorW - frame * 2, frame, 18, dx, doorY + doorH / 2 - frame / 2, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, { posY: rFront, negY: rFront }), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, doorW - frame * 2, frame, 18, dx, doorY - doorH / 2 + frame / 2, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, { posY: rFront, negY: rFront }), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, doorW - frame * 2, doorH - frame * 2, 4, dx, doorY, dz, glassMat, 'front', renderMode, 'glass', false), 'facade', fIdx));
-      } else if (isSliding) {
-        const railW = Math.max(40, doorW - 44);
-        const railH = 14;
-        const fillH = Math.max(40, doorH - railH * 2);
-        markDoorMeta(tagPart(addPartBox(group, 22, doorH, 22, dx - doorW / 2 + 11, doorY, dz, aluMat, 'hardware', renderMode, 'alu', false), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, 22, doorH, 22, dx + doorW / 2 - 11, doorY, dz, aluMat, 'hardware', renderMode, 'alu', false), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, railW, railH, 20, dx, doorY + doorH / 2 - railH / 2, dz, aluMat, 'hardware', renderMode, 'alu', false), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, railW, railH, 20, dx, doorY - doorH / 2 + railH / 2, dz, aluMat, 'hardware', renderMode, 'alu', false), 'facade', fIdx));
-        markDoorMeta(tagPart(addPartBox(group, railW, fillH, 12, dx, doorY, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', fIdx));
-      } else if (isMilled) {
-        markDoorMeta(tagPart(addMilledFrontPart(group, doorW, doorH, 22, dx, doorY, dz + 2, frontMat, 'front', renderMode, mod.frontMaterialId, true, mod.frontProfileId ?? 'fiesta-classic'), 'facade', fIdx));
-      } else {
-        markDoorMeta(tagPart(addPartBox(group, doorW, doorH, 18, dx, doorY, dz, frontMat, 'front', renderMode, mod.frontMaterialId, true, frontPerimeterBevels), 'facade', fIdx));
-      }
-
-      if (!isSliding) {
+      if (meta.kind === 'drawer') {
+        const handleZ = isMilled ? fb.cz + 11 : fb.cz + 9;
+        addBarHandle(
+          group,
+          fb.cx,
+          fb.cy,
+          handleZ,
+          Math.min(180, fb.w * 0.35),
+          false,
+          chromeMat,
+          renderMode,
+          'facade',
+          subIdx,
+        );
+      } else if (meta.kind === 'door') {
+        const doorW = meta.doorW ?? fb.w;
+        const doorH = meta.doorH ?? fb.h;
+        const dx = meta.hingeSide === 'left' ? (meta.hingeXMm ?? 0) + doorW / 2 - 2 : (meta.hingeXMm ?? 0) - doorW / 2 + 2;
         const handleAtBottom = mod.y > 900;
         const handleY = handleAtBottom
           ? carcassBaseY + 95
           : doorH > 1200
-            ? doorY
+            ? fb.cy
             : carcassBaseY + doorH - 95;
-        const handleX =
-          mod.doorCount === 1
-            ? dx + doorW / 2 - 32
-            : i % 2 === 0
-              ? dx + doorW / 2 - 32
-              : dx - doorW / 2 + 32;
-        const handleZ = isMilled ? dz + 13 : dz + 9;
-        addBarHandle(group, handleX, handleY, handleZ, Math.min(160, doorH * 0.25), true, chromeMat, renderMode, 'facade', fIdx);
+        const handleX = meta.hingeSide === 'left' ? dx + doorW / 2 - 32 : dx - doorW / 2 + 32;
+        const handleZ = isMilled ? frontZ + 13 : frontZ + 9;
+        addBarHandle(
+          group,
+          handleX,
+          handleY,
+          handleZ,
+          Math.min(160, doorH * 0.25),
+          true,
+          chromeMat,
+          renderMode,
+          'facade',
+          subIdx,
+        );
       }
     }
   }
 
-  if (mod.hasCountertop) {
-    const topY = H - topThick / 2;
-    tagPart(addPartBox(group, W, topThick, D, 0, topY, 0, topMat, 'top', renderMode, mod.topMaterialId, true, topBevels), 'countertop', 0);
+  // Пристеночный бортик столешницы
+  if (mod.hasCountertop && mod.kind !== 'corner-cabinet') {
     const rSplash = Math.min(1, rTop);
     tagPart(
       addPartBox(group, W, 32, 16, 0, H + 16, -D / 2 + 8, topMat, 'top', renderMode, mod.topMaterialId, true, {
@@ -1852,6 +1662,7 @@ export function buildFurnitureGroup(
     );
   }
 
+  // Врезная мойка и смеситель
   if (mod.hasSink) {
     const sinkW = Math.min(540, W * 0.68);
     const sinkD = Math.min(440, D * 0.72);
@@ -1886,6 +1697,7 @@ export function buildFurnitureGroup(
     }
   }
 
+  // Подсветка LED
   if (mod.hasBacklight) {
     const isWallUpper =
       mod.kind === 'wall-cabinet' ||
@@ -1905,11 +1717,11 @@ export function buildFurnitureGroup(
         renderMode,
       );
     } else if (mod.kind === 'open-shelf') {
-      const stripY = carcassBaseY + carcassH - t - 4;
+      const stripY = carcassBaseY + carcassH - metrics.t - 4;
       const stripZ = carcassCenterZ + carcassD / 2 - 28;
       addBacklightStrip(
         group,
-        W - t * 2,
+        W - metrics.t * 2,
         0,
         stripY,
         stripZ,
@@ -1918,11 +1730,11 @@ export function buildFurnitureGroup(
         renderMode,
       );
     } else if (H > 1100) {
-      const stripY = carcassBaseY + carcassH - t - 4;
+      const stripY = carcassBaseY + carcassH - metrics.t - 4;
       const stripZ = carcassCenterZ + carcassD / 2 - 36;
       addBacklightStrip(
         group,
-        W - t * 2,
+        W - metrics.t * 2,
         0,
         stripY,
         stripZ,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveCarcassGeometryMetrics } from '../data/constructionRules';
 import { SceneModule } from '../types/furniture';
 import { AssemblySfxKind, AssemblyVisualPhase } from '../types/recording';
 import { AssemblyPartStage } from './furnitureBuilder';
@@ -155,14 +156,8 @@ export function computeFastenersForModule(mod: SceneModule): {
     return { bolts, nails };
   }
 
-  const plinthH = mod.hasPlinth ? 100 : 0;
-  const topThick = mod.hasCountertop ? 38 : 0;
-  const carcassH = Math.max(120, H - plinthH - topThick);
-  const carcassD = mod.hasCountertop
-    ? Math.max(200, D - 35)
-    : D - (mod.doorCount > 0 || mod.drawerCount > 0 ? 18 : 0);
-  const carcassCenterZ = mod.hasCountertop ? -12 : -9;
-  const carcassBaseY = plinthH;
+  const metrics = resolveCarcassGeometryMetrics(mod);
+  const { carcassH, carcassD, carcassCenterZ, carcassBaseY } = metrics;
 
   const leftWallX = (-W / 2) * MM_TO_M;
   const rightWallX = (W / 2) * MM_TO_M;

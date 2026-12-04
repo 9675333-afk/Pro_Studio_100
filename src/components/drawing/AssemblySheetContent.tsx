@@ -222,8 +222,20 @@ function renderWireframeBoxSvg(
   const hx = box.w * 0.5;
   const hy = box.h * 0.5;
   const hz = box.d * 0.5;
+  const rotRad = ((box.rotY ?? 0) * Math.PI) / 180;
+  const rotCos = Math.cos(rotRad);
+  const rotSin = Math.sin(rotRad);
   const pt = (lx: number, ly: number, lz: number) =>
-    isoProj({ x: box.cx + lx, y: box.cy + ly, z: box.cz + lz }, cx, cy, s);
+    isoProj(
+      {
+        x: box.cx + lx * rotCos + lz * rotSin,
+        y: box.cy + ly,
+        z: box.cz - lx * rotSin + lz * rotCos,
+      },
+      cx,
+      cy,
+      s,
+    );
   const c0 = pt(-hx, -hy, -hz);
   const c1 = pt(hx, -hy, -hz);
   const c2 = pt(hx, -hy, hz);
@@ -325,37 +337,71 @@ function renderWireframeBoxSvg(
     </g>
   ) : null;
 
+  const visibleFaces =
+    (box.rotY ?? 0) !== 0
+      ? getBoxVisibleFaces({
+          cx: box.cx,
+          cy: box.cy,
+          cz: box.cz,
+          w: box.w,
+          h: box.h,
+          d: box.d,
+          rotY: box.rotY ?? 0,
+        })
+      : null;
+
   return {
     hiddenEl,
     el: (
       <g key={key}>
         {/* Translucent mode shows rear lines behind faces; opaque hidden-thin draws them in a subtle post-pass */}
         {isTranslucent && hiddenEl}
-        {/* Visible Top, Front, Right faces */}
-        <polygon
-          points={`${c4.sx},${c4.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-          fill={faceFillTop}
-          fillOpacity={faceOp}
-          stroke={strokeColor}
-          strokeWidth={mainStrokeMm * 0.85}
-          strokeLinejoin="round"
-        />
-        <polygon
-          points={`${c3.sx},${c3.sy} ${c2.sx},${c2.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
-          fill={faceFillFront}
-          fillOpacity={isTranslucent ? 0.36 : faceOp}
-          stroke={strokeColor}
-          strokeWidth={mainStrokeMm * 0.92}
-          strokeLinejoin="round"
-        />
-        <polygon
-          points={`${c2.sx},${c2.sy} ${c1.sx},${c1.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy}`}
-          fill={faceFillRight}
-          fillOpacity={isTranslucent ? 0.45 : faceOp}
-          stroke={strokeColor}
-          strokeWidth={mainStrokeMm * 0.85}
-          strokeLinejoin="round"
-        />
+        {visibleFaces ? (
+          visibleFaces.map((fc) => (
+            <polygon
+              key={`${key}-${fc.key}`}
+              points={fc.pts
+                .map((p) => {
+                  const sp = isoProj(p, cx, cy, s);
+                  return `${sp.sx},${sp.sy}`;
+                })
+                .join(' ')}
+              fill={fc.key === 'right' || fc.key === 'back' ? faceFillRight : faceFillFront}
+              fillOpacity={fc.key === 'front' && isTranslucent ? 0.36 : faceOp}
+              stroke={strokeColor}
+              strokeWidth={mainStrokeMm * (fc.key === 'front' ? 0.92 : 0.85)}
+              strokeLinejoin="round"
+            />
+          ))
+        ) : (
+          <>
+            {/* Visible Top, Front, Right faces */}
+            <polygon
+              points={`${c4.sx},${c4.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
+              fill={faceFillTop}
+              fillOpacity={faceOp}
+              stroke={strokeColor}
+              strokeWidth={mainStrokeMm * 0.85}
+              strokeLinejoin="round"
+            />
+            <polygon
+              points={`${c3.sx},${c3.sy} ${c2.sx},${c2.sy} ${c6.sx},${c6.sy} ${c7.sx},${c7.sy}`}
+              fill={faceFillFront}
+              fillOpacity={isTranslucent ? 0.36 : faceOp}
+              stroke={strokeColor}
+              strokeWidth={mainStrokeMm * 0.92}
+              strokeLinejoin="round"
+            />
+            <polygon
+              points={`${c2.sx},${c2.sy} ${c1.sx},${c1.sy} ${c5.sx},${c5.sy} ${c6.sx},${c6.sy}`}
+              fill={faceFillRight}
+              fillOpacity={isTranslucent ? 0.45 : faceOp}
+              stroke={strokeColor}
+              strokeWidth={mainStrokeMm * 0.85}
+              strokeLinejoin="round"
+            />
+          </>
+        )}
         {milledOverlay}
       </g>
     ),
