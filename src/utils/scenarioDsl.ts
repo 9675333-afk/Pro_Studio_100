@@ -808,7 +808,7 @@ function validateAndEstimateStep(
         lightIntensity: typeof raw.lightIntensity === 'number' ? clampNum(raw.lightIntensity, 1.05, 0.1, 2.5) : undefined,
         colorTempK: typeof raw.colorTempK === 'number' ? Math.round(clampNum(raw.colorTempK, 4200, 2200, 7500)) : undefined,
         exposure: typeof raw.exposure === 'number' ? clampNum(raw.exposure, 1.06, 0.7, 1.6) : undefined,
-        envIntensity: typeof raw.envIntensity === 'number' ? clampNum(raw.envIntensity, 0.55, 0, 1.5) : undefined,
+        envIntensity: typeof raw.envIntensity === 'number' ? clampNum(raw.envIntensity, 0.55, 0, 1.0) : undefined,
         sunIntensity: typeof raw.sunIntensity === 'number' ? clampNum(raw.sunIntensity, 1.0, 0, 3.8) : undefined,
         sunAzimuthDeg: typeof raw.sunAzimuthDeg === 'number' ? clampNum(raw.sunAzimuthDeg, 38, 0, 360) : undefined,
         sunElevationDeg: typeof raw.sunElevationDeg === 'number' ? clampNum(raw.sunElevationDeg, 48, 5, 85) : undefined,

@@ -13,17 +13,33 @@ export interface RoomCenterState {
   maxSpan: number;
 }
 
+export interface ShadowTargetState {
+  cx: number;
+  cy: number;
+  cz: number;
+  halfSpan: number;
+}
+
+export interface BacklightStripMeshRef {
+  obj: THREE.Object3D;
+  mat: THREE.MeshStandardMaterial;
+}
+
 export interface RoomLightingRigState {
   roomCenterState: RoomCenterState;
+  shadowTargetState: ShadowTargetState;
   roomLightingScale: number;
   lampLensMats: THREE.MeshStandardMaterial[];
   softboxDiffuserMat: THREE.MeshStandardMaterial | null;
   trackFixturesGroup: THREE.Group | null;
   softboxFixturesGroup: THREE.Group | null;
+  backlightStripMats: BacklightStripMeshRef[];
+  windowGlassMats: THREE.MeshStandardMaterial[];
 }
 
 export interface RebuildRoomContext {
   room: RoomConfig;
+  modules?: SceneModule[];
   roomFeatures: RoomFeature[];
   showGrid: boolean;
   maxAnisotropy: number;
@@ -40,6 +56,7 @@ export interface RebuildRoomContext {
 }
 
 export interface SyncEntitiesContext {
+  room: RoomConfig;
   modules: SceneModule[];
   roomFeatures: RoomFeature[];
   renderMode: RenderMode;
@@ -48,6 +65,9 @@ export interface SyncEntitiesContext {
   featuresGroup: THREE.Group;
   moduleMeshes: Map<string, THREE.Group>;
   featureMeshes: Map<string, THREE.Group>;
+  keyLight: THREE.DirectionalLight;
+  rakingLight: THREE.DirectionalLight;
+  rigState: RoomLightingRigState;
   engine: SceneEngineState | null;
   activeAssemblyModuleId: string | null;
   requestRender: () => void;
@@ -81,9 +101,84 @@ export const disposeGroupChildren = (grp: THREE.Group) => {
   }
 };
 
+export function fitDirectionalShadowToModules(
+  room: RoomConfig,
+  modules: SceneModule[],
+  keyLight: THREE.DirectionalLight,
+  rakingLight: THREE.DirectionalLight,
+  rigState: RoomLightingRigState,
+): void {
+  const bounds = getRoomBounds(room);
+  const rw = bounds.width * MM_TO_M;
+  const rd = bounds.depth * MM_TO_M;
+  const roomCx = ((bounds.minX + bounds.maxX) * 0.5) * MM_TO_M;
+  const roomCz = ((bounds.minZ + bounds.maxZ) * 0.5) * MM_TO_M;
+  const maxRoomHalf = Math.max(2.8, Math.max(rw, rd) * 0.72);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let count = 0;
+
+  for (const m of modules) {
+    if (!m.visible) continue;
+    count++;
+    const rad = THREE.MathUtils.degToRad(m.rotationY || 0);
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    const hw = (m.w * c + m.d * s) * 0.5 * MM_TO_M;
+    const hd = (m.w * s + m.d * c) * 0.5 * MM_TO_M;
+    const mx = m.x * MM_TO_M;
+    const mz = m.z * MM_TO_M;
+    const y0 = m.y * MM_TO_M;
+    const y1 = (m.y + m.h) * MM_TO_M;
+
+    if (mx - hw < minX) minX = mx - hw;
+    if (mx + hw > maxX) maxX = mx + hw;
+    if (mz - hd < minZ) minZ = mz - hd;
+    if (mz + hd > maxZ) maxZ = mz + hd;
+    if (y0 < minY) minY = y0;
+    if (y1 > maxY) maxY = y1;
+  }
+
+  let targetCx = roomCx;
+  let targetCy = 0.8;
+  let targetCz = roomCz;
+  let halfShadow = maxRoomHalf;
+
+  if (count > 0 && Number.isFinite(minX)) {
+    targetCx = (minX + maxX) * 0.5;
+    targetCy = Math.max(0.4, (minY + maxY) * 0.5);
+    targetCz = (minZ + maxZ) * 0.5;
+    const hx = (maxX - minX) * 0.5;
+    const hy = (maxY - minY) * 0.5;
+    const hz = (maxZ - minZ) * 0.5;
+    // Tightly bound furniture + wall/floor shadow cast margin for high texel density
+    halfShadow = Math.min(maxRoomHalf, Math.max(1.35, Math.max(hx, hz) * 1.12 + hy * 0.55 + 0.55));
+  }
+
+  rigState.shadowTargetState.cx = targetCx;
+  rigState.shadowTargetState.cy = targetCy;
+  rigState.shadowTargetState.cz = targetCz;
+  rigState.shadowTargetState.halfSpan = halfShadow;
+
+  const prevLeft = keyLight.shadow.camera.left;
+  if (Math.abs(prevLeft + halfShadow) > 0.03) {
+    keyLight.shadow.camera.left = -halfShadow;
+    keyLight.shadow.camera.right = halfShadow;
+    keyLight.shadow.camera.top = halfShadow;
+    keyLight.shadow.camera.bottom = -halfShadow;
+    keyLight.shadow.camera.updateProjectionMatrix();
+  }
+}
+
 export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
   const {
     room,
+    modules = [],
     roomFeatures,
     showGrid,
     maxAnisotropy,
@@ -306,16 +401,53 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
       roomGroup.add(wallRevealGroup);
     }
 
-    // Crisp corner vertical line
+    // Crisp corner vertical, top, and floor-wall junction lines
     const cornerLineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(w.x1 * MM_TO_M, 0, w.z1 * MM_TO_M),
       new THREE.Vector3(w.x1 * MM_TO_M, rh, w.z1 * MM_TO_M),
       new THREE.Vector3(w.x1 * MM_TO_M, rh, w.z1 * MM_TO_M),
       new THREE.Vector3(w.x2 * MM_TO_M, rh, w.z2 * MM_TO_M),
+      new THREE.Vector3(w.x1 * MM_TO_M, 0.001, w.z1 * MM_TO_M),
+      new THREE.Vector3(w.x2 * MM_TO_M, 0.001, w.z2 * MM_TO_M),
     ]);
     roomGroup.add(
       new THREE.LineSegments(cornerLineGeo, new THREE.LineBasicMaterial({ color: 0xcbd5e1 })),
     );
+
+    // Subtle floor-wall contact shadow strip for architectural grounding
+    const aoStripW = Math.max(0.1, lenM);
+    const aoStripDepth = 0.12;
+    const aoGeo = new THREE.PlaneGeometry(aoStripW, aoStripDepth);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoPos = aoGeo.attributes.position;
+    const aoCols = new Float32Array(aoPos.count * 4);
+    for (let i = 0; i < aoPos.count; i++) {
+      // Back edge (z < 0 in local space after rotateX) sits against the wall
+      const nearWall = aoPos.getZ(i) < 0;
+      aoCols[i * 4 + 0] = 0.12;
+      aoCols[i * 4 + 1] = 0.16;
+      aoCols[i * 4 + 2] = 0.24;
+      aoCols[i * 4 + 3] = nearWall ? 0.11 : 0.0;
+    }
+    aoGeo.setAttribute('color', new THREE.BufferAttribute(aoCols, 4));
+    const aoMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const aoMesh = new THREE.Mesh(aoGeo, aoMat);
+    aoMesh.position.set(
+      midX + w.nx * (aoStripDepth * 0.5),
+      0.002,
+      midZ + w.nz * (aoStripDepth * 0.5),
+    );
+    aoMesh.rotation.y = rotY;
+    aoMesh.raycast = () => {};
+    aoMesh.userData.disposeMaterial = true;
+    roomGroup.add(aoMesh);
   }
 
   // Fit directional & showroom lights + physical ceiling fixtures to room bounds
@@ -323,19 +455,18 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
   const rd = bounds.depth * MM_TO_M;
   const cx = ((bounds.minX + bounds.maxX) * 0.5) * MM_TO_M;
   const cz = ((bounds.minZ + bounds.maxZ) * 0.5) * MM_TO_M;
-  const halfShadow = Math.max(3.5, Math.max(rw, rd) * 0.85);
   rigState.roomLightingScale = Math.max(1.0, Math.min(2.2, (rw * rd) / 8.5));
   rigState.roomCenterState.cx = cx;
   rigState.roomCenterState.cz = cz;
   rigState.roomCenterState.rh = rh;
   rigState.roomCenterState.maxSpan = Math.max(rw, rd, rh);
 
-  keyLight.shadow.camera.left = -halfShadow;
-  keyLight.shadow.camera.right = halfShadow;
-  keyLight.shadow.camera.top = halfShadow;
-  keyLight.shadow.camera.bottom = -halfShadow;
-  keyLight.shadow.camera.updateProjectionMatrix();
-  keyLight.target.position.set(cx, 0.8, cz);
+  fitDirectionalShadowToModules(room, modules, keyLight, rakingLight, rigState);
+  keyLight.target.position.set(
+    rigState.shadowTargetState.cx,
+    rigState.shadowTargetState.cy,
+    rigState.shadowTargetState.cz,
+  );
   keyLight.target.updateMatrixWorld();
 
   const railY = Math.max(2.05, rh - 0.07);
@@ -349,11 +480,6 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
   centerSpot.shadow.camera.far = centerSpot.distance;
   centerSpot.shadow.camera.updateProjectionMatrix();
 
-  rakingLight.shadow.camera.left = -halfShadow;
-  rakingLight.shadow.camera.right = halfShadow;
-  rakingLight.shadow.camera.top = halfShadow;
-  rakingLight.shadow.camera.bottom = -halfShadow;
-  rakingLight.shadow.camera.updateProjectionMatrix();
   rakingLight.target.position.set(cx, furnitureAimY, cz);
   rakingLight.target.updateMatrixWorld();
   rakingLight.position.set(cx + rw * 0.85 + 2.4, Math.max(1.25, rh * 0.52), cz + 0.55);
@@ -472,6 +598,7 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
 
 export function syncSceneEntities(ctx: SyncEntitiesContext): void {
   const {
+    room,
     modules,
     roomFeatures,
     renderMode,
@@ -480,10 +607,15 @@ export function syncSceneEntities(ctx: SyncEntitiesContext): void {
     featuresGroup,
     moduleMeshes,
     featureMeshes,
+    keyLight,
+    rakingLight,
+    rigState,
     engine,
     activeAssemblyModuleId,
     requestRender,
   } = ctx;
+
+  fitDirectionalShadowToModules(room, modules, keyLight, rakingLight, rigState);
 
   // Modules
   const activeModIds = new Set(modules.map((m) => m.id));
@@ -635,6 +767,23 @@ export function syncSceneEntities(ctx: SyncEntitiesContext): void {
     grp.position.set(feat.x * MM_TO_M, feat.y * MM_TO_M, feat.z * MM_TO_M);
     grp.rotation.set(0, THREE.MathUtils.degToRad(feat.rotationY), 0);
   }
+
+  rigState.backlightStripMats.length = 0;
+  modulesGroup.traverse((obj) => {
+    if (obj.userData?.isBacklightStrip && (obj as THREE.Mesh).isMesh) {
+      rigState.backlightStripMats.push({
+        obj,
+        mat: (obj as THREE.Mesh).material as THREE.MeshStandardMaterial,
+      });
+    }
+  });
+
+  rigState.windowGlassMats.length = 0;
+  featuresGroup.traverse((obj) => {
+    if (obj.userData?.isWindowGlass && (obj as THREE.Mesh).isMesh) {
+      rigState.windowGlassMats.push((obj as THREE.Mesh).material as THREE.MeshStandardMaterial);
+    }
+  });
 
   requestRender();
 }

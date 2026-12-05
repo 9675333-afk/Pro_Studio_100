@@ -38,6 +38,14 @@ const strongEdgeLineMat = patchMaterialForSection(
   }),
 );
 
+const realisticCreaseEdgeMat = patchMaterialForSection(
+  new THREE.LineBasicMaterial({
+    color: 0x475569,
+    transparent: true,
+    opacity: 0.16,
+  }),
+);
+
 const wireframeVisibleEdgeMat = patchMaterialForSection(
   new THREE.LineBasicMaterial({
     color: 0x0f172a,
@@ -887,6 +895,7 @@ function attachModeEdges(
   thresholdDeg: number,
   renderMode: RenderMode,
   withEdges: boolean,
+  role?: PartRole,
 ): void {
   if (renderMode === 'wireframe') {
     mesh.renderOrder = 0;
@@ -906,7 +915,9 @@ function attachModeEdges(
     return;
   }
 
+  const showRealisticTopCrease = renderMode === 'realistic' && role === 'top';
   const showEdges =
+    showRealisticTopCrease ||
     renderMode === 'color-contours' ||
     renderMode === 'translucent' ||
     ((renderMode === 'sketch' || renderMode === 'textured') && withEdges);
@@ -915,11 +926,12 @@ function attachModeEdges(
 
   const effThreshold = geo.userData?.hasEdgeBevels ? Math.max(thresholdDeg, 35) : thresholdDeg;
   const edges = new THREE.EdgesGeometry(geo, effThreshold);
-  const edgeMat =
-    renderMode === 'color-contours' ||
-    renderMode === 'translucent' ||
-    renderMode === 'textured' ||
-    renderMode === 'sketch'
+  const edgeMat = showRealisticTopCrease
+    ? realisticCreaseEdgeMat
+    : renderMode === 'color-contours' ||
+        renderMode === 'translucent' ||
+        renderMode === 'textured' ||
+        renderMode === 'sketch'
       ? strongEdgeLineMat
       : sharedEdgeLineMat;
   const line = new THREE.LineSegments(edges, edgeMat);
@@ -966,7 +978,7 @@ function addPartBox(
   mesh.castShadow = renderMode !== 'wireframe' && renderMode !== 'translucent';
   mesh.receiveShadow = renderMode !== 'wireframe';
 
-  attachModeEdges(mesh, geo, 22, renderMode, withEdges);
+  attachModeEdges(mesh, geo, 22, renderMode, withEdges, role);
 
   parent.add(mesh);
   return mesh;
@@ -1212,7 +1224,7 @@ function addBarHandle(
   bar.userData.partRole = 'hardware';
   bar.userData.isSharedGeo = true;
   bar.userData.isHandle = true;
-  bar.castShadow = true;
+  bar.castShadow = false;
   tagPart(bar, stage, subIdx);
   parent.add(bar);
 

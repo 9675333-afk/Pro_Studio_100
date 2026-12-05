@@ -261,7 +261,7 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                   Тип светильников
                 </span>
                 <span className="font-mono text-[10px] text-amber-300">
-                  {settings.colorTempK}K / {Math.round(settings.lightIntensity * 100)}%
+                  {settings.colorTempK}K / {Math.round(Math.min(1, settings.lightIntensity) * 100)}%
                 </span>
               </div>
 
@@ -299,15 +299,15 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                   Яркость светильников
                 </span>
                 <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-teal-300">
-                  {Math.round(settings.lightIntensity * 100)}%
+                  {Math.round(Math.min(1, settings.lightIntensity) * 100)}%
                 </span>
               </div>
               <input
                 type="range"
-                min="0.2"
-                max="2.5"
+                min="0.1"
+                max="1"
                 step="0.05"
-                value={settings.lightIntensity}
+                value={Math.min(1, settings.lightIntensity)}
                 onChange={(e) => onChange({ lightIntensity: parseFloat(e.target.value) })}
                 className="mt-1.5 w-full cursor-pointer accent-teal-400"
               />
@@ -371,14 +371,16 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
               <div>
                 <div className="flex items-center justify-between text-[10px]">
                   <span className="text-slate-300">Экспозиция</span>
-                  <span className="font-mono text-teal-300">{settings.exposure.toFixed(2)}</span>
+                  <span className="font-mono text-teal-300">
+                    {Math.min(1.15, settings.exposure).toFixed(2)}
+                  </span>
                 </div>
                 <input
                   type="range"
                   min="0.65"
-                  max="1.6"
+                  max="1.15"
                   step="0.02"
-                  value={settings.exposure}
+                  value={Math.min(1.15, settings.exposure)}
                   onChange={(e) => onChange({ exposure: parseFloat(e.target.value) })}
                   className="mt-1 w-full cursor-pointer accent-teal-400"
                 />
@@ -460,16 +462,16 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold text-slate-200">Яркость подсветки</span>
                 <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-teal-300">
-                  {Math.round(settings.backlightIntensity * 100)}%
+                  {Math.round(Math.min(1, settings.backlightIntensity) * 100)}%
                 </span>
               </div>
               <input
                 type="range"
                 min="0"
-                max="2.5"
+                max="1"
                 step="0.05"
                 disabled={!settings.backlightEnabled}
-                value={settings.backlightIntensity}
+                value={Math.min(1, settings.backlightIntensity)}
                 onChange={(e) => onChange({ backlightIntensity: parseFloat(e.target.value) })}
                 className="mt-1.5 w-full cursor-pointer accent-teal-400 disabled:opacity-40"
               />
@@ -608,7 +610,7 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                     Выбрано: {activeDensity === 240 ? '240 COB' : `${activeDensity} д/м`} · {activeVoltage} В
                   </span>
                   <span className="font-mono text-slate-400">
-                    {Math.round(settings.backlightIntensity * 100)}%
+                    {Math.round(Math.min(1, settings.backlightIntensity) * 100)}%
                   </span>
                 </div>
                 <div className="h-3 w-full overflow-hidden rounded border border-slate-700 bg-slate-950 p-[2px]">
@@ -616,13 +618,13 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                     className="h-full w-full rounded-[2px] transition-all"
                     style={{
                       opacity: settings.backlightEnabled
-                        ? Math.max(0.18, Math.min(1, 0.25 + settings.backlightIntensity * 0.6))
+                        ? Math.max(0.18, Math.min(1, 0.25 + Math.min(1, settings.backlightIntensity) * 0.7))
                         : 0.12,
                       background: getLedBarBackground(
                         activeDensity,
                         activeVoltage,
                         backlightPreviewHex,
-                        settings.backlightIntensity * getLedFluxMultiplier(activeDensity, activeVoltage),
+                        Math.min(1, settings.backlightIntensity) * getLedFluxMultiplier(activeDensity, activeVoltage),
                       ),
                       boxShadow: settings.backlightEnabled
                         ? `0 0 10px ${backlightPreviewHex}66`
@@ -841,15 +843,15 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                   <div className="flex justify-between text-[10px] text-slate-300">
                     <span>Яркость солнца</span>
                     <span className="font-mono text-amber-300">
-                      {Math.round(settings.sunIntensity * 100)}%
+                      {Math.round(Math.min(1, settings.sunIntensity) * 100)}%
                     </span>
                   </div>
                   <input
                     type="range"
                     min="0"
-                    max="2"
+                    max="1"
                     step="0.05"
-                    value={settings.sunIntensity}
+                    value={Math.min(1, settings.sunIntensity)}
                     onChange={(e) => onChange({ sunIntensity: parseFloat(e.target.value) })}
                     className="mt-1 w-full cursor-pointer accent-amber-400"
                   />
@@ -895,15 +897,15 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                   <div className="flex justify-between text-[10px] text-slate-300">
                     <span>Отражения (IBL)</span>
                     <span className="font-mono text-teal-300">
-                      {Math.round(settings.envIntensity * 100)}%
+                      {Math.round(Math.min(1, settings.envIntensity) * 100)}%
                     </span>
                   </div>
                   <input
                     type="range"
                     min="0"
-                    max="1.5"
+                    max="1"
                     step="0.05"
-                    value={settings.envIntensity}
+                    value={Math.min(1, settings.envIntensity)}
                     onChange={(e) => onChange({ envIntensity: parseFloat(e.target.value) })}
                     className="mt-1 w-full cursor-pointer accent-teal-400"
                   />

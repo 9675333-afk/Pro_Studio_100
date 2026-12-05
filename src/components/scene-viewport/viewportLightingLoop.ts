@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BacklightStripMeta } from '../../three/furnitureBuilder';
 import { getLedStripTexture } from '../../three/proceduralTextures';
+import { RoomFeature, SceneModule } from '../../types/furniture';
 import {
   DEFAULT_VISUALIZATION_SETTINGS,
   getLedFluxMultiplier,
@@ -105,15 +106,27 @@ export function createViewportLightingLoop({
   const _tmpVecB = new THREE.Vector3();
   const _tmpVecUp = new THREE.Vector3();
   const roomCenterState = { cx: 2.0, cz: 1.5, rh: 2.7, maxSpan: 5.0 };
+  const shadowTargetState = { cx: 2.0, cy: 0.8, cz: 1.5, halfSpan: 3.2 };
+  const litModulesBuf: SceneModule[] = [];
+  const activeWindowsBuf: RoomFeature[] = [];
   let rakingCustomActive = false;
+  let prevSunAz = Number.NaN;
+  let prevSunEl = Number.NaN;
+  let prevStCx = Number.NaN;
+  let prevStCy = Number.NaN;
+  let prevStCz = Number.NaN;
+  let prevStHalfSpan = Number.NaN;
 
   const rigState: RoomLightingRigState = {
     roomCenterState,
+    shadowTargetState,
     roomLightingScale: 1.0,
     lampLensMats: [],
     softboxDiffuserMat: null,
     trackFixturesGroup: null,
     softboxFixturesGroup: null,
+    backlightStripMats: [],
+    windowGlassMats: [],
   };
 
   const visState = {
@@ -127,6 +140,8 @@ export function createViewportLightingLoop({
     hemiIntensity: 0.22,
     keyIntensity: 2.15,
     centerSpotIntensity: 14,
+    centerShadowIntensity:
+      propsRef.current.visualizationSettings?.luminaireType === 'studio-softbox' ? 0 : 1,
     rakingIntensity: 0.28,
     rimIntensity: 0.18,
     rectIntensity: 0,
@@ -163,52 +178,53 @@ export function createViewportLightingLoop({
       const vis = visOverride ? { ...baseVis, ...visOverride } : baseVis;
       const curRenderMode = propsRef.current.renderMode;
       const curCamMode = propsRef.current.cameraMode;
-      const mult = vis.lightIntensity;
-      const sunMult = vis.sunIntensity ?? 1.0;
+      const mult = Math.min(1.0, Math.max(0.05, vis.lightIntensity)) * 1.15;
+      const sunMult = Math.min(1.0, Math.max(0, vis.sunIntensity ?? 0.7)) * 1.45;
       const kelvinColor = kelvinToColor(vis.colorTempK, _visColorA);
       const sunColor = kelvinToColor(vis.sunColorTempK ?? vis.colorTempK, _visSunColor);
       const backlightColor = kelvinToColor(vis.backlightColorTempK, _visBacklightColor);
       const windowColor = kelvinToColor(vis.windowLightTempK, _visWindowColor);
 
       let targetBgHex = 0xeef1f6;
-      let targetHemi = 0.22 * (0.65 + mult * 0.35);
-      let targetKey = 2.15 * sunMult * (0.55 + mult * 0.45);
-      let targetCenterSpot = 14 * mult * rigState.roomLightingScale;
+      let targetHemi = 0.28 * (0.65 + mult * 0.35);
+      let targetKey = 2.05 * sunMult * (0.55 + mult * 0.4);
+      let targetCenterSpot = 12.5 * mult * rigState.roomLightingScale;
       let targetRaking = 0.28 * mult;
       let targetRim = 0.18 * mult;
       let targetRect = 0;
-      let targetEnv = vis.envIntensity * Math.min(1.2, 0.55 + mult * 0.45);
+      const clampedEnv = Math.min(1.0, Math.max(0, vis.envIntensity));
+      let targetEnv = clampedEnv * 0.62 * Math.min(1.0, 0.58 + mult * 0.36);
       let targetSoftboxEmissive = 0;
       let targetLensEmissive = Math.max(0.4, mult * 1.15);
 
       if (vis.luminaireType === 'grazing-raking') {
         targetBgHex = 0xd6dde8;
-        targetHemi = 0.14;
+        targetHemi = 0.16;
         targetKey = 0.95 * sunMult;
         targetCenterSpot = 5.5 * mult * rigState.roomLightingScale;
         targetRaking = 1.95 * mult;
         targetRim = 0.18 * mult;
-        targetEnv = vis.envIntensity * 0.38;
+        targetEnv = clampedEnv * 0.28;
         targetLensEmissive = 0.28 * mult;
       } else if (vis.luminaireType === 'studio-softbox') {
         targetBgHex = 0xf4f7fb;
-        targetHemi = 0.3 * Math.min(1.2, 0.65 + mult * 0.35);
-        targetKey = 1.65 * sunMult * (0.6 + mult * 0.4);
-        targetCenterSpot = 5 * mult * rigState.roomLightingScale;
+        targetHemi = 0.32 * Math.min(1.15, 0.65 + mult * 0.35);
+        targetKey = 1.55 * sunMult * (0.6 + mult * 0.35);
+        targetCenterSpot = 4.5 * mult * rigState.roomLightingScale;
         targetRaking = isSoftwareGl ? 0.9 * mult : 0.35 * mult;
         targetRim = 0.24 * mult;
-        targetRect = isSoftwareGl ? 0 : 3.6 * mult;
-        targetEnv = vis.envIntensity * 0.95 * Math.min(1.2, 0.65 + mult * 0.35);
+        targetRect = isSoftwareGl ? 0 : 3.4 * mult;
+        targetEnv = clampedEnv * 0.58 * Math.min(1.0, 0.65 + mult * 0.3);
         targetSoftboxEmissive = 0.95 * mult;
         targetLensEmissive = 0.22 * mult;
       } else if (vis.luminaireType === 'evening-gallery') {
         targetBgHex = curRenderMode === 'wireframe' ? 0xeef1f6 : 0x131823;
-        targetHemi = 0.06;
+        targetHemi = 0.08;
         targetKey = 0.65 * sunMult;
-        targetCenterSpot = 24 * mult * rigState.roomLightingScale;
+        targetCenterSpot = 22 * mult * rigState.roomLightingScale;
         targetRaking = 0.24 * mult;
         targetRim = 0.42 * mult;
-        targetEnv = vis.envIntensity * 0.16;
+        targetEnv = clampedEnv * 0.12;
         targetLensEmissive = Math.max(0.45, mult * 1.35);
       }
 
@@ -224,41 +240,45 @@ export function createViewportLightingLoop({
       }
 
       const targetBacklight =
-        vis.backlightEnabled && curRenderMode !== 'wireframe' ? vis.backlightIntensity : 0;
+        vis.backlightEnabled && curRenderMode !== 'wireframe'
+          ? Math.min(1.0, Math.max(0, vis.backlightIntensity))
+          : 0;
       const targetWindowLight =
         vis.windowLightEnabled && curRenderMode !== 'wireframe'
           ? Math.min(1.0, Math.max(0, vis.windowLightIntensity))
           : 0;
 
-      const targetExposure = vis.exposure;
+      const targetExposure = Math.min(1.15, Math.max(0.65, vis.exposure));
       const wantShadows = !isSoftwareGl && vis.shadowsEnabled;
-      if (renderer.shadowMap.enabled !== wantShadows) {
+      const targetCenterShadowIntensity = vis.luminaireType === 'studio-softbox' ? 0 : 1;
+
+      if (
+        renderer.shadowMap.enabled !== wantShadows ||
+        keyLight.castShadow !== wantShadows ||
+        centerSpot.castShadow !== wantShadows ||
+        rakingLight.castShadow
+      ) {
         renderer.shadowMap.enabled = wantShadows;
         keyLight.castShadow = wantShadows;
         centerSpot.castShadow = wantShadows;
-        rakingLight.castShadow = wantShadows;
-        if (pooledWindowSpots[0]) pooledWindowSpots[0].castShadow = wantShadows;
+        rakingLight.castShadow = false;
         renderer.shadowMap.needsUpdate = true;
       }
 
-      // Keep PCF Vogel-disk radius within 0.55..1.45 texels to avoid stippled shadow noise
+      // Smooth PCF Vogel-disk radius mapped cleanly across 0.85..2.4 texels
       const shadowRadius = Math.max(
-        0.55,
-        Math.min(1.45, 0.35 + (vis.shadowSoftness ?? 1.2) * 0.48),
+        0.85,
+        Math.min(2.4, 0.45 + (vis.shadowSoftness ?? 1.2) * 0.85),
       );
       if (Math.abs(keyLight.shadow.radius - shadowRadius) > 0.03) {
         keyLight.shadow.radius = shadowRadius;
-        centerSpot.shadow.radius = shadowRadius;
-        rakingLight.shadow.radius = shadowRadius;
-        if (pooledWindowSpots[0]) {
-          pooledWindowSpots[0].shadow.radius = Math.min(1.05, shadowRadius * 0.78);
-        }
+        centerSpot.shadow.radius = Math.min(2.8, shadowRadius * 1.35);
       }
 
       const baseDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
       const targetPr = isSoftwareGl
         ? 1
-        : Math.min(2.5, Math.max(1, baseDpr * ((vis.antialiasScale ?? 1.5) / 1.5)));
+        : Math.min(2, Math.max(1, baseDpr * ((vis.antialiasScale ?? 1.5) / 1.5)));
       if (Math.abs(renderer.getPixelRatio() - targetPr) > 0.02) {
         renderer.setPixelRatio(targetPr);
         const cw = container.clientWidth || 1;
@@ -281,6 +301,7 @@ export function createViewportLightingLoop({
         visState.lensEmissive = targetLensEmissive;
         visState.backlightIntensity = targetBacklight;
         visState.windowIntensity = targetWindowLight;
+        visState.centerShadowIntensity = targetCenterShadowIntensity;
       } else {
         const cAlpha = 1 - Math.exp(-lambdaLight * dt);
         visState.bg.lerp(_visColorB.setHex(targetBgHex), cAlpha);
@@ -291,6 +312,12 @@ export function createViewportLightingLoop({
         visState.centerSpotIntensity = THREE.MathUtils.damp(
           visState.centerSpotIntensity,
           targetCenterSpot,
+          lambdaLight,
+          dt,
+        );
+        visState.centerShadowIntensity = THREE.MathUtils.damp(
+          visState.centerShadowIntensity,
+          targetCenterShadowIntensity,
           lambdaLight,
           dt,
         );
@@ -321,20 +348,51 @@ export function createViewportLightingLoop({
       hemiLight.intensity = visState.hemiIntensity;
       hemiLight.color.setHex(0xdbeafe).lerp(kelvinColor, 0.28);
 
-      const sunAzRad = THREE.MathUtils.degToRad(vis.sunAzimuthDeg ?? 38);
-      const sunElRad = THREE.MathUtils.degToRad(vis.sunElevationDeg ?? 48);
-      const sunDist = Math.max(6.5, roomCenterState.maxSpan * 1.45);
-      keyLight.target.position.set(roomCenterState.cx, 0.8, roomCenterState.cz);
-      keyLight.target.updateMatrixWorld();
-      keyLight.position.set(
-        roomCenterState.cx + Math.sin(sunAzRad) * Math.cos(sunElRad) * sunDist,
-        0.8 + Math.sin(sunElRad) * sunDist,
-        roomCenterState.cz + Math.cos(sunAzRad) * Math.cos(sunElRad) * sunDist,
-      );
+      const sunAzDeg = vis.sunAzimuthDeg ?? 38;
+      const sunElDeg = vis.sunElevationDeg ?? 48;
+      const st = rigState.shadowTargetState;
+      if (
+        sunAzDeg !== prevSunAz ||
+        sunElDeg !== prevSunEl ||
+        st.cx !== prevStCx ||
+        st.cy !== prevStCy ||
+        st.cz !== prevStCz ||
+        st.halfSpan !== prevStHalfSpan
+      ) {
+        prevSunAz = sunAzDeg;
+        prevSunEl = sunElDeg;
+        prevStCx = st.cx;
+        prevStCy = st.cy;
+        prevStCz = st.cz;
+        prevStHalfSpan = st.halfSpan;
+
+        const sunAzRad = THREE.MathUtils.degToRad(sunAzDeg);
+        const sunElRad = THREE.MathUtils.degToRad(sunElDeg);
+        const sunDist = Math.max(5.5, st.halfSpan * 2.4 + 2.5);
+        keyLight.target.position.set(st.cx, st.cy, st.cz);
+        keyLight.target.updateMatrixWorld();
+        keyLight.position.set(
+          st.cx + Math.sin(sunAzRad) * Math.cos(sunElRad) * sunDist,
+          st.cy + Math.sin(sunElRad) * sunDist,
+          st.cz + Math.cos(sunAzRad) * Math.cos(sunElRad) * sunDist,
+        );
+        const targetNear = Math.max(0.5, sunDist - st.halfSpan * 1.85);
+        const targetFar = sunDist + st.halfSpan * 2.05;
+        if (
+          Math.abs(keyLight.shadow.camera.near - targetNear) > 0.08 ||
+          Math.abs(keyLight.shadow.camera.far - targetFar) > 0.08
+        ) {
+          keyLight.shadow.camera.near = targetNear;
+          keyLight.shadow.camera.far = targetFar;
+          keyLight.shadow.camera.updateProjectionMatrix();
+        }
+        renderer.shadowMap.needsUpdate = true;
+      }
       keyLight.intensity = visState.keyIntensity;
       keyLight.color.copy(sunColor);
 
       centerSpot.intensity = visState.centerSpotIntensity;
+      centerSpot.shadow.intensity = visState.centerShadowIntensity;
       centerSpot.color.copy(kelvinColor);
 
       if (vis.rakingAzimuthDeg !== undefined) {
@@ -371,17 +429,23 @@ export function createViewportLightingLoop({
       }
 
       // Furniture LED Backlight linear RectAreaLights (GPU) / downward SpotLights (software GL)
-      const litModules = propsRef.current.modules.filter((m) => m.visible && m.hasBacklight);
+      litModulesBuf.length = 0;
+      const allMods = propsRef.current.modules;
+      for (let i = 0; i < allMods.length; i++) {
+        if (allMods[i].visible && allMods[i].hasBacklight) litModulesBuf.push(allMods[i]);
+      }
+      const litModules = litModulesBuf;
       const blActive = visState.backlightIntensity > 0.01 && curRenderMode !== 'wireframe';
+      const blLevel = Math.max(0, visState.backlightIntensity) * 1.25;
       const ledDensity = vis.backlightDensity ?? 120;
       const ledVoltage = vis.backlightVoltage ?? 24;
       const fluxMult = getLedFluxMultiplier(ledDensity, ledVoltage);
       const spreadVal = vis.backlightSpread ?? 1.1;
       const rectIntensity = blActive
-        ? Math.pow(Math.max(0, visState.backlightIntensity), 1.2) * 2.1 * fluxMult
+        ? Math.pow(blLevel, 1.15) * 2.1 * fluxMult
         : 0;
       const spotIntensity = blActive
-        ? Math.pow(Math.max(0, visState.backlightIntensity), 1.2) * 1.15 * fluxMult
+        ? Math.pow(blLevel, 1.15) * 1.15 * fluxMult
         : 0;
 
       for (let i = 0; i < pooledBacklightRects.length; i++) {
@@ -444,33 +508,37 @@ export function createViewportLightingLoop({
       }
 
       const desiredLedKey = `${ledDensity}_${ledVoltage}`;
-      modulesGroup.traverse((obj) => {
-        if (obj.userData?.isBacklightStrip && (obj as THREE.Mesh).isMesh) {
-          const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          if (obj.userData.ledDensityKey !== desiredLedKey) {
-            const nextTex = getLedStripTexture(ledDensity, ledVoltage);
-            mat.map = nextTex;
-            mat.emissiveMap = nextTex;
-            mat.needsUpdate = true;
-            obj.userData.ledDensityKey = desiredLedKey;
-          }
-          mat.emissive.copy(backlightColor);
-          mat.emissiveIntensity = blActive
-            ? 0.18 + Math.pow(Math.max(0, visState.backlightIntensity), 0.9) * 0.72 * (0.7 + 0.3 * fluxMult)
-            : 0.02;
+      for (let i = 0; i < rigState.backlightStripMats.length; i++) {
+        const { obj, mat } = rigState.backlightStripMats[i];
+        if (obj.userData.ledDensityKey !== desiredLedKey) {
+          const nextTex = getLedStripTexture(ledDensity, ledVoltage);
+          mat.map = nextTex;
+          mat.emissiveMap = nextTex;
+          mat.needsUpdate = true;
+          obj.userData.ledDensityKey = desiredLedKey;
         }
-      });
+        mat.emissive.copy(backlightColor);
+        mat.emissiveIntensity = blActive
+          ? 0.18 + Math.pow(Math.max(0, visState.backlightIntensity), 0.9) * 0.72 * (0.7 + 0.3 * fluxMult)
+          : 0.02;
+      }
 
-      // Window Daylight Influence based on installed window positions, openings & inward normals
-      const activeWindows = propsRef.current.roomFeatures.filter(
-        (f) => f.kind === 'window' && f.visible,
-      );
+      // Soft shadowless Window Daylight flow based on installed window openings & inward normals
+      activeWindowsBuf.length = 0;
+      const allFeats = propsRef.current.roomFeatures;
+      for (let i = 0; i < allFeats.length; i++) {
+        if (allFeats[i].kind === 'window' && allFeats[i].visible) {
+          activeWindowsBuf.push(allFeats[i]);
+        }
+      }
+      const activeWindows = activeWindowsBuf;
       const winActive = visState.windowIntensity > 0.01 && curRenderMode !== 'wireframe';
       const clampedWinIntensity = Math.min(1.0, Math.max(0, visState.windowIntensity));
       for (let i = 0; i < pooledWindowSpots.length; i++) {
         const sp = pooledWindowSpots[i];
         const fill = pooledWindowFills[i];
         const winFeat = winActive ? activeWindows[i] : undefined;
+        sp.castShadow = false;
         if (winFeat) {
           const rotRad = THREE.MathUtils.degToRad(winFeat.rotationY);
           const nx = Math.sin(rotRad);
@@ -478,34 +546,27 @@ export function createViewportLightingLoop({
           const wx = winFeat.x * MM_TO_M;
           const wy = (winFeat.y + winFeat.h * 0.55) * MM_TO_M;
           const wz = winFeat.z * MM_TO_M;
-          sp.position.set(wx - nx * 0.72, wy + 0.36, wz - nz * 0.72);
-          sp.target.position.set(wx + nx * 2.6, Math.max(0.12, wy - 0.92), wz + nz * 2.6);
+          sp.position.set(wx - nx * 0.65, wy + 0.3, wz - nz * 0.65);
+          sp.target.position.set(wx + nx * 2.6, Math.max(0.15, wy - 0.85), wz + nz * 2.6);
           sp.target.updateMatrixWorld();
-          sp.distance = Math.max(8.5, roomCenterState.maxSpan * 1.65);
-          sp.angle = Math.min(Math.PI * 0.34, 0.54 + winFeat.w * MM_TO_M * 0.12);
-          sp.penumbra = 0.72;
-          sp.decay = 0.9;
+          sp.distance = Math.max(8.0, roomCenterState.maxSpan * 1.55);
+          sp.angle = Math.min(Math.PI * 0.36, 0.58 + winFeat.w * MM_TO_M * 0.12);
+          sp.penumbra = 0.92;
+          sp.decay = 1.05;
           sp.color.copy(windowColor);
-          sp.intensity = clampedWinIntensity * 26;
-          sp.castShadow = i === 0 && wantShadows;
-          if (i === 0) {
-            sp.shadow.camera.near = 0.6;
-            sp.shadow.camera.far = sp.distance;
-            sp.shadow.camera.updateProjectionMatrix();
-          }
+          sp.intensity = clampedWinIntensity * 16;
           sp.visible = true;
 
           if (fill) {
             fill.position.set(wx + nx * 0.34, wy, wz + nz * 0.34);
             fill.color.copy(windowColor);
-            fill.distance = Math.max(4.5, roomCenterState.maxSpan * 1.15);
-            fill.decay = 1.15;
-            fill.intensity = clampedWinIntensity * 1.15;
+            fill.distance = Math.max(4.2, roomCenterState.maxSpan * 1.05);
+            fill.decay = 1.25;
+            fill.intensity = clampedWinIntensity * 0.85;
             fill.visible = true;
           }
         } else {
           sp.intensity = 0;
-          sp.castShadow = false;
           sp.visible = false;
           if (fill) {
             fill.intensity = 0;
@@ -513,15 +574,13 @@ export function createViewportLightingLoop({
           }
         }
       }
-      featuresGroup.traverse((obj) => {
-        if (obj.userData?.isWindowGlass && (obj as THREE.Mesh).isMesh) {
-          const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          mat.emissive.copy(windowColor);
-          mat.emissiveIntensity = winActive
-            ? Math.min(1.65, 0.24 + visState.windowIntensity * 0.56)
-            : 0.04;
-        }
-      });
+      for (let i = 0; i < rigState.windowGlassMats.length; i++) {
+        const mat = rigState.windowGlassMats[i];
+        mat.emissive.copy(windowColor);
+        mat.emissiveIntensity = winActive
+          ? Math.min(1.65, 0.24 + visState.windowIntensity * 0.56)
+          : 0.04;
+      }
 
       // Toggle physical ceiling fixtures cleanly (hidden in wireframe and top-down CAD plan)
       const showFixtures =
@@ -546,6 +605,7 @@ export function createViewportLightingLoop({
       if (
         !isSoftwareGl &&
         (Math.abs(visState.centerSpotIntensity - targetCenterSpot) > 0.08 ||
+          Math.abs(visState.centerShadowIntensity - targetCenterShadowIntensity) > 0.01 ||
           Math.abs(visState.rakingIntensity - targetRaking) > 0.02 ||
           Math.abs(visState.backlightIntensity - targetBacklight) > 0.01 ||
           Math.abs(visState.windowIntensity - targetWindowLight) > 0.01 ||
@@ -655,6 +715,7 @@ export function createViewportLightingLoop({
         } else {
           eng.swapAnim = null;
         }
+        renderer.shadowMap.needsUpdate = true;
       }
 
       if (
@@ -695,7 +756,9 @@ export function createViewportLightingLoop({
       const nowPerf = performance.now();
       const isScenario2Running = eng.kitchenScenario2Director?.tick(nowPerf) ?? false;
       const isJsonScenarioRunning = eng.jsonScenarioDirector?.tick(nowPerf) ?? false;
-      if (stepAssemblyTick(dt, nowPerf) || isScenario2Running || isJsonScenarioRunning) {
+      const isAssemblyRunning = stepAssemblyTick(dt, nowPerf);
+      if (isAssemblyRunning || isScenario2Running || isJsonScenarioRunning) {
+        renderer.shadowMap.needsUpdate = true;
         renderDirty = true;
       }
 

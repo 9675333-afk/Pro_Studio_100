@@ -179,8 +179,11 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         const eng = engineRef.current;
         if (!eng) return;
         const now = performance.now();
-        eng.jsonScenarioDirector?.tick(now);
-        eng.stepAssemblyTick(0.033, now);
+        const sDir = eng.jsonScenarioDirector?.tick(now) ?? false;
+        const sAsm = eng.stepAssemblyTick(0.033, now);
+        if (sDir || sAsm) {
+          eng.renderer.shadowMap.needsUpdate = true;
+        }
         eng.controls.update();
         if (eng.camOrbit.active && Math.abs(eng.camOrbit.curRollDeg) > 0.05) {
           eng.activeCam.rotateZ(THREE.MathUtils.degToRad(eng.camOrbit.curRollDeg));
@@ -552,6 +555,8 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -581,7 +586,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
         propsRef.current.visualizationSettings?.envIntensity ??
         DEFAULT_VISUALIZATION_SETTINGS.envIntensity;
 
-      const hemiLight = new THREE.HemisphereLight(0xf1f5ff, 0xded6cc, 0.22);
+      const hemiLight = new THREE.HemisphereLight(0xf1f5ff, 0x7d8491, 0.28);
       hemiLight.position.set(2, 8, 2);
       scene.add(hemiLight);
 
@@ -590,30 +595,26 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       keyLight.castShadow = !isSoftwareGl;
       keyLight.shadow.mapSize.set(2048, 2048);
       keyLight.shadow.camera.near = 0.5;
-      keyLight.shadow.camera.far = 26;
-      keyLight.shadow.bias = -0.00055;
-      keyLight.shadow.normalBias = 0.03;
+      keyLight.shadow.camera.far = 22;
+      keyLight.shadow.bias = -0.00022;
+      keyLight.shadow.normalBias = 0.0045;
       scene.add(keyLight, keyLight.target);
 
       const centerSpot = new THREE.SpotLight(0xfff1e0, 14, 14, Math.PI / 3.2, 0.55, 1.15);
       centerSpot.position.set(0.4, 2.55, 1.5);
       centerSpot.target.position.set(0, 0.9, 0.5);
       centerSpot.castShadow = !isSoftwareGl;
-      centerSpot.shadow.mapSize.set(2048, 2048);
+      centerSpot.shadow.mapSize.set(512, 512);
       centerSpot.shadow.camera.near = 0.5;
       centerSpot.shadow.camera.far = 14;
-      centerSpot.shadow.bias = -0.0005;
-      centerSpot.shadow.normalBias = 0.025;
+      centerSpot.shadow.bias = -0.0003;
+      centerSpot.shadow.normalBias = 0.006;
+      centerSpot.shadow.radius = 1.6;
       scene.add(centerSpot, centerSpot.target);
 
       const rakingLight = new THREE.DirectionalLight(0xfff1e0, 0.28);
       rakingLight.position.set(4.5, 1.5, 0.8);
-      rakingLight.castShadow = !isSoftwareGl;
-      rakingLight.shadow.mapSize.set(2048, 2048);
-      rakingLight.shadow.camera.near = 0.5;
-      rakingLight.shadow.camera.far = 24;
-      rakingLight.shadow.bias = -0.0006;
-      rakingLight.shadow.normalBias = 0.032;
+      rakingLight.castShadow = false;
       scene.add(rakingLight, rakingLight.target);
 
       const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.18);
@@ -641,18 +642,9 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       scene.add(backlightLightsGroup);
 
       const windowLightsGroup = new THREE.Group();
-      const pooledWindowSpots: THREE.SpotLight[] = Array.from({ length: 4 }, (_, idx) => {
-        const sp = new THREE.SpotLight(0xeef6ff, 0, 11, Math.PI / 3.4, 0.72, 0.9);
-        if (idx === 0 && !isSoftwareGl) {
-          sp.castShadow = true;
-          sp.shadow.mapSize.set(2048, 2048);
-          sp.shadow.camera.near = 0.6;
-          sp.shadow.camera.far = 14;
-          sp.shadow.bias = -0.00065;
-          sp.shadow.normalBias = 0.035;
-        } else {
-          sp.castShadow = false;
-        }
+      const pooledWindowSpots: THREE.SpotLight[] = Array.from({ length: 4 }, () => {
+        const sp = new THREE.SpotLight(0xeef6ff, 0, 11, Math.PI / 3.0, 0.92, 1.05);
+        sp.castShadow = false;
         sp.visible = false;
         windowLightsGroup.add(sp, sp.target);
         return sp;
@@ -869,9 +861,10 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
       requestRenderRef = requestRender;
 
       const rebuildRoom = () => {
-        const { room, roomFeatures, showGrid } = propsRef.current;
+        const { room, modules, roomFeatures, showGrid } = propsRef.current;
         buildRoomAndLuminaires({
           room,
+          modules,
           roomFeatures,
           showGrid,
           maxAnisotropy,
@@ -886,11 +879,13 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           rigState,
           requestRender,
         });
+        renderer.shadowMap.needsUpdate = true;
       };
 
       const syncEntities = () => {
-        const { modules, roomFeatures, renderMode } = propsRef.current;
+        const { room, modules, roomFeatures, renderMode } = propsRef.current;
         syncSceneEntities({
+          room,
           modules,
           roomFeatures,
           renderMode,
@@ -899,10 +894,14 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           featuresGroup,
           moduleMeshes,
           featureMeshes,
+          keyLight,
+          rakingLight,
+          rigState,
           engine: engineRef.current,
           activeAssemblyModuleId: getActiveAssemblyModuleId(),
           requestRender,
         });
+        renderer.shadowMap.needsUpdate = true;
       };
 
       const updateGizmoAndDims = () => {
@@ -970,6 +969,7 @@ export const SceneViewport = forwardRef<SceneViewportHandle, SceneViewportProps>
           localContourMat,
           requestRender,
         });
+        renderer.shadowMap.needsUpdate = true;
       };
 
       const applyCameraPreset = (mode: CameraViewMode, immediate = false) => {

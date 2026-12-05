@@ -292,7 +292,9 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -524,11 +526,11 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     centerSpot.position.set(0.45, 2.6, 1.55);
     centerSpot.target.position.set(0, 1.24, 0.72);
     centerSpot.castShadow = !isSoftwareGl;
-    centerSpot.shadow.mapSize.set(2048, 2048);
+    centerSpot.shadow.mapSize.set(1024, 1024);
     centerSpot.shadow.camera.near = 0.3;
     centerSpot.shadow.camera.far = 7;
     centerSpot.shadow.bias = -0.0002;
-    centerSpot.shadow.normalBias = 0.015;
+    centerSpot.shadow.normalBias = 0.0045;
     scene.add(centerSpot, centerSpot.target);
 
     // 2. Wall Gallery Wash SpotLights (illuminates wall samples + physical fixtures)
@@ -547,7 +549,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     rakingLight.position.set(3.2, 1.55, 0.95);
     rakingLight.target.position.set(0, 1.24, 0.72);
     rakingLight.castShadow = !isSoftwareGl;
-    rakingLight.shadow.mapSize.set(2048, 2048);
+    rakingLight.shadow.mapSize.set(1024, 1024);
     rakingLight.shadow.camera.left = -2.2;
     rakingLight.shadow.camera.right = 2.2;
     rakingLight.shadow.camera.top = 2.2;
@@ -555,7 +557,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     rakingLight.shadow.camera.near = 0.5;
     rakingLight.shadow.camera.far = 9;
     rakingLight.shadow.bias = -0.00025;
-    rakingLight.shadow.normalBias = 0.015;
+    rakingLight.shadow.normalBias = 0.0045;
     scene.add(rakingLight, rakingLight.target);
 
     // 4. Subtle Cool Rim Backlight (separates silhouette from wall/darkness)
@@ -892,7 +894,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
 
       // 1. Update target lighting parameters based on Luminaire Type + Intensity + Kelvin
       const mode = luminaireRef.current;
-      const mult = intensityRef.current;
+      const mult = Math.min(1, intensityRef.current) * 1.15;
       const kelvinColor = kelvinToColor(kelvinRef.current, _tmpColorA);
 
       let targetBgHex = 0x1a202c;
@@ -1063,7 +1065,11 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
           Math.abs(entry.group.rotation.y - targetRotY);
         if (posDelta > 0.0015 || rotDelta > 0.0015 || Math.abs(nextScale - targetScale) > 0.001) {
           needsMoreFrames = true;
+          renderer.shadowMap.needsUpdate = true;
         }
+      }
+      if (isDraggingCenterFacade || autoRotateRef.current) {
+        renderer.shadowMap.needsUpdate = true;
       }
 
       // 4. Optional smooth camera reset
@@ -1307,22 +1313,22 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
                   Яркость светильников
                 </span>
                 <span className="font-mono text-[11px] font-bold text-teal-300 bg-slate-800 px-2 py-0.5 rounded">
-                  {Math.round(lightIntensity * 100)}%
+                  {Math.round(Math.min(1, lightIntensity) * 100)}%
                 </span>
               </div>
               <input
                 type="range"
-                min="0.2"
-                max="2.5"
+                min="0.1"
+                max="1"
                 step="0.05"
-                value={lightIntensity}
+                value={Math.min(1, lightIntensity)}
                 onChange={(e) => setLightIntensity(parseFloat(e.target.value))}
                 className="mt-2 w-full accent-teal-400 cursor-pointer"
               />
               <div className="flex justify-between text-[10px] text-slate-500 mt-0.5 font-mono">
-                <span>20%</span>
-                <span>125%</span>
-                <span>250%</span>
+                <span>10%</span>
+                <span>55%</span>
+                <span>100%</span>
               </div>
             </div>
 

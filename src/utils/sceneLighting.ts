@@ -105,14 +105,14 @@ export function getLedFluxMultiplier(
 
 export const DEFAULT_VISUALIZATION_SETTINGS: SceneVisualizationSettings = {
   luminaireType: 'track-spots',
-  lightIntensity: 0.9,
+  lightIntensity: 0.78,
   colorTempK: 4200,
   envIntensity: 0.28,
   exposure: 0.9,
   shadowsEnabled: true,
   showCeilingFixtures: true,
   backlightEnabled: true,
-  backlightIntensity: 0.85,
+  backlightIntensity: 0.75,
   backlightColorTempK: 3500,
   backlightSpread: 1.1,
   backlightDensity: 120,
@@ -120,7 +120,7 @@ export const DEFAULT_VISUALIZATION_SETTINGS: SceneVisualizationSettings = {
   windowLightEnabled: true,
   windowLightIntensity: 0.75,
   windowLightTempK: 5600,
-  sunIntensity: 1.45,
+  sunIntensity: 0.7,
   sunAzimuthDeg: 38,
   sunElevationDeg: 44,
   shadowSoftness: 1.2,
@@ -158,14 +158,14 @@ export function mergeVisualizationSettings(
 
   return {
     luminaireType,
-    lightIntensity: clamp(saved.lightIntensity, DEFAULT_VISUALIZATION_SETTINGS.lightIntensity, 0.2, 2.5),
+    lightIntensity: clamp(saved.lightIntensity, DEFAULT_VISUALIZATION_SETTINGS.lightIntensity, 0.1, 1.0),
     colorTempK: Math.round(clamp(saved.colorTempK, DEFAULT_VISUALIZATION_SETTINGS.colorTempK, 2200, 7500)),
-    envIntensity: clamp(saved.envIntensity, DEFAULT_VISUALIZATION_SETTINGS.envIntensity, 0, 1.5),
-    exposure: clamp(saved.exposure, DEFAULT_VISUALIZATION_SETTINGS.exposure, 0.65, 1.6),
+    envIntensity: clamp(saved.envIntensity, DEFAULT_VISUALIZATION_SETTINGS.envIntensity, 0, 1.0),
+    exposure: clamp(saved.exposure, DEFAULT_VISUALIZATION_SETTINGS.exposure, 0.65, 1.15),
     shadowsEnabled: bool(saved.shadowsEnabled, DEFAULT_VISUALIZATION_SETTINGS.shadowsEnabled),
     showCeilingFixtures: bool(saved.showCeilingFixtures, DEFAULT_VISUALIZATION_SETTINGS.showCeilingFixtures),
     backlightEnabled: bool(saved.backlightEnabled, DEFAULT_VISUALIZATION_SETTINGS.backlightEnabled),
-    backlightIntensity: clamp(saved.backlightIntensity, DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity, 0, 2.5),
+    backlightIntensity: clamp(saved.backlightIntensity, DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity, 0, 1.0),
     backlightColorTempK: Math.round(
       clamp(saved.backlightColorTempK, DEFAULT_VISUALIZATION_SETTINGS.backlightColorTempK, 2200, 7500),
     ),
@@ -182,7 +182,7 @@ export function mergeVisualizationSettings(
     windowLightTempK: Math.round(
       clamp(saved.windowLightTempK, DEFAULT_VISUALIZATION_SETTINGS.windowLightTempK, 2700, 7500),
     ),
-    sunIntensity: clamp(saved.sunIntensity, DEFAULT_VISUALIZATION_SETTINGS.sunIntensity, 0, 3.8),
+    sunIntensity: clamp(saved.sunIntensity, DEFAULT_VISUALIZATION_SETTINGS.sunIntensity, 0, 1.0),
     sunAzimuthDeg: Math.round(clamp(saved.sunAzimuthDeg, DEFAULT_VISUALIZATION_SETTINGS.sunAzimuthDeg, 0, 360)),
     sunElevationDeg: Math.round(
       clamp(saved.sunElevationDeg, DEFAULT_VISUALIZATION_SETTINGS.sunElevationDeg, 5, 85),
