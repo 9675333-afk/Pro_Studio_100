@@ -1,24 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 export interface RadialCommandItem {
   id: string;
   label: string;
   sub?: string;
 }
-
-export const UNIFIED_RADIAL_COMMANDS: RadialCommandItem[] = [
-  { id: 'dim:linear', label: 'Линейный', sub: '3 шага' },
-  { id: 'dim:reverse', label: 'Наоборот', sub: 'от линии' },
-  { id: 'dim:chain', label: 'Цепной', sub: 'ряд' },
-  { id: 'dim:baseline', label: 'От базы', sub: 'ГОСТ' },
-  { id: 'dim:radial', label: 'Радиус R', sub: 'дуга' },
-  { id: 'dim:diameter', label: 'Диаметр Ø', sub: 'сечение' },
-  { id: 'dim:rapid-overall', label: 'Габарит', sub: 'быстро' },
-  { id: 'dim:rapid-interior', label: 'Наполн.', sub: 'внутри' },
-  { id: 'sec:local', label: 'Сечение', sub: 'местное' },
-  { id: 'sec:plane', label: 'Разрез', sub: 'плоскость' },
-  { id: 'sec:settings', label: 'Меню', sub: 'настройки' },
-];
 
 interface RadialPieMenuProps {
   x: number;
@@ -38,6 +24,31 @@ export const RadialPieMenu: React.FC<RadialPieMenuProps> = ({
   onClose,
 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (
+        e.key === 'Escape' ||
+        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyQ' || key === 'q' || key === 'й'))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
   const size = items.length > 9 ? 284 : 236;
   const cx = size * 0.5;
   const cy = size * 0.5;

@@ -1,25 +1,42 @@
+import { ModuleHardwareCounts } from '../data/hardwareCatalog';
 import { MATERIAL_MAP } from '../data/materials';
-import { BOMResult, CostCategorySummary, PartRow, PriceConfig, SceneModule } from '../types/furniture';
-import { buildProjectAssemblySpecs } from './partSpecBuilder';
+import {
+  BOMResult,
+  CostCategorySummary,
+  EstimateGap,
+  PartRow,
+  PriceConfig,
+  SceneModule,
+} from '../types/furniture';
+import { buildProjectAssemblySpecs, ModuleAssemblySpec } from './partSpecBuilder';
 
 /**
- * Смета и ведомость раскроя: читает уже рассчитанный Единый список деталей и фурнитуры,
- * ничего не пересчитывая заново по габаритам шкафов.
+ * Смета и ведомость раскроя из уже рассчитанных спецификаций (без повторного прохода по шкафам).
  */
-export function calculateBOM(modules: SceneModule[], priceConfig: PriceConfig): BOMResult {
-  const visibleModules = modules.filter((m) => m.visible);
-  const { moduleSpecs, totalHardwareCounts } = buildProjectAssemblySpecs(
-    visibleModules,
-    priceConfig,
-  );
-
+export function calculateBOMFromSpecs(
+  moduleSpecs: ModuleAssemblySpec[],
+  priceConfig: PriceConfig,
+  precomputedHardware?: ModuleHardwareCounts,
+): BOMResult {
   const parts: PartRow[] = [];
   const materialAreaById: Record<string, number> = {};
   let hdfArea = 0;
   let totalEdge04 = 0;
   let totalEdge20 = 0;
 
+  const hardwareCounts: ModuleHardwareCounts = precomputedHardware
+    ? { ...precomputedHardware }
+    : { hinges: 0, runners: 0, handles: 0, legs: 0, rods: 0, sinks: 0 };
+
   for (const spec of moduleSpecs) {
+    if (!precomputedHardware && spec.hardwareCounts) {
+      hardwareCounts.hinges += spec.hardwareCounts.hinges;
+      hardwareCounts.runners += spec.hardwareCounts.runners;
+      hardwareCounts.handles += spec.hardwareCounts.handles;
+      hardwareCounts.legs += spec.hardwareCounts.legs;
+      hardwareCounts.rods += spec.hardwareCounts.rods;
+      hardwareCounts.sinks += spec.hardwareCounts.sinks;
+    }
     for (const row of spec.allRows) {
       parts.push({
         moduleId: row.moduleId,
@@ -47,26 +64,102 @@ export function calculateBOM(modules: SceneModule[], priceConfig: PriceConfig): 
     }
   }
 
-  // Расчёт стоимости по готовым площадям, кромкам и фурнитуре
+  // Расчёт стоимости по готовым площадям, кромкам и фурнитуре + фиксация пробелов прайса (EstimateGap)
+  const priceGaps: EstimateGap[] = [];
   const wasteFactor = 1 + (priceConfig.wastePercent || 0) / 100;
   let sheetMaterialCost = 0;
   let totalAreaSqm = 0;
 
   for (const [matId, area] of Object.entries(materialAreaById)) {
     totalAreaSqm += area;
-    const unitPrice =
-      priceConfig.materialPrices[matId] ?? MATERIAL_MAP[matId]?.defaultPricePerSqm ?? 1800;
+    const configuredPrice = priceConfig.materialPrices[matId];
+    const catalogPrice = MATERIAL_MAP[matId]?.defaultPricePerSqm;
+    const matLabel = MATERIAL_MAP[matId]?.name ?? matId;
+
+    let unitPrice: number;
+    if (configuredPrice !== undefined) {
+      unitPrice = configuredPrice;
+      if (unitPrice <= 0) {
+        priceGaps.push({
+          kind: 'material',
+          itemId: matId,
+          label: matLabel,
+          reason: 'zero-price',
+        });
+      }
+    } else if (catalogPrice !== undefined) {
+      unitPrice = catalogPrice;
+      if (unitPrice <= 0) {
+        priceGaps.push({
+          kind: 'material',
+          itemId: matId,
+          label: matLabel,
+          reason: 'zero-price',
+        });
+      }
+    } else {
+      unitPrice = 1800;
+      priceGaps.push({
+        kind: 'material',
+        itemId: matId,
+        label: matLabel,
+        reason: 'missing-price',
+      });
+    }
     sheetMaterialCost += area * wasteFactor * unitPrice;
   }
 
+  if (hdfArea > 0 && priceConfig.hdfPricePerSqm <= 0) {
+    priceGaps.push({
+      kind: 'hdf',
+      itemId: 'hdf-4mm',
+      label: 'ХДФ 4 мм (задние стенки)',
+      reason: 'zero-price',
+    });
+  }
   const hdfCost = hdfArea * wasteFactor * priceConfig.hdfPricePerSqm;
   totalAreaSqm += hdfArea;
   const materialsCost = sheetMaterialCost + hdfCost;
 
+  if (totalEdge04 > 0 && priceConfig.edge04PerM <= 0) {
+    priceGaps.push({
+      kind: 'edge',
+      itemId: 'edge04',
+      label: 'Кромка ПВХ 0.4 мм',
+      reason: 'zero-price',
+    });
+  }
+  if (totalEdge20 > 0 && priceConfig.edge20PerM <= 0) {
+    priceGaps.push({
+      kind: 'edge',
+      itemId: 'edge20',
+      label: 'Кромка ПВХ 2.0 мм',
+      reason: 'zero-price',
+    });
+  }
   const edgeCost = totalEdge04 * priceConfig.edge04PerM + totalEdge20 * priceConfig.edge20PerM;
   const totalEdgeM = totalEdge04 + totalEdge20;
 
-  const { hinges, runners, handles, legs, rods, sinks } = totalHardwareCounts;
+  const { hinges, runners, handles, legs, rods, sinks } = hardwareCounts;
+  const hwChecks: Array<[string, string, number, number]> = [
+    ['hinge', 'Петля мебельная', hinges, priceConfig.hingePrice],
+    ['runner', 'Направляющие ящика', runners, priceConfig.runnerPrice],
+    ['handle', 'Ручка мебельная', handles, priceConfig.handlePrice],
+    ['leg', 'Опора регулируемая', legs, priceConfig.legPrice],
+    ['rod', 'Штанга для одежды', rods, priceConfig.rodPrice],
+    ['sink', 'Мойка со смесителем', sinks, priceConfig.sinkPrice],
+  ];
+  for (const [id, label, count, price] of hwChecks) {
+    if (count > 0 && price <= 0) {
+      priceGaps.push({
+        kind: 'hardware',
+        itemId: id,
+        label,
+        reason: 'zero-price',
+      });
+    }
+  }
+
   const hardwareCost =
     hinges * priceConfig.hingePrice +
     runners * priceConfig.runnerPrice +
@@ -121,7 +214,21 @@ export function calculateBOM(modules: SceneModule[], priceConfig: PriceConfig): 
     totalAreaSqm,
     totalEdgeM,
     hardwareCounts: { hinges, runners, handles, legs, rods, sinks },
+    priceGaps,
   };
+}
+
+/**
+ * Смета и ведомость раскроя: читает уже рассчитанный Единый список деталей и фурнитуры,
+ * ничего не пересчитывая заново по габаритам шкафов.
+ */
+export function calculateBOM(modules: SceneModule[], priceConfig: PriceConfig): BOMResult {
+  const visibleModules = modules.filter((m) => m.visible);
+  const { moduleSpecs, totalHardwareCounts } = buildProjectAssemblySpecs(
+    visibleModules,
+    priceConfig,
+  );
+  return calculateBOMFromSpecs(moduleSpecs, priceConfig, totalHardwareCounts);
 }
 
 export function formatCurrency(amount: number): string {

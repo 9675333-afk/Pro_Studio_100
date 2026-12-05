@@ -44,7 +44,7 @@ import {
   MillingPreviewModal,
   getMillingThumbnails,
 } from './MillingPreviewModal';
-import { getModuleThumbnails } from './ModulePreviewModal';
+import { getModuleThumbnails } from '../three/moduleThumbnails';
 
 interface RightSidebarProps {
   selectedId: string | null;

@@ -3,15 +3,6 @@ import { RadialCommandItem } from '../components/drawing/RadialPieMenu';
 
 export interface UnifiedDimToolDef {
   id: DimToolMode;
-  drawingToolId:
-    | 'dim-linear'
-    | 'dim-reverse'
-    | 'dim-chain'
-    | 'dim-baseline'
-    | 'dim-radial'
-    | 'dim-diameter'
-    | 'dim-rapid-overall'
-    | 'dim-rapid-interior';
   label: string;
   short: string;
   sub: string;
@@ -23,7 +14,6 @@ export interface UnifiedDimToolDef {
 export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   {
     id: 'rapid-overall',
-    drawingToolId: 'dim-rapid-overall',
     label: 'Быстрый габарит модуля (клик по модулю и протяжка)',
     short: 'Габарит',
     sub: 'быстро',
@@ -33,7 +23,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'rapid-interior',
-    drawingToolId: 'dim-rapid-interior',
     label: 'Авто-наполнение (протяжка линии внутри модуля)',
     short: 'Наполнение',
     sub: 'авто',
@@ -43,7 +32,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'linear',
-    drawingToolId: 'dim-linear',
     label: 'Линейный размер (3 шага)',
     short: 'Линейный',
     sub: '3 шага',
@@ -53,7 +41,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'reverse',
-    drawingToolId: 'dim-reverse',
     label: 'Линейный наоборот (от линии к точкам)',
     short: 'Наоборот',
     sub: 'от линии',
@@ -63,7 +50,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'chain',
-    drawingToolId: 'dim-chain',
     label: 'Цепной размер (непрерывный ряд)',
     short: 'Цепной',
     sub: 'ряд',
@@ -73,7 +59,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'baseline',
-    drawingToolId: 'dim-baseline',
     label: 'Размер от общей базы (ГОСТ)',
     short: 'От базы',
     sub: 'ГОСТ',
@@ -83,7 +68,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'radial',
-    drawingToolId: 'dim-radial',
     label: 'Радиальный размер (R)',
     short: 'Радиус R',
     sub: 'радиус',
@@ -93,7 +77,6 @@ export const UNIFIED_DIM_TOOLS: UnifiedDimToolDef[] = [
   },
   {
     id: 'diameter',
-    drawingToolId: 'dim-diameter',
     label: 'Диаметральный размер (Ø)',
     short: 'Диаметр Ø',
     sub: 'диаметр',
@@ -109,15 +92,8 @@ export const UNIFIED_DIM_TOOL_MAP: Record<DimToolMode, UnifiedDimToolDef> =
     UnifiedDimToolDef
   >;
 
-export function dimToolModeToDrawingTool(
-  mode: DimToolMode,
-): UnifiedDimToolDef['drawingToolId'] {
-  return UNIFIED_DIM_TOOL_MAP[mode]?.drawingToolId ?? 'dim-linear';
-}
-
-export function drawingToolToDimToolMode(tool: string): DimToolMode | null {
-  const found = UNIFIED_DIM_TOOLS.find((t) => t.drawingToolId === tool);
-  return found ? found.id : null;
+export function isDimToolMode(tool: string): tool is DimToolMode {
+  return Object.prototype.hasOwnProperty.call(UNIFIED_DIM_TOOL_MAP, tool);
 }
 
 /**

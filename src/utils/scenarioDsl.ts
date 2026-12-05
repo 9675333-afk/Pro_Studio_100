@@ -83,7 +83,6 @@ const VALID_STAGE_GROUPS = new Set<ScenarioPartStageGroup>([
 const VALID_RENDER_MODES = new Set<RenderMode>([
   'wireframe',
   'sketch',
-  'hidden-line',
   'color',
   'color-contours',
   'textured',
@@ -753,7 +752,7 @@ function validateAndEstimateStep(
     }
 
     case 'set-render-mode': {
-      const mode = raw.mode as RenderMode;
+      const mode = (raw.mode === 'hidden-line' ? 'sketch' : raw.mode) as RenderMode;
       if (!VALID_RENDER_MODES.has(mode)) {
         errors.push(`Шаг ${indexPath} (set-render-mode): неизвестный режим "${String(raw.mode)}"`);
         return { step: null, estMs: 0, label: 'Режим 3D', warnings: stepWarnings };
@@ -767,7 +766,6 @@ function validateAndEstimateStep(
       const rmRu: Record<RenderMode, string> = {
         wireframe: 'Каркас',
         sketch: 'Эскиз',
-        'hidden-line': 'Скрытые линии',
         color: 'Цвета',
         'color-contours': 'Контуры',
         textured: 'Текстуры',
@@ -1493,7 +1491,7 @@ ${
 
 5) РАЗНЕСЁННЫЙ ВИД ("explode"), РЕЖИМЫ 3D ("set-render-mode"), ВИДИМОСТЬ ("visibility"):
 { "type": "explode", "target": { "role": "all" }, "factor": 1.0, "distanceMm": 240, "collapseAtEnd": true, "holdMs": 900, "durationMs": 3200, "sfx": "part-slide" }
-{ "type": "set-render-mode", "mode": "wireframe"|"sketch"|"hidden-line"|"color"|"color-contours"|"textured"|"translucent"|"realistic", "durationMs": 800 }
+{ "type": "set-render-mode", "mode": "wireframe"|"sketch"|"color"|"color-contours"|"textured"|"translucent"|"realistic", "durationMs": 800 }
 { "type": "visibility", "target": { "role": "with-facades" }, "visible": false, "stages": ["facade","handles"], "staggerMs": 95, "durationMs": 900 }
 
 6) ФАСАДЫ, МАТЕРИАЛЫ, СБОРКА, ТИТРЫ, ЗВУКИ, ПАРАЛЛЕЛЬНОСТЬ:

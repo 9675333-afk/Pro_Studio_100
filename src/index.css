@@ -42,6 +42,17 @@
 }
 
 @media print {
+  @page {
+    margin: 0;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
   body * {
     visibility: hidden !important;
   }
@@ -56,16 +67,25 @@
     inset: 0 !important;
     width: 100vw !important;
     height: 100vh !important;
+    max-width: none !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
+    transform: none !important;
     box-shadow: none !important;
     border: none !important;
     background: #ffffff !important;
+  }
+  .drawing-print-sheet > svg {
+    width: 100% !important;
+    height: 100% !important;
+    display: block !important;
   }
   .drawing-print-album {
     position: fixed !important;
     inset: 0 !important;
     width: 100vw !important;
+    transform: none !important;
     background: #ffffff !important;
   }
   .drawing-album-page {

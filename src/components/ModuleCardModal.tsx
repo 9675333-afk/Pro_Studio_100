@@ -1,47 +1,35 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Box,
   Calculator,
-  ChevronDown,
-  ChevronRight,
   Copy,
   Eye,
   EyeOff,
   FileText,
-  Layers,
   Link2,
   Lock,
   Minus,
-  Pencil,
   Pin,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Sparkles,
-  Sun,
   Trash2,
   Unlock,
-  Wrench,
   X,
 } from 'lucide-react';
 import { MODULE_CATEGORY_LABELS } from '../data/catalog';
 import { FACADE_PROFILES } from '../data/facadeProfiles';
 import { MATERIAL_MAP, MATERIALS } from '../data/materials';
-import { buildFurnitureGroup } from '../three/furnitureBuilder';
 import {
   EdgeThicknessMm,
   ModuleEdgeConfig,
   ModuleTemplate,
   PriceConfig,
-  RenderMode,
   RoomConfig,
   SceneModule,
 } from '../types/furniture';
-import { calculateBOM, formatCurrency } from '../utils/costCalculator';
-import { AssemblyPartSpecRow, buildProjectAssemblySpecs } from '../utils/partSpecBuilder';
+import { calculateBOMFromSpecs, formatCurrency } from '../utils/costCalculator';
+import { buildProjectAssemblySpecs } from '../utils/partSpecBuilder';
 import { getRoomBounds } from '../utils/roomGeometry';
 import { StructuralBox } from '../utils/sectionMath';
 import {
@@ -59,144 +47,17 @@ import {
   loadRelevantOptionsByKind,
   saveRelevantOptionsByKind,
 } from '../utils/moduleNamingAndOptions';
-import { playDimensionRustleSound } from '../utils/soundFx';
+import { validateModuleConfig } from '../utils/moduleValidator';
 import { MathNumberInput } from './MathNumberInput';
 import { ResizeDirectionBar, ResizeDirectionSummary } from './ResizeDirectionControl';
+import { ModuleCardViewport3D } from './module-card/ModuleCardViewport3D';
+import { ModuleStructureTree } from './module-card/ModuleStructureTree';
+import {
+  CardPreviewRenderMode,
+  createDraftModuleFromTemplate,
+} from './module-card/moduleCardMath';
 
-export type CardPreviewRenderMode = 'wireframe' | 'textured' | 'sketch' | 'realistic';
-
-interface BoxBoundsMm {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  minZ: number;
-  maxZ: number;
-}
-
-interface ResizeAnimationState {
-  active: boolean;
-  startTime: number;
-  isGrowing: boolean;
-  oldBox: BoxBoundsMm;
-  newBox: BoxBoundsMm;
-  newW: number;
-  newH: number;
-  newD: number;
-  currentModBox: BoxBoundsMm;
-}
-
-const MM = 0.001;
-
-function easeInOutCubic(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
-}
-
-function easeOutCubic(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - c, 3);
-}
-
-function lerpBox(a: BoxBoundsMm, b: BoxBoundsMm, t: number): BoxBoundsMm {
-  return {
-    minX: a.minX + (b.minX - a.minX) * t,
-    maxX: a.maxX + (b.maxX - a.maxX) * t,
-    minY: a.minY + (b.minY - a.minY) * t,
-    maxY: a.maxY + (b.maxY - a.maxY) * t,
-    minZ: a.minZ + (b.minZ - a.minZ) * t,
-    maxZ: a.maxZ + (b.maxZ - a.maxZ) * t,
-  };
-}
-
-function computeAnchoredBoxes(
-  oldW: number,
-  oldH: number,
-  oldD: number,
-  newW: number,
-  newH: number,
-  newD: number,
-  dirs: ResizeDirections,
-): { oldBox: BoxBoundsMm; newBox: BoxBoundsMm } {
-  const oldBox: BoxBoundsMm = {
-    minX: -oldW * 0.5,
-    maxX: oldW * 0.5,
-    minY: 0,
-    maxY: oldH,
-    minZ: -oldD * 0.5,
-    maxZ: oldD * 0.5,
-  };
-
-  let minX = -newW * 0.5;
-  let maxX = newW * 0.5;
-  if (dirs.w === 'pos') {
-    minX = oldBox.minX;
-    maxX = minX + newW;
-  } else if (dirs.w === 'neg') {
-    maxX = oldBox.maxX;
-    minX = maxX - newW;
-  }
-
-  let minY = 0;
-  let maxY = newH;
-  if (dirs.h === 'pos') {
-    minY = oldBox.minY;
-    maxY = minY + newH;
-  } else if (dirs.h === 'neg') {
-    maxY = oldBox.maxY;
-    minY = maxY - newH;
-  } else {
-    const midY = (oldBox.minY + oldBox.maxY) * 0.5;
-    minY = midY - newH * 0.5;
-    maxY = midY + newH * 0.5;
-  }
-
-  let minZ = -newD * 0.5;
-  let maxZ = newD * 0.5;
-  if (dirs.d === 'pos') {
-    minZ = oldBox.minZ;
-    maxZ = minZ + newD;
-  } else if (dirs.d === 'neg') {
-    maxZ = oldBox.maxZ;
-    minZ = maxZ - newD;
-  }
-
-  return { oldBox, newBox: { minX, maxX, minY, maxY, minZ, maxZ } };
-}
-
-function createDraftModuleFromTemplate(tpl: ModuleTemplate): SceneModule {
-  return {
-    id: `preview_${tpl.id}`,
-    templateId: tpl.id,
-    name: tpl.name,
-    kind: tpl.kind,
-    x: 0,
-    y: tpl.defaultY,
-    z: 0,
-    w: tpl.defaultDims.w,
-    h: tpl.defaultDims.h,
-    d: tpl.defaultDims.d,
-    rotationY: 0,
-    thickness: 16,
-    frontStyle: tpl.defaultFrontStyle ?? 'profile-classic',
-    frontProfileId: 'fiesta-classic',
-    bodyMaterialId: tpl.defaultBodyMaterialId,
-    frontMaterialId: tpl.defaultFrontMaterialId,
-    topMaterialId: tpl.defaultTopMaterialId,
-    doorCount: tpl.doorCount,
-    drawerCount: tpl.drawerCount,
-    shelfCount: tpl.shelfCount,
-    hasCountertop: tpl.hasCountertop,
-    hasPlinth: tpl.hasPlinth,
-    hasRod: tpl.hasRod,
-    hasSink: tpl.hasSink,
-    hasOven: tpl.hasOven,
-    hasBacklight: tpl.defaultBacklight ?? false,
-    notes: '',
-    visible: true,
-    locked: false,
-  };
-}
+export type { CardPreviewRenderMode };
 
 interface ModuleCardModalProps {
   open: boolean;
@@ -222,38 +83,6 @@ interface ModuleCardModalProps {
   onClose: () => void;
 }
 
-const PREVIEW_MODE_OPTIONS: Array<{
-  id: CardPreviewRenderMode;
-  label: string;
-  title: string;
-  icon: React.ReactNode;
-}> = [
-  {
-    id: 'wireframe',
-    label: 'Каркас',
-    title: 'Каркас: видимые рёбра чёткие, скрытые приглушены и полупрозрачны',
-    icon: <Box className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'textured',
-    label: 'Текстуры + линии',
-    title: 'Текстуры материалов с контурными линиями',
-    icon: <Layers className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'sketch',
-    label: 'Без цвета + тени',
-    title: 'Без цвета и текстур с тенями и линиями рёбер',
-    icon: <Pencil className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'realistic',
-    label: 'Реализм',
-    title: 'Реалистичное освещение без контурных линий',
-    icon: <Sparkles className="h-3.5 w-3.5" />,
-  },
-];
-
 export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   open,
   module,
@@ -274,36 +103,6 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   materialRevision = 0,
   onClose,
 }) => {
-  const mountRef = useRef<HTMLDivElement>(null);
-  const sceneEngineRef = useRef<{
-    scene: THREE.Scene;
-    camera: THREE.PerspectiveCamera;
-    renderer: THREE.WebGLRenderer;
-    controls: OrbitControls;
-    amb: THREE.AmbientLight;
-    keyLight: THREE.DirectionalLight;
-    fillLight: THREE.DirectionalLight;
-    floorMesh: THREE.Mesh;
-    grid: THREE.GridHelper;
-    rootGroup: THREE.Group;
-    neighborGhostGroup: THREE.Group;
-    neighborFillMat: THREE.MeshBasicMaterial;
-    neighborEdgeMat: THREE.LineBasicMaterial;
-    updateNeighborClipPlanes: (box: BoxBoundsMm) => void;
-    highlightGroup: THREE.Group;
-    ghostGroup: THREE.Group;
-    ghostFillMat: THREE.MeshBasicMaterial;
-    ghostWireMat: THREE.LineBasicMaterial;
-    lastEntityId: string | null;
-    resetView: () => void;
-    requestRender: () => void;
-  } | null>(null);
-
-  const prevDimsRef = useRef<{ entityKey: string | null; w: number; h: number; d: number } | null>(
-    null,
-  );
-  const resizeAnimRef = useRef<ResizeAnimationState | null>(null);
-
   const isPlaced = Boolean(module);
   const [draftState, setDraftState] = useState<{ templateId: string; mod: SceneModule } | null>(
     () =>
@@ -315,8 +114,6 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   useEffect(() => {
     if (!open) {
       setDraftState(null);
-      resizeAnimRef.current = null;
-      prevDimsRef.current = null;
     }
   }, [open]);
 
@@ -333,18 +130,10 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   const [previewMode, setPreviewMode] = useState<CardPreviewRenderMode>('textured');
   const [rakingLight, setRakingLight] = useState(true);
   const [showNeighborGhosts, setShowNeighborGhosts] = useState(true);
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    carcass: true,
-    facade: true,
-    countertop: true,
-    hardware: true,
-  });
   const [selectedPartKey, setSelectedPartKey] = useState<string | null>(null);
   const [highlightedBoxes, setHighlightedBoxes] = useState<StructuralBox[]>([]);
   const [showCostDetails, setShowCostDetails] = useState(false);
   const [resizeDirs, setResizeDirs] = useState<ResizeDirections>(DEFAULT_RESIZE_DIRECTIONS);
-  const resizeDirsRef = useRef<ResizeDirections>(resizeDirs);
-  resizeDirsRef.current = resizeDirs;
 
   const [autoNameEnabled, setAutoNameEnabled] = useState(true);
   const [showUnusedOptions, setShowUnusedOptions] = useState(false);
@@ -359,8 +148,6 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     setHighlightedBoxes([]);
     setAutoNameEnabled(true);
     setShowUnusedOptions(false);
-    resizeAnimRef.current = null;
-    prevDimsRef.current = null;
   }, [entityKey]);
 
   const bounds = useMemo(() => getRoomBounds(room), [room]);
@@ -372,9 +159,14 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
   }, [activeMod, priceConfig]);
 
   const moduleBom = useMemo(() => {
+    if (!moduleSpec) return null;
+    return calculateBOMFromSpecs([moduleSpec], priceConfig);
+  }, [moduleSpec, priceConfig]);
+
+  const moduleValidation = useMemo(() => {
     if (!activeMod) return null;
-    return calculateBOM([{ ...activeMod, visible: true }], priceConfig);
-  }, [activeMod, priceConfig]);
+    return validateModuleConfig(activeMod);
+  }, [activeMod]);
 
   const supportsFacades = Boolean(
     activeMod &&
@@ -441,766 +233,6 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
       return updated;
     });
   };
-
-  // Initialize Three.js WebGL stage once per modal open
-  useEffect(() => {
-    if (!open || !mountRef.current) return;
-    const container = mountRef.current;
-    const width = container.clientWidth || 520;
-    const height = container.clientHeight || 440;
-
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        alpha: false,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      return;
-    }
-
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.localClippingEnabled = true;
-    renderer.domElement.dataset.recorderSource = 'modal-3d';
-    (renderer.domElement as unknown as { __pro100RenderNow?: () => void }).__pro100RenderNow = () => {
-      renderer.render(scene, camera);
-    };
-    container.appendChild(renderer.domElement);
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eef2f6');
-
-    const camera = new THREE.PerspectiveCamera(34, width / height, 0.05, 40);
-
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
-    scene.environmentIntensity = 0.55;
-    pmremGenerator.dispose();
-
-    const amb = new THREE.AmbientLight(0xffffff, 0.55);
-    scene.add(amb);
-
-    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.75);
-    keyLight.position.set(-2.4, 3.2, 1.8);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.bias = -0.0003;
-    scene.add(keyLight);
-
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.48);
-    fillLight.position.set(2.5, 1.2, 1.8);
-    scene.add(fillLight);
-
-    const floorGeo = new THREE.CircleGeometry(1.4, 48);
-    floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.92,
-      metalness: 0.0,
-    });
-    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.receiveShadow = true;
-    scene.add(floorMesh);
-
-    const grid = new THREE.GridHelper(2.4, 14, 0xcbd5e1, 0xdbe2ec);
-    scene.add(grid);
-
-    const rootGroup = new THREE.Group();
-    scene.add(rootGroup);
-
-    const neighborClipPlanes = [
-      new THREE.Plane(new THREE.Vector3(1, 0, 0), 1),
-      new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1),
-      new THREE.Plane(new THREE.Vector3(0, 1, 0), 1),
-      new THREE.Plane(new THREE.Vector3(0, -1, 0), 1),
-      new THREE.Plane(new THREE.Vector3(0, 0, 1), 1),
-      new THREE.Plane(new THREE.Vector3(0, 0, -1), 1),
-    ];
-    const updateNeighborClipPlanes = (box: BoxBoundsMm) => {
-      const marginXz = 320;
-      const marginTop = 300;
-      const marginBot = 120;
-      neighborClipPlanes[0].constant = -(box.minX - marginXz) * MM;
-      neighborClipPlanes[1].constant = (box.maxX + marginXz) * MM;
-      neighborClipPlanes[2].constant = -(box.minY - marginBot) * MM;
-      neighborClipPlanes[3].constant = (box.maxY + marginTop) * MM;
-      neighborClipPlanes[4].constant = -(box.minZ - marginXz) * MM;
-      neighborClipPlanes[5].constant = (box.maxZ + marginXz) * MM;
-    };
-    const neighborFillMat = new THREE.MeshBasicMaterial({
-      color: 0x64748b,
-      transparent: true,
-      opacity: 0.14,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      clippingPlanes: neighborClipPlanes,
-    });
-    const neighborEdgeMat = new THREE.LineBasicMaterial({
-      color: 0x475569,
-      transparent: true,
-      opacity: 0.44,
-      depthWrite: false,
-      clippingPlanes: neighborClipPlanes,
-    });
-    const neighborGhostGroup = new THREE.Group();
-    scene.add(neighborGhostGroup);
-
-    const highlightGroup = new THREE.Group();
-    scene.add(highlightGroup);
-
-    const ghostBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const ghostEdgeGeo = new THREE.EdgesGeometry(ghostBoxGeo);
-    const ghostFillMat = new THREE.MeshBasicMaterial({
-      color: 0x0ea5e9,
-      transparent: true,
-      opacity: 0.08,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const ghostWireMat = new THREE.LineBasicMaterial({
-      color: 0x0284c7,
-      transparent: true,
-      opacity: 0.88,
-      depthTest: false,
-    });
-    const ghostGroup = new THREE.Group();
-    ghostGroup.visible = false;
-    const ghostFillMesh = new THREE.Mesh(ghostBoxGeo, ghostFillMat);
-    ghostFillMesh.renderOrder = 6;
-    const ghostWireLine = new THREE.LineSegments(ghostEdgeGeo, ghostWireMat);
-    ghostWireLine.renderOrder = 7;
-    ghostGroup.add(ghostFillMesh, ghostWireLine);
-    scene.add(ghostGroup);
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.08;
-
-    let disposed = false;
-    let rafId = 0;
-    let syncTimerId = 0;
-    let renderBusy = false;
-    let renderDirty = false;
-    let contextLost = false;
-
-    const T_PHASE1 = 380;
-    const T_PHASE2 = 340;
-    const T_FADE = 280;
-    const T_TOTAL = T_PHASE1 + T_PHASE2 + T_FADE;
-
-    function afterDraw(cb: () => void) {
-      if (disposed) return;
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (!gl || !gl.fenceSync) {
-        syncTimerId = window.setTimeout(cb, 80);
-        return;
-      }
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      let polls = 0;
-      const poll = () => {
-        if (disposed) return;
-        polls += 1;
-        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-        if (state === gl.UNSIGNALED && polls < 40) {
-          syncTimerId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          syncTimerId = window.setTimeout(cb, 80);
-        }
-      };
-      syncTimerId = window.setTimeout(poll, 5);
-    }
-
-    const stepAndRender = () => {
-      if (disposed || contextLost) {
-        renderBusy = false;
-        return;
-      }
-
-      let animActive = false;
-      const anim = resizeAnimRef.current;
-      if (anim && anim.active) {
-        const elapsed = performance.now() - anim.startTime;
-        let modBox: BoxBoundsMm | null = null;
-        let ghostBox: BoxBoundsMm | null = null;
-        let ghostAlpha = 1;
-
-        if (elapsed < T_PHASE1) {
-          const p = easeInOutCubic(elapsed / T_PHASE1);
-          if (anim.isGrowing) {
-            // При увеличении сначала рамка занимает новые габариты
-            ghostBox = lerpBox(anim.oldBox, anim.newBox, p);
-            modBox = anim.oldBox;
-          } else {
-            // При уменьшении сначала модуль сжимается в выбранную сторону внутри исходной рамки
-            modBox = lerpBox(anim.oldBox, anim.newBox, p);
-            ghostBox = anim.oldBox;
-          }
-          ghostAlpha = 1;
-          animActive = true;
-        } else if (elapsed < T_PHASE1 + T_PHASE2) {
-          const p = easeInOutCubic((elapsed - T_PHASE1) / T_PHASE2);
-          if (anim.isGrowing) {
-            // Затем модуль подтягивается к новой рамке
-            ghostBox = anim.newBox;
-            modBox = lerpBox(anim.oldBox, anim.newBox, p);
-          } else {
-            // Затем рамка подтягивается к новым габаритам модуля
-            modBox = anim.newBox;
-            ghostBox = lerpBox(anim.oldBox, anim.newBox, p);
-          }
-          ghostAlpha = 1;
-          animActive = true;
-        } else if (elapsed < T_TOTAL) {
-          const p = easeOutCubic((elapsed - T_PHASE1 - T_PHASE2) / T_FADE);
-          modBox = anim.newBox;
-          ghostBox = anim.newBox;
-          ghostAlpha = 1 - p;
-          animActive = true;
-        } else {
-          // Завершение: возвращаем центр rootGroup в (0, 0, 0) без скачка камеры
-          anim.active = false;
-          const finishCx = (anim.newBox.minX + anim.newBox.maxX) * 0.5 * MM;
-          const finishMinY = anim.newBox.minY * MM;
-          const finishCz = (anim.newBox.minZ + anim.newBox.maxZ) * 0.5 * MM;
-          rootGroup.scale.set(1, 1, 1);
-          rootGroup.position.set(0, 0, 0);
-          neighborGhostGroup.position.set(0, 0, 0);
-          updateNeighborClipPlanes({
-            minX: -anim.newW * 0.5,
-            maxX: anim.newW * 0.5,
-            minY: 0,
-            maxY: anim.newH,
-            minZ: -anim.newD * 0.5,
-            maxZ: anim.newD * 0.5,
-          });
-          camera.position.x -= finishCx;
-          camera.position.y -= finishMinY;
-          camera.position.z -= finishCz;
-          controls.target.x -= finishCx;
-          controls.target.y -= finishMinY;
-          controls.target.z -= finishCz;
-          floorMesh.position.y = -0.002;
-          grid.position.y = -0.001;
-          ghostGroup.visible = false;
-          resizeAnimRef.current = null;
-        }
-
-        if (animActive && modBox && ghostBox) {
-          anim.currentModBox = modBox;
-          const mw = Math.max(10, modBox.maxX - modBox.minX);
-          const mh = Math.max(10, modBox.maxY - modBox.minY);
-          const md = Math.max(10, modBox.maxZ - modBox.minZ);
-          const mcx = (modBox.minX + modBox.maxX) * 0.5;
-          const mcz = (modBox.minZ + modBox.maxZ) * 0.5;
-
-          rootGroup.scale.set(mw / anim.newW, mh / anim.newH, md / anim.newD);
-          rootGroup.position.set(mcx * MM, modBox.minY * MM, mcz * MM);
-
-          const gw = Math.max(10, ghostBox.maxX - ghostBox.minX) * MM;
-          const gh = Math.max(10, ghostBox.maxY - ghostBox.minY) * MM;
-          const gd = Math.max(10, ghostBox.maxZ - ghostBox.minZ) * MM;
-          ghostGroup.visible = ghostAlpha > 0.01;
-          ghostGroup.position.set(
-            (ghostBox.minX + ghostBox.maxX) * 0.5 * MM,
-            (ghostBox.minY + ghostBox.maxY) * 0.5 * MM,
-            (ghostBox.minZ + ghostBox.maxZ) * 0.5 * MM,
-          );
-          ghostGroup.scale.set(gw, gh, gd);
-          ghostFillMat.opacity = 0.09 * ghostAlpha;
-          ghostWireMat.opacity = 0.9 * ghostAlpha;
-
-          const lowestY = Math.min(modBox.minY, ghostBox.minY) * MM;
-          floorMesh.position.y = lowestY - 0.002;
-          grid.position.y = lowestY - 0.001;
-        }
-      }
-
-      const controlsMoving = controls.update();
-      renderer.render(scene, camera);
-
-      const done = () => {
-        renderBusy = false;
-        if (!disposed && !contextLost && (renderDirty || animActive || controlsMoving)) {
-          requestRender();
-        }
-      };
-      if (isSoftwareGl) afterDraw(done);
-      else done();
-    };
-
-    const requestRender = () => {
-      if (disposed || contextLost) return;
-      if (renderBusy) {
-        renderDirty = true;
-        return;
-      }
-      renderBusy = true;
-      rafId = requestAnimationFrame(() => {
-        renderDirty = false;
-        stepAndRender();
-      });
-    };
-
-    const resetView = () => {
-      rootGroup.scale.set(1, 1, 1);
-      rootGroup.position.set(0, 0, 0);
-      const box = new THREE.Box3().setFromObject(rootGroup);
-      if (box.isEmpty()) return;
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 0.3);
-      const fovRad = THREE.MathUtils.degToRad(camera.fov);
-      const fitDist = (maxDim * 0.78) / Math.tan(fovRad / 2) + maxDim * 0.45;
-      const viewDir = new THREE.Vector3(0.68, 0.42, 1.0).normalize();
-      camera.position.copy(center).addScaledVector(viewDir, fitDist);
-      controls.minDistance = maxDim * 0.55;
-      controls.maxDistance = maxDim * 5.2;
-      controls.target.copy(center);
-      controls.update();
-      requestRender();
-    };
-
-    sceneEngineRef.current = {
-      scene,
-      camera,
-      renderer,
-      controls,
-      amb,
-      keyLight,
-      fillLight,
-      floorMesh,
-      grid,
-      rootGroup,
-      neighborGhostGroup,
-      neighborFillMat,
-      neighborEdgeMat,
-      updateNeighborClipPlanes,
-      highlightGroup,
-      ghostGroup,
-      ghostFillMat,
-      ghostWireMat,
-      lastEntityId: null,
-      resetView,
-      requestRender,
-    };
-
-    controls.addEventListener('change', requestRender);
-    requestRender();
-
-    const handleContextLost = (ev: Event) => {
-      ev.preventDefault();
-      contextLost = true;
-      renderBusy = false;
-    };
-    const handleContextRestored = () => {
-      contextLost = false;
-      requestRender();
-    };
-    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
-    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
-
-    const ro = new ResizeObserver(() => {
-      if (disposed) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      if (w <= 0 || h <= 0) return;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      requestRender();
-    });
-    ro.observe(container);
-
-    return () => {
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      clearTimeout(syncTimerId);
-      ro.disconnect();
-      controls.removeEventListener('change', requestRender);
-      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
-      sceneEngineRef.current = null;
-      resizeAnimRef.current = null;
-      controls.dispose();
-      rootGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          if (!obj.userData?.isSharedGeo) {
-            (obj as THREE.Mesh).geometry?.dispose();
-          }
-          if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
-            const mat = (obj as THREE.Mesh).material;
-            if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-            else mat.dispose();
-          }
-        }
-      });
-      highlightGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          (obj as THREE.Mesh).geometry?.dispose();
-        }
-      });
-      neighborGhostGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          if (!obj.userData?.isSharedGeo) {
-            (obj as THREE.Mesh).geometry?.dispose();
-          }
-        }
-      });
-      neighborFillMat.dispose();
-      neighborEdgeMat.dispose();
-      ghostBoxGeo.dispose();
-      ghostEdgeGeo.dispose();
-      ghostFillMat.dispose();
-      ghostWireMat.dispose();
-      floorGeo.dispose();
-      floorMat.dispose();
-      grid.geometry.dispose();
-      (grid.material as THREE.Material).dispose();
-      envTex.dispose();
-      renderer.dispose();
-      if (container.contains(renderer.domElement)) {
-        container.removeChild(renderer.domElement);
-      }
-    };
-  }, [open]);
-
-  // Rebuild 3D geometry whenever active module, mode, or lighting changes (preserving camera orbit)
-  useEffect(() => {
-    const eng = sceneEngineRef.current;
-    if (!open || !eng || !activeMod) return;
-
-    // Если предыдущая анимация ещё идёт — фиксируем текущее положение камеры относительно (0,0,0)
-    if (resizeAnimRef.current && resizeAnimRef.current.active) {
-      const cur = resizeAnimRef.current.currentModBox;
-      const shiftX = (cur.minX + cur.maxX) * 0.5 * MM;
-      const shiftY = cur.minY * MM;
-      const shiftZ = (cur.minZ + cur.maxZ) * 0.5 * MM;
-      eng.camera.position.x -= shiftX;
-      eng.camera.position.y -= shiftY;
-      eng.camera.position.z -= shiftZ;
-      eng.controls.target.x -= shiftX;
-      eng.controls.target.y -= shiftY;
-      eng.controls.target.z -= shiftZ;
-      eng.neighborGhostGroup.position.set(0, 0, 0);
-      resizeAnimRef.current = null;
-    }
-
-    while (eng.rootGroup.children.length > 0) {
-      const child = eng.rootGroup.children[0];
-      eng.rootGroup.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          if (!obj.userData?.isSharedGeo) {
-            (obj as THREE.Mesh).geometry?.dispose();
-          }
-          if (obj.userData?.disposeMaterial && (obj as THREE.Mesh).material) {
-            const mat = (obj as THREE.Mesh).material;
-            if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-            else mat.dispose();
-          }
-        }
-      });
-    }
-
-    // Rebuild partial ghost neighbors around placed module
-    while (eng.neighborGhostGroup.children.length > 0) {
-      const child = eng.neighborGhostGroup.children[0];
-      eng.neighborGhostGroup.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          if (!obj.userData?.isSharedGeo) {
-            (obj as THREE.Mesh).geometry?.dispose();
-          }
-        }
-      });
-    }
-
-    if (module && showNeighborGhosts && allModules.length > 1) {
-      const rad = THREE.MathUtils.degToRad(activeMod.rotationY);
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-
-      for (const other of allModules) {
-        if (other.id === activeMod.id || !other.visible) continue;
-        const dx = other.x - activeMod.x;
-        const dz = other.z - activeMod.z;
-        const localX = dx * cos - dz * sin;
-        const localZ = dx * sin + dz * cos;
-        const localY = other.y - activeMod.y;
-
-        const maxSpanX = (activeMod.w + Math.max(other.w, other.d)) * 0.5 + 480;
-        const maxSpanZ = (activeMod.d + Math.max(other.w, other.d)) * 0.5 + 480;
-        if (
-          Math.abs(localX) > maxSpanX ||
-          Math.abs(localZ) > maxSpanZ ||
-          localY > activeMod.h + 480 ||
-          localY + other.h < -480
-        ) {
-          continue;
-        }
-
-        const ghostModGrp = buildFurnitureGroup({ ...other, visible: true }, 1, 'sketch');
-        ghostModGrp.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            const mesh = obj as THREE.Mesh;
-            if (obj.userData?.disposeMaterial && mesh.material) {
-              const oldMat = mesh.material;
-              if (Array.isArray(oldMat)) oldMat.forEach((m) => m.dispose());
-              else oldMat.dispose();
-            }
-            mesh.material = eng.neighborFillMat;
-            mesh.castShadow = false;
-            mesh.receiveShadow = false;
-            mesh.renderOrder = 1;
-            mesh.userData.disposeMaterial = false;
-          } else if ((obj as THREE.LineSegments).isLineSegments) {
-            const line = obj as THREE.LineSegments;
-            if (obj.userData?.disposeMaterial && line.material) {
-              const oldMat = line.material;
-              if (Array.isArray(oldMat)) oldMat.forEach((m) => m.dispose());
-              else oldMat.dispose();
-            }
-            line.material = eng.neighborEdgeMat;
-            line.renderOrder = 2;
-            line.userData.disposeMaterial = false;
-          }
-        });
-        ghostModGrp.position.set(localX * MM, localY * MM, localZ * MM);
-        ghostModGrp.rotation.y = THREE.MathUtils.degToRad(other.rotationY - activeMod.rotationY);
-        eng.neighborGhostGroup.add(ghostModGrp);
-      }
-    }
-
-    const mappedMode: RenderMode = previewMode;
-    const grp = buildFurnitureGroup({ ...activeMod, visible: true }, 4, mappedMode);
-    if (previewMode !== 'wireframe') {
-      grp.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          (obj as THREE.Mesh).castShadow = true;
-          (obj as THREE.Mesh).receiveShadow = true;
-        }
-      });
-    }
-    eng.rootGroup.add(grp);
-
-    const isWire = previewMode === 'wireframe';
-    eng.scene.background = new THREE.Color(isWire ? '#f8fafc' : '#eef2f6');
-    eng.floorMesh.visible = !isWire;
-    eng.grid.visible = !isWire;
-    eng.scene.environmentIntensity = previewMode === 'sketch' ? 0.22 : 0.55;
-    eng.amb.intensity = previewMode === 'sketch' ? 0.45 : rakingLight ? 0.52 : 0.78;
-    eng.keyLight.intensity = previewMode === 'sketch' ? 1.45 : rakingLight ? 1.75 : 1.25;
-    eng.keyLight.position.set(rakingLight ? -2.4 : 1.4, 3.2, rakingLight ? 1.8 : 2.6);
-    eng.fillLight.intensity = rakingLight ? 0.45 : 0.72;
-
-    const prev = prevDimsRef.current;
-    const isSameEntity = eng.lastEntityId === entityKey && prev?.entityKey === entityKey;
-    const dimsChanged =
-      isSameEntity &&
-      Boolean(prev && (prev.w !== activeMod.w || prev.h !== activeMod.h || prev.d !== activeMod.d));
-
-    if (dimsChanged && prev) {
-      const { oldBox, newBox } = computeAnchoredBoxes(
-        prev.w,
-        prev.h,
-        prev.d,
-        activeMod.w,
-        activeMod.h,
-        activeMod.d,
-        resizeDirsRef.current,
-      );
-      const dw = activeMod.w - prev.w;
-      const dh = activeMod.h - prev.h;
-      const dd = activeMod.d - prev.d;
-      const isGrowing = dw + dh + dd > 0;
-
-      eng.rootGroup.scale.set(
-        prev.w / Math.max(10, activeMod.w),
-        prev.h / Math.max(10, activeMod.h),
-        prev.d / Math.max(10, activeMod.d),
-      );
-      eng.rootGroup.position.set(0, 0, 0);
-
-      const finishCx = (newBox.minX + newBox.maxX) * 0.5 * MM;
-      const finishMinY = newBox.minY * MM;
-      const finishCz = (newBox.minZ + newBox.maxZ) * 0.5 * MM;
-      eng.neighborGhostGroup.position.set(finishCx, finishMinY, finishCz);
-      eng.updateNeighborClipPlanes({
-        minX: Math.min(oldBox.minX, newBox.minX),
-        maxX: Math.max(oldBox.maxX, newBox.maxX),
-        minY: Math.min(oldBox.minY, newBox.minY),
-        maxY: Math.max(oldBox.maxY, newBox.maxY),
-        minZ: Math.min(oldBox.minZ, newBox.minZ),
-        maxZ: Math.max(oldBox.maxZ, newBox.maxZ),
-      });
-
-      eng.ghostGroup.visible = true;
-      eng.ghostGroup.position.set(
-        (oldBox.minX + oldBox.maxX) * 0.5 * MM,
-        (oldBox.minY + oldBox.maxY) * 0.5 * MM,
-        (oldBox.minZ + oldBox.maxZ) * 0.5 * MM,
-      );
-      eng.ghostGroup.scale.set(prev.w * MM, prev.h * MM, prev.d * MM);
-      eng.ghostFillMat.opacity = 0.09;
-      eng.ghostWireMat.opacity = 0.9;
-
-      resizeAnimRef.current = {
-        active: true,
-        startTime: performance.now(),
-        isGrowing,
-        oldBox,
-        newBox,
-        newW: Math.max(10, activeMod.w),
-        newH: Math.max(10, activeMod.h),
-        newD: Math.max(10, activeMod.d),
-        currentModBox: oldBox,
-      };
-      playDimensionRustleSound(isGrowing);
-    } else {
-      eng.rootGroup.scale.set(1, 1, 1);
-      eng.rootGroup.position.set(0, 0, 0);
-      eng.neighborGhostGroup.position.set(0, 0, 0);
-      eng.updateNeighborClipPlanes({
-        minX: -activeMod.w * 0.5,
-        maxX: activeMod.w * 0.5,
-        minY: 0,
-        maxY: activeMod.h,
-        minZ: -activeMod.d * 0.5,
-        maxZ: activeMod.d * 0.5,
-      });
-      eng.ghostGroup.visible = false;
-      resizeAnimRef.current = null;
-    }
-
-    prevDimsRef.current = {
-      entityKey,
-      w: activeMod.w,
-      h: activeMod.h,
-      d: activeMod.d,
-    };
-
-    const box = new THREE.Box3().setFromObject(eng.rootGroup);
-    const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 0.3);
-    if (!resizeAnimRef.current) {
-      eng.floorMesh.position.y = box.min.y - 0.002;
-      eng.grid.position.y = box.min.y - 0.001;
-    }
-    eng.floorMesh.scale.setScalar(Math.max(0.9, maxDim * 0.95));
-    eng.grid.scale.setScalar(Math.max(0.85, maxDim * 0.85));
-
-    if (eng.lastEntityId !== entityKey) {
-      eng.lastEntityId = entityKey;
-      eng.resetView();
-    }
-    eng.requestRender();
-  }, [
-    open,
-    entityKey,
-    activeMod?.kind,
-    activeMod?.w,
-    activeMod?.h,
-    activeMod?.d,
-    activeMod?.x,
-    activeMod?.y,
-    activeMod?.z,
-    activeMod?.rotationY,
-    activeMod?.thickness,
-    activeMod?.frontStyle,
-    activeMod?.frontProfileId,
-    activeMod?.edgeConfig,
-    activeMod?.bodyMaterialId,
-    activeMod?.frontMaterialId,
-    activeMod?.topMaterialId,
-    activeMod?.doorCount,
-    activeMod?.drawerCount,
-    activeMod?.shelfCount,
-    activeMod?.hasCountertop,
-    activeMod?.hasPlinth,
-    activeMod?.hasRod,
-    activeMod?.hasSink,
-    activeMod?.hasOven,
-    activeMod?.hasBacklight,
-    previewMode,
-    rakingLight,
-    showNeighborGhosts,
-    allModules,
-    materialRevision,
-  ]);
-
-  // Highlight clicked part in 3D preview
-  useEffect(() => {
-    const eng = sceneEngineRef.current;
-    if (!open || !eng) return;
-
-    while (eng.highlightGroup.children.length > 0) {
-      const child = eng.highlightGroup.children[0];
-      eng.highlightGroup.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
-          (obj as THREE.Mesh).geometry?.dispose();
-          const mat = (obj as THREE.Mesh).material;
-          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-          else mat?.dispose();
-        }
-      });
-    }
-
-    if (highlightedBoxes.length === 0) {
-      eng.requestRender();
-      return;
-    }
-    const MM = 0.001;
-    for (const b of highlightedBoxes) {
-      const boxGeo = new THREE.BoxGeometry(
-        Math.max(0.01, b.w * MM + 0.006),
-        Math.max(0.01, b.h * MM + 0.006),
-        Math.max(0.01, b.d * MM + 0.006),
-      );
-      const fillMat = new THREE.MeshBasicMaterial({
-        color: 0x2563eb,
-        transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
-      });
-      const fillMesh = new THREE.Mesh(boxGeo, fillMat);
-      fillMesh.position.set(b.cx * MM, b.cy * MM, b.cz * MM);
-      fillMesh.renderOrder = 8;
-
-      const edgeGeo = new THREE.EdgesGeometry(boxGeo);
-      const edgeMat = new THREE.LineBasicMaterial({ color: 0x1d4ed8, depthTest: false });
-      const edgeLine = new THREE.LineSegments(edgeGeo, edgeMat);
-      edgeLine.position.copy(fillMesh.position);
-      edgeLine.renderOrder = 9;
-
-      eng.highlightGroup.add(fillMesh, edgeLine);
-    }
-    eng.requestRender();
-  }, [open, highlightedBoxes]);
 
   if (!open || !activeMod) return null;
 
@@ -1371,68 +403,6 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
     }
   };
 
-  const renderPartGroup = (
-    groupKey: string,
-    title: string,
-    rows: AssemblyPartSpecRow[],
-    accentClass: string,
-  ) => {
-    if (rows.length === 0) return null;
-    const isExpanded = expandedGroups[groupKey] ?? true;
-    return (
-      <div key={groupKey} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setExpandedGroups((prev) => ({ ...prev, [groupKey]: !isExpanded }))}
-          className="flex w-full items-center justify-between bg-slate-50 px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-        >
-          <span className="flex items-center gap-1.5">
-            {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            <span className={accentClass}>{title}</span>
-          </span>
-          <span className="font-mono-num text-[10px] text-slate-500">{rows.length}</span>
-        </button>
-        {isExpanded && (
-          <div className="divide-y divide-slate-100">
-            {rows.map((r) => {
-              const rowKey = `${groupKey}_${r.position}_${r.partName}`;
-              const isSel = selectedPartKey === rowKey;
-              return (
-                <button
-                  key={rowKey}
-                  type="button"
-                  onClick={() => handleTogglePartRow(rowKey, r.localBoxes)}
-                  title="Клик — подсветить деталь на 3D-модели"
-                  className={`flex w-full flex-col gap-0.5 px-2.5 py-1.5 text-left transition-colors ${
-                    isSel ? 'bg-blue-50 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="truncate font-medium">
-                      <span className="mr-1 font-mono-num text-[10px] text-slate-400">
-                        {r.position}.
-                      </span>
-                      {r.partName}
-                    </span>
-                    <span className="shrink-0 font-mono-num text-[10px] font-semibold text-slate-600">
-                      ×{r.quantity}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                    <span className="font-mono-num">
-                      {r.lengthMm}×{r.widthMm}×{r.thicknessMm} мм
-                    </span>
-                    <span className="truncate max-w-[115px]">{r.materialName}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
-
   const activeProfileId =
     activeMod.frontStyle === 'flat' ? 'flat' : (activeMod.frontProfileId ?? 'fiesta-classic');
 
@@ -1442,7 +412,7 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-3 sm:p-5"
       onClick={onClose}
     >
       <div
@@ -1502,152 +472,33 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
 
         {/* 3-Column Studio Body */}
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-          {/* Left Column: Nested Module Structure Tree */}
-          <div className="cad-scroll hidden lg:flex lg:col-span-3 flex-col gap-2.5 overflow-y-auto border-r border-slate-200 bg-slate-50/70 p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Структура модуля
-              </span>
-              {selectedPartKey && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPartKey(null);
-                    setHighlightedBoxes([]);
-                  }}
-                  className="text-[10px] font-medium text-blue-600 hover:underline"
-                >
-                  Снять выделение
-                </button>
-              )}
-            </div>
+          <ModuleStructureTree
+            moduleSpec={moduleSpec}
+            hasBacklight={Boolean(activeMod.hasBacklight)}
+            selectedPartKey={selectedPartKey}
+            onTogglePartRow={handleTogglePartRow}
+            onClearSelection={() => {
+              setSelectedPartKey(null);
+              setHighlightedBoxes([]);
+            }}
+          />
 
-            {moduleSpec && (
-              <div className="flex flex-col gap-2">
-                {renderPartGroup('carcass', 'Корпус', moduleSpec.carcassRows, 'text-slate-800')}
-                {renderPartGroup('facade', 'Фасады', moduleSpec.facadeRows, 'text-teal-800')}
-                {renderPartGroup('countertop', 'Столешница', moduleSpec.countertopRows, 'text-amber-800')}
-
-                {(moduleSpec.hardwareRows.length > 0 || activeMod.hasBacklight) && (
-                  <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedGroups((prev) => ({ ...prev, hardware: !prev.hardware }))
-                      }
-                      className="flex w-full items-center justify-between bg-slate-50 px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        {expandedGroups.hardware ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                        <Wrench className="h-3 w-3 text-slate-500" />
-                        <span>Фурнитура и свет</span>
-                      </span>
-                      <span className="font-mono-num text-[10px] text-slate-500">
-                        {moduleSpec.hardwareRows.length + (activeMod.hasBacklight ? 1 : 0)}
-                      </span>
-                    </button>
-                    {expandedGroups.hardware && (
-                      <div className="divide-y divide-slate-100 px-2.5 py-1 text-[11px]">
-                        {moduleSpec.hardwareRows.map((hw, idx) => (
-                          <div key={`${hw.code}_${idx}`} className="flex items-center justify-between gap-2 py-1">
-                            <span className="truncate text-slate-700">{hw.name}</span>
-                            <span className="shrink-0 font-mono-num text-[10px] font-semibold text-slate-600">
-                              {hw.quantity} шт
-                            </span>
-                          </div>
-                        ))}
-                        {activeMod.hasBacklight && (
-                          <div className="flex items-center justify-between gap-2 py-1 text-amber-800">
-                            <span className="truncate">Профиль LED с рассеивателем</span>
-                            <span className="shrink-0 font-mono-num text-[10px] font-semibold">
-                              1 компл.
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Center Column: Interactive 3D Viewport with Top Mode Switcher Icons */}
-          <div className="relative flex min-h-[300px] lg:col-span-5 flex-col bg-slate-100">
-            {/* Compact Top View-Mode Icon Strip */}
-            <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex items-center justify-between gap-2">
-              <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-sm backdrop-blur-xs">
-                {PREVIEW_MODE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setPreviewMode(opt.id)}
-                    title={opt.title}
-                    className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
-                      previewMode === opt.id
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.icon}
-                    <span className="hidden xl:inline">{opt.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-sm backdrop-blur-xs">
-                {module && allModules.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowNeighborGhosts((v) => !v)}
-                    title={
-                      showNeighborGhosts
-                        ? 'Скрыть призраки соседних модулей'
-                        : 'Показать частичные призраки соседних модулей'
-                    }
-                    className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
-                      showNeighborGhosts
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    <span className="hidden xl:inline">Соседи</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setRakingLight((v) => !v)}
-                  title="Боковой рельефный свет для оценки фрезеровки"
-                  className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
-                    rakingLight
-                      ? 'bg-amber-100 text-amber-900'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Sun className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sceneEngineRef.current?.resetView()}
-                  title="Сбросить ракурс камеры"
-                  className="flex items-center rounded-lg px-2 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 w-full" ref={mountRef} />
-
-            <div className="pointer-events-none absolute bottom-3 left-3 rounded-lg bg-slate-900/75 px-2.5 py-1 text-[11px] text-white">
-              ЛКМ — вращение · ПКМ — сдвиг · Колесико — масштаб
-            </div>
-          </div>
+          <ModuleCardViewport3D
+            open={open}
+            entityKey={entityKey}
+            activeMod={activeMod}
+            isPlaced={isPlaced}
+            allModules={allModules}
+            previewMode={previewMode}
+            onChangePreviewMode={setPreviewMode}
+            rakingLight={rakingLight}
+            onToggleRakingLight={() => setRakingLight((v) => !v)}
+            showNeighborGhosts={showNeighborGhosts}
+            onToggleNeighborGhosts={() => setShowNeighborGhosts((v) => !v)}
+            highlightedBoxes={highlightedBoxes}
+            resizeDirs={resizeDirs}
+            materialRevision={materialRevision}
+          />
 
           {/* Right Column: All Editable Parameters + Notes + Live Price */}
           <div className="flex min-h-0 lg:col-span-4 flex-col border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50">
@@ -2334,6 +1185,35 @@ export const ModuleCardModal: React.FC<ModuleCardModalProps> = ({
                       </div>
                     </div>
                   )}
+                  {moduleBom.priceGaps && moduleBom.priceGaps.length > 0 && (
+                    <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-800">
+                      Нет цены в прайсе: {moduleBom.priceGaps.map((g) => g.label).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {moduleValidation && moduleValidation.issues.length > 0 && (
+                <div
+                  className={`rounded-xl border p-2.5 text-[11px] ${
+                    moduleValidation.valid
+                      ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                      : 'border-red-200 bg-red-50/85 text-red-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold mb-1">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {moduleValidation.valid
+                        ? 'Предупреждения конструкции'
+                        : 'Ошибки параметров модуля'}
+                    </span>
+                  </div>
+                  <ul className="space-y-0.5 pl-4 list-disc text-[10px]">
+                    {moduleValidation.issues.map((issue, idx) => (
+                      <li key={`${issue.field}-${idx}`}>{issue.message}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

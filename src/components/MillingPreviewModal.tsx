@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -6,6 +6,7 @@ import { Check, Layers, Sun, X } from 'lucide-react';
 import { FACADE_PROFILES, FacadeProfileDef } from '../data/facadeProfiles';
 import { applyLongestEdgeBoxUV, getMilledFrontGeometry } from '../three/furnitureBuilder';
 import { getFurnitureMaterial } from '../three/proceduralTextures';
+import { getWebGLSupportState } from '../utils/webglSupport';
 
 export interface MillingCatalogItem {
   id: string;
@@ -195,25 +196,18 @@ export const MillingPreviewModal: React.FC<MillingPreviewModalProps> = ({
   const [finishId, setFinishId] = useState('mdf-white');
   const [rakingLight, setRakingLight] = useState(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!item || !mountRef.current) return;
     const container = mountRef.current;
+
+    const { supported, isSoftwareGl } = getWebGLSupportState();
+    if (!supported) return;
+
+    let disposed = false;
+    let envTimerId = 0;
+
     const width = container.clientWidth || 560;
     const height = container.clientHeight || 420;
-
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -226,93 +220,89 @@ export const MillingPreviewModal: React.FC<MillingPreviewModalProps> = ({
       return;
     }
 
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    container.appendChild(renderer.domElement);
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eef2f6');
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#eef2f6');
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 20);
-    camera.position.set(0.38, 0.16, 1.05);
+      const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 20);
+      camera.position.set(0.38, 0.16, 1.05);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.06;
-    controls.minDistance = 0.45;
-    controls.maxDistance = 2.4;
-    controls.target.set(0, 0, 0);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = !isSoftwareGl;
+      controls.dampingFactor = 0.06;
+      controls.minDistance = 0.45;
+      controls.maxDistance = 2.4;
+      controls.target.set(0, 0, 0);
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
-    pmremGenerator.dispose();
+      let envTex: THREE.Texture | null = null;
 
-    const amb = new THREE.AmbientLight(0xffffff, rakingLight ? 0.45 : 0.72);
-    scene.add(amb);
+      const amb = new THREE.AmbientLight(0xffffff, rakingLight ? 0.45 : 0.72);
+      scene.add(amb);
 
-    const keyLight = new THREE.DirectionalLight(0xfffaf0, rakingLight ? 1.9 : 1.35);
-    keyLight.position.set(rakingLight ? -2.2 : 1.2, 1.8, rakingLight ? 0.9 : 2.2);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    scene.add(keyLight);
+      const keyLight = new THREE.DirectionalLight(0xfffaf0, rakingLight ? 1.9 : 1.35);
+      keyLight.position.set(rakingLight ? -2.2 : 1.2, 1.8, rakingLight ? 0.9 : 2.2);
+      keyLight.castShadow = !isSoftwareGl;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, rakingLight ? 0.35 : 0.7);
-    fillLight.position.set(2.0, -0.8, 1.4);
-    scene.add(fillLight);
+      const fillLight = new THREE.DirectionalLight(0xdbeafe, rakingLight ? 0.35 : 0.7);
+      fillLight.position.set(2.0, -0.8, 1.4);
+      scene.add(fillLight);
 
-    const mat = getFurnitureMaterial(finishId, 4);
-    const geo =
-      item.id === 'flat'
-        ? applyLongestEdgeBoxUV(new THREE.BoxGeometry(0.45, 0.72, 0.018), 450, 720, 18)
-        : getMilledFrontGeometry(450, 720, item.thicknessMm, item.id);
+      const mat = getFurnitureMaterial(finishId, 4);
+      const geo =
+        item.id === 'flat'
+          ? applyLongestEdgeBoxUV(new THREE.BoxGeometry(0.45, 0.72, 0.018), 450, 720, 18)
+          : getMilledFrontGeometry(450, 720, item.thicknessMm, item.id);
 
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = !isSoftwareGl;
-    mesh.receiveShadow = true;
-    scene.add(mesh);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = !isSoftwareGl;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
 
-    const edges = new THREE.EdgesGeometry(geo, 12);
-    const edgeMat = new THREE.LineBasicMaterial({
-      color: 0x1e293b,
-      transparent: true,
-      opacity: 0.38,
-    });
-    const line = new THREE.LineSegments(edges, edgeMat);
-    mesh.add(line);
+      const edges = new THREE.EdgesGeometry(geo, 12);
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: 0x1e293b,
+        transparent: true,
+        opacity: 0.38,
+      });
+      const line = new THREE.LineSegments(edges, edgeMat);
+      mesh.add(line);
 
-    let disposed = false;
-    let frameId = 0;
-    let renderBusy = false;
-    let renderDirty = false;
-    let contextLost = false;
+      let frameId = 0;
+      let renderBusy = false;
+      let renderDirty = false;
+      let contextLost = false;
 
-    function afterDraw(cb: () => void) {
-      if (disposed) return;
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (!gl || !gl.fenceSync) {
-        frameId = window.setTimeout(cb, 80);
-        return;
-      }
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
+      function afterDraw(cb: () => void) {
         if (disposed) return;
-        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        if (!gl || !gl.fenceSync) {
+          frameId = window.setTimeout(cb, 16);
+          return;
         }
-      };
-      frameId = window.setTimeout(poll, 5);
-    }
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (disposed) return;
+          const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+          if (state === gl.UNSIGNALED) {
+            frameId = window.setTimeout(poll, 4);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            frameId = window.setTimeout(cb, 16);
+          }
+        };
+        frameId = window.setTimeout(poll, 4);
+      }
 
     function requestRender() {
       if (disposed || contextLost) return;
@@ -340,58 +330,69 @@ export const MillingPreviewModal: React.FC<MillingPreviewModalProps> = ({
       });
     }
 
-    controls.addEventListener('change', requestRender);
-    requestRender();
+      controls.addEventListener('change', requestRender);
+      controls.update();
+      renderer.render(scene, camera);
 
-    const handleContextLost = (ev: Event) => {
-      ev.preventDefault();
-      contextLost = true;
-      renderBusy = false;
-    };
-    const handleContextRestored = () => {
-      contextLost = false;
-      requestRender();
-    };
-    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
-    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
+      envTimerId = window.setTimeout(() => {
+        if (disposed) return;
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environment = envTex;
+        pmremGenerator.dispose();
+        requestRender();
+      }, 60);
 
-    const handleResize = () => {
-      if (!container || disposed) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      if (w <= 0 || h <= 0) return;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      requestRender();
-    };
-    window.addEventListener('resize', handleResize);
+      const handleContextLost = (ev: Event) => {
+        ev.preventDefault();
+        contextLost = true;
+        renderBusy = false;
+      };
+      const handleContextRestored = () => {
+        contextLost = false;
+        requestRender();
+      };
+      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
-    return () => {
-      disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
-      window.removeEventListener('resize', handleResize);
-      controls.removeEventListener('change', requestRender);
-      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
-      controls.dispose();
-      edges.dispose();
-      edgeMat.dispose();
-      if (item.id === 'flat') geo.dispose();
-      envTex.dispose();
-      renderer.dispose();
-      if (container.contains(renderer.domElement)) {
-        container.removeChild(renderer.domElement);
-      }
-    };
+      const handleResize = () => {
+        if (!container || disposed) return;
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        if (w <= 0 || h <= 0) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        renderer.render(scene, camera);
+      };
+      window.addEventListener('resize', handleResize);
+
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        clearTimeout(envTimerId);
+        window.removeEventListener('resize', handleResize);
+        controls.removeEventListener('change', requestRender);
+        renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+        renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+        controls.dispose();
+        edges.dispose();
+        edgeMat.dispose();
+        if (item.id === 'flat') geo.dispose();
+        envTex?.dispose();
+        renderer.dispose();
+        if (container.contains(renderer.domElement)) {
+          container.removeChild(renderer.domElement);
+        }
+      };
   }, [item, finishId, rakingLight]);
 
   if (!item) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4"
       onClick={onClose}
     >
       <div

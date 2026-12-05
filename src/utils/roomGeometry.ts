@@ -114,19 +114,6 @@ export function getRoomWalls(room: RoomConfig): WallSegment[] {
   return walls;
 }
 
-export function isPointInPolygon(x: number, z: number, poly: RoomPoint[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x;
-    const zi = poly[i].z;
-    const xj = poly[j].x;
-    const zj = poly[j].z;
-    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
 /**
  * Snaps an object of depth `objD` to the closest room wall segment (including angled walls),
  * orienting it flush against that wall facing inward.

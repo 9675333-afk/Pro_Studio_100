@@ -101,7 +101,6 @@ const ADVANCED_SURFACE_MODE_KEY = 'pro100_advanced_surface_mode_v1';
 const VALID_RENDER_MODES: RenderMode[] = [
   'wireframe',
   'sketch',
-  'hidden-line',
   'color',
   'color-contours',
   'textured',
@@ -111,9 +110,10 @@ const VALID_RENDER_MODES: RenderMode[] = [
 
 function loadSavedRenderMode(): RenderMode {
   try {
-    const raw = localStorage.getItem(LAST_RENDER_MODE_KEY) as RenderMode | null;
-    if (raw && VALID_RENDER_MODES.includes(raw)) {
-      return raw === 'hidden-line' ? 'sketch' : raw;
+    const raw = localStorage.getItem(LAST_RENDER_MODE_KEY);
+    if (raw === 'hidden-line') return 'sketch';
+    if (raw && VALID_RENDER_MODES.includes(raw as RenderMode)) {
+      return raw as RenderMode;
     }
   } catch {
     // ignore storage errors
@@ -123,7 +123,6 @@ function loadSavedRenderMode(): RenderMode {
 
 function loadSavedMaterialSurfaceOverrides(): Record<string, MaterialSurfaceOverride> {
   try {
-    localStorage.removeItem('pro100_material_surface_overrides_v1');
     const raw = localStorage.getItem(SURFACE_OVERRIDES_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
@@ -2707,10 +2706,34 @@ export default function App() {
         handleRotateSelected(-90);
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEntity) {
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (viewportRef.current?.deleteSelectedDimension()) {
+          e.preventDefault();
+          return;
+        }
+        if (selectedEntity) {
+          e.preventDefault();
+          handleDeleteSelected();
+          return;
+        }
+      }
+      if (
+        !e.repeat &&
+        !modKey &&
+        !e.altKey &&
+        !visualizationModalOpen &&
+        !moveDialogOpen &&
+        (e.code === 'KeyQ' || e.key.toLowerCase() === 'q' || e.key.toLowerCase() === 'й')
+      ) {
         e.preventDefault();
-        handleDeleteSelected();
+        viewportRef.current?.toggleRadialMenuAtCursor();
         return;
+      }
+      if (e.key === 'Enter' && !modKey && !e.altKey && dimensionToolActive) {
+        if (viewportRef.current?.commitPendingDimensionOnEnter()) {
+          e.preventDefault();
+          return;
+        }
       }
       if (e.key.toLowerCase() === 'r' && !modKey) {
         viewportRef.current?.resetCamera();
@@ -2719,6 +2742,9 @@ export default function App() {
       if (e.key === 'Escape') {
         if (visualizationModalOpen) {
           setVisualizationModalOpen(false);
+          return;
+        }
+        if (viewportRef.current?.handleEscape()) {
           return;
         }
         if (dimensionToolActive) {

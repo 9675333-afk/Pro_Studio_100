@@ -471,9 +471,3 @@ export function requestLiveDecorPreview(
     notifyListeners();
   }, 55);
 }
-
-export function resetPreviewWarmupQueue(): void {
-  cancelScheduledIdle();
-  pendingQueue.length = 0;
-  queuedKeys.clear();
-}

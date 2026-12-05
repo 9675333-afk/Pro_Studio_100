@@ -202,7 +202,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [dimMenuOpen, setDimMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const normalizedMode: RenderMode = renderMode === 'hidden-line' ? 'sketch' : renderMode;
   const activeDimDef = UNIFIED_DIM_TOOL_MAP[dimToolMode] ?? UNIFIED_DIM_TOOLS[0];
 
   return (
@@ -322,7 +321,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           aria-label="Режим отображения PRO100"
         >
           {RENDER_MODES.map((m) => {
-            const active = normalizedMode === m.id;
+            const active = renderMode === m.id;
             return (
               <button
                 key={m.id}

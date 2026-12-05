@@ -1,0 +1,20 @@
+{
+  "name": "pro-lite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PRO-lite: конвейер выпуска — контракты, композиционный корень, паспорта модулей",
+  "scripts": {
+    "contracts": "node infra/contracts/contract-check.js",
+    "status": "node infra/status/status-check.js --write",
+    "status:check": "node infra/status/status-check.js",
+    "docs:check": "node infra/docs/doc-check.js",
+    "docs:write": "node infra/docs/doc-write.js",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
+    "test": "node --test",
+    "check": "npm run contracts && npm run status:check && npm run docs:check && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

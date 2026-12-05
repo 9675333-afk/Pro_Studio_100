@@ -51,7 +51,6 @@ const CAMERA_TABS: Array<{ id: CameraViewMode; label: string }> = [
 const RENDER_MODE_LABELS: Record<RenderMode, string> = {
   wireframe: 'Каркас',
   sketch: 'Набросок',
-  'hidden-line': 'Набросок',
   color: 'Цвет',
   'color-contours': 'Цвет + Контуры',
   textured: 'Текстуры с линиями',

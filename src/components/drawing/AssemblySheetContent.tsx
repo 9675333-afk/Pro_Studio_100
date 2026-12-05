@@ -158,7 +158,7 @@ export function projectPointOntoRectPerimeter(
   return { sx: best.sx, sy: best.sy, s: normS, shelfDir };
 }
 
-function isoProj(
+export function isoProj(
   p: { x: number; y: number; z: number },
   cx: number,
   cy: number,
@@ -415,6 +415,195 @@ function renderWireframeBoxSvg(
   };
 }
 
+export function computeAssemblyOverviewTransform(
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
+  room: RoomConfig,
+  modules: SceneModule[],
+  nodeState: SheetNodeState,
+) {
+  const bounds = getRoomBounds(room);
+  const poly = getRoomPolygon(room);
+  const midX = (bounds.minX + bounds.maxX) * 0.5;
+  const midY = room.height * 0.45;
+  const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
+
+  const rawPts: Array<{ x: number; y: number; z: number }> = [];
+  poly.forEach((p) => {
+    rawPts.push({ x: p.x, y: 0, z: p.z });
+    rawPts.push({ x: p.x, y: room.height * 0.3, z: p.z });
+  });
+  modules.forEach((m) => {
+    if (!m.visible) return;
+    const rad = (m.rotationY * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    for (const lx of [-m.w * 0.5, m.w * 0.5]) {
+      for (const ly of [0, m.h]) {
+        for (const lz of [-m.d * 0.5, m.d * 0.5]) {
+          rawPts.push({
+            x: m.x + lx * cos + lz * sin,
+            y: m.y + ly,
+            z: m.z - lx * sin + lz * cos,
+          });
+        }
+      }
+    }
+  });
+
+  let uMinX = Infinity;
+  let uMaxX = -Infinity;
+  let uMinY = Infinity;
+  let uMaxY = -Infinity;
+  rawPts.forEach((p) => {
+    const u = isoProj({ x: p.x - midX, y: p.y - midY, z: p.z - midZ }, 0, 0, 1);
+    uMinX = Math.min(uMinX, u.sx);
+    uMaxX = Math.max(uMaxX, u.sx);
+    uMinY = Math.min(uMinY, u.sy);
+    uMaxY = Math.max(uMaxY, u.sy);
+  });
+  if (!Number.isFinite(uMinX)) {
+    uMinX = -1000;
+    uMaxX = 1000;
+    uMinY = -800;
+    uMaxY = 800;
+  }
+
+  const padX = frameW < 220 ? 16 : 24;
+  const padTop = 20;
+  const padBot = 24;
+  const availW = Math.max(40, frameW - padX * 2);
+  const availH = Math.max(40, frameH - padTop - padBot);
+  const spanX = Math.max(100, uMaxX - uMinX);
+  const spanY = Math.max(100, uMaxY - uMinY);
+  const s = Math.min(availW / spanX, availH / spanY);
+  const cx =
+    frameX +
+    frameW * 0.5 -
+    (uMinX + uMaxX) * 0.5 * s +
+    (nodeState.overviewOffset?.dx ?? 0);
+  const cy =
+    frameY +
+    padTop +
+    availH * 0.52 -
+    (uMinY + uMaxY) * 0.5 * s +
+    (nodeState.overviewOffset?.dy ?? 0);
+
+  return { midX, midY, midZ, s, cx, cy, poly };
+}
+
+export function computeAssemblyModuleTransform(
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
+  spec: ModuleAssemblySpec,
+  config: DrawingConfig,
+  nodeState: SheetNodeState,
+) {
+  const mod = spec.module;
+  const localMidY = mod.h * 0.5;
+  const hasFacades = spec.facadeRows.length > 0 && config.enabledViews.includes('front');
+  const showCarcass = config.enabledViews.includes('iso') || !hasFacades;
+  const showDetail = nodeState.enabled;
+  const isPortrait = frameH > frameW;
+
+  const stampW = 48;
+  const stampH = 26;
+  const stampX = frameX + frameW - stampW - 4;
+  const stampY = frameY + 4;
+
+  const totalRowsCount =
+    spec.carcassRows.length +
+    spec.facadeRows.length +
+    spec.countertopRows.length +
+    spec.hardwareRows.length;
+  const estTablesH = Math.min(
+    frameH * (isPortrait ? 0.52 : 0.55),
+    Math.max(48, totalRowsCount * 5.6 + 26),
+  );
+  const topZoneH = isPortrait
+    ? Math.max(82, Math.min(128, frameH - estTablesH - 8))
+    : Math.max(68, Math.min(98, frameH - estTablesH - 8));
+
+  const unitSpan = (() => {
+    const hx = mod.w * 0.5;
+    const hy = mod.h * 0.5;
+    const hz = mod.d * 0.5;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const lx of [-hx, hx]) {
+      for (const ly of [-hy, hy]) {
+        for (const lz of [-hz, hz]) {
+          const u = isoProj({ x: lx, y: ly, z: lz }, 0, 0, 1);
+          minX = Math.min(minX, u.sx);
+          maxX = Math.max(maxX, u.sx);
+          minY = Math.min(minY, u.sy);
+          maxY = Math.max(maxY, u.sy);
+        }
+      }
+    }
+    return { w: Math.max(100, maxX - minX), h: Math.max(100, maxY - minY) };
+  })();
+
+  const viewsTopY = isPortrait ? frameY + 31 : frameY + 10;
+  const viewsAvailH = Math.max(36, topZoneH - (viewsTopY - frameY) - 4);
+  const detailBudgetW = showDetail ? (isPortrait ? 44 : 62) : isPortrait ? 6 : 18;
+  const leftAreaW = isPortrait
+    ? Math.max(60, frameW - 10 - detailBudgetW)
+    : Math.max(60, frameW - stampW - detailBudgetW);
+  const perViewBudgetW = hasFacades ? leftAreaW * 0.44 : leftAreaW * 0.78;
+  const modScale = Math.min(
+    Math.max(20, perViewBudgetW) / unitSpan.w,
+    Math.max(28, viewsAvailH) / unitSpan.h,
+  );
+
+  const baseFacadeCx = frameX + Math.max(28, leftAreaW * 0.26);
+  const baseFacadeCy = viewsTopY + viewsAvailH * 0.52;
+  const facadeCx = baseFacadeCx + (nodeState.facadesOffset?.dx ?? 0);
+  const facadeCy = baseFacadeCy + (nodeState.facadesOffset?.dy ?? 0);
+
+  const baseCarcassCx = hasFacades
+    ? frameX + Math.max(baseFacadeCx - frameX + Math.min(44, leftAreaW * 0.38), leftAreaW * 0.7)
+    : frameX + Math.max(34, leftAreaW * 0.48);
+  const baseCarcassCy = baseFacadeCy;
+  const carcassCx = baseCarcassCx + (nodeState.carcassOffset?.dx ?? 0);
+  const carcassCy = baseCarcassCy + (nodeState.carcassOffset?.dy ?? 0);
+
+  const detailPaperR = Math.min(isPortrait ? 17 : 22, viewsAvailH * 0.4);
+  const defaultDetailX = isPortrait
+    ? frameX + frameW - detailPaperR - 6
+    : Math.max(frameX + detailPaperR + 8, stampX - detailPaperR - 10);
+  const defaultDetailY = isPortrait
+    ? viewsTopY + viewsAvailH * 0.5
+    : frameY + topZoneH * 0.5;
+
+  return {
+    localMidY,
+    hasFacades,
+    showCarcass,
+    showDetail,
+    isPortrait,
+    stampW,
+    stampH,
+    stampX,
+    stampY,
+    topZoneH,
+    modScale,
+    facadeCx,
+    facadeCy,
+    carcassCx,
+    carcassCy,
+    detailPaperR,
+    defaultDetailX,
+    defaultDetailY,
+  };
+}
+
 export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
   frameX,
   frameY,
@@ -452,72 +641,15 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
 
   // Overview Sheet: All modules in isometric with numbered circle callouts
   if (selectedModuleId === '__overview__' || moduleSpecs.length === 0) {
-    const bounds = getRoomBounds(room);
-    const poly = getRoomPolygon(room);
-    const midX = (bounds.minX + bounds.maxX) * 0.5;
-    const midY = room.height * 0.45;
-    const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
-
-    const rawPts: Array<{ x: number; y: number; z: number }> = [];
-    poly.forEach((p) => {
-      rawPts.push({ x: p.x, y: 0, z: p.z });
-      rawPts.push({ x: p.x, y: room.height * 0.3, z: p.z });
-    });
-    modules.forEach((m) => {
-      if (!m.visible) return;
-      const rad = (m.rotationY * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      for (const lx of [-m.w * 0.5, m.w * 0.5]) {
-        for (const ly of [0, m.h]) {
-          for (const lz of [-m.d * 0.5, m.d * 0.5]) {
-            rawPts.push({
-              x: m.x + lx * cos + lz * sin,
-              y: m.y + ly,
-              z: m.z - lx * sin + lz * cos,
-            });
-          }
-        }
-      }
-    });
-
-    let uMinX = Infinity;
-    let uMaxX = -Infinity;
-    let uMinY = Infinity;
-    let uMaxY = -Infinity;
-    rawPts.forEach((p) => {
-      const u = isoProj({ x: p.x - midX, y: p.y - midY, z: p.z - midZ }, 0, 0, 1);
-      uMinX = Math.min(uMinX, u.sx);
-      uMaxX = Math.max(uMaxX, u.sx);
-      uMinY = Math.min(uMinY, u.sy);
-      uMaxY = Math.max(uMaxY, u.sy);
-    });
-    if (!Number.isFinite(uMinX)) {
-      uMinX = -1000;
-      uMaxX = 1000;
-      uMinY = -800;
-      uMaxY = 800;
-    }
-
-    const padX = 24;
-    const padTop = 20;
-    const padBot = 24;
-    const availW = Math.max(40, frameW - padX * 2);
-    const availH = Math.max(40, frameH - padTop - padBot);
-    const spanX = Math.max(100, uMaxX - uMinX);
-    const spanY = Math.max(100, uMaxY - uMinY);
-    const s = Math.min(availW / spanX, availH / spanY);
-    const cx =
-      frameX +
-      frameW * 0.5 -
-      (uMinX + uMaxX) * 0.5 * s +
-      (nodeState.overviewOffset?.dx ?? 0);
-    const cy =
-      frameY +
-      padTop +
-      availH * 0.52 -
-      (uMinY + uMaxY) * 0.5 * s +
-      (nodeState.overviewOffset?.dy ?? 0);
+    const { midX, midY, midZ, s, cx, cy, poly } = computeAssemblyOverviewTransform(
+      frameX,
+      frameY,
+      frameW,
+      frameH,
+      room,
+      modules,
+      nodeState,
+    );
 
     const proj = (p: { x: number; y: number; z: number }) =>
       isoProj({ x: p.x - midX, y: p.y - midY, z: p.z - midZ }, cx, cy, s);
@@ -527,7 +659,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         <g
           className={onStartDragViewPart ? 'cursor-move' : undefined}
           onPointerDown={(e) => {
-            if (!onStartDragViewPart || e.button !== 0) return;
+            if (!onStartDragViewPart || e.button !== 0 || e.altKey || e.shiftKey) return;
             e.stopPropagation();
             onStartDragViewPart('overview', e);
           }}
@@ -830,70 +962,29 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
   // Per-Module Assembly Sheet
   const spec = moduleSpecs.find((s) => s.module.id === selectedModuleId) ?? moduleSpecs[0];
   const mod = spec.module;
-  const localMidY = mod.h * 0.5;
-  const hasFacades = spec.facadeRows.length > 0 && config.enabledViews.includes('front');
-  const showCarcass = config.enabledViews.includes('iso') || !hasFacades;
-  const showDetail = nodeState.enabled;
+  const {
+    localMidY,
+    hasFacades,
+    showCarcass,
+    showDetail,
+    stampW,
+    stampH,
+    stampX,
+    stampY,
+    topZoneH,
+    modScale,
+    facadeCx,
+    facadeCy,
+    carcassCx,
+    carcassCy,
+    detailPaperR,
+    defaultDetailX,
+    defaultDetailY,
+  } = computeAssemblyModuleTransform(frameX, frameY, frameW, frameH, spec, config, nodeState);
 
   const bodyMatColor = MATERIAL_MAP[mod.bodyMaterialId]?.color ?? '#f1e5d1';
   const frontMatColor = MATERIAL_MAP[mod.frontMaterialId]?.color ?? '#e8edf2';
   const topMatColor = MATERIAL_MAP[mod.topMaterialId]?.color ?? '#e5e7eb';
-
-  // Responsive Fit-to-Sheet Zone Allocation
-  const stampW = 48;
-  const stampH = 26;
-  const stampX = frameX + frameW - stampW - 4;
-  const stampY = frameY + 4;
-
-  const totalRowsCount =
-    spec.carcassRows.length +
-    spec.facadeRows.length +
-    spec.countertopRows.length +
-    spec.hardwareRows.length;
-  const estTablesH = Math.min(frameH * 0.55, Math.max(48, totalRowsCount * 5.6 + 26));
-  const topZoneH = Math.max(68, Math.min(98, frameH - estTablesH - 8));
-
-  const unitSpan = (() => {
-    const hx = mod.w * 0.5;
-    const hy = mod.h * 0.5;
-    const hz = mod.d * 0.5;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const lx of [-hx, hx]) {
-      for (const ly of [-hy, hy]) {
-        for (const lz of [-hz, hz]) {
-          const u = isoProj({ x: lx, y: ly, z: lz }, 0, 0, 1);
-          minX = Math.min(minX, u.sx);
-          maxX = Math.max(maxX, u.sx);
-          minY = Math.min(minY, u.sy);
-          maxY = Math.max(maxY, u.sy);
-        }
-      }
-    }
-    return { w: Math.max(100, maxX - minX), h: Math.max(100, maxY - minY) };
-  })();
-
-  const leftAreaW = frameW - stampW - (showDetail ? 62 : 18);
-  const perViewBudgetW = hasFacades ? leftAreaW * 0.42 : leftAreaW * 0.72;
-  const modScale = Math.min(
-    Math.max(20, perViewBudgetW) / unitSpan.w,
-    Math.max(30, topZoneH - 22) / unitSpan.h,
-  );
-  const baseFacadeCx = frameX + Math.max(32, leftAreaW * 0.26);
-  const baseFacadeCy = frameY + 10 + (topZoneH - 12) * 0.52;
-  const facadeCx = baseFacadeCx + (nodeState.facadesOffset?.dx ?? 0);
-  const facadeCy = baseFacadeCy + (nodeState.facadesOffset?.dy ?? 0);
-
-  // Default layout: Left = Facades (when present), Right = Module/Carcass
-  const baseCarcassCx =
-    hasFacades
-      ? frameX + Math.max(baseFacadeCx - frameX + 44, leftAreaW * 0.7)
-      : frameX + Math.max(36, leftAreaW * 0.45);
-  const baseCarcassCy = baseFacadeCy;
-  const carcassCx = baseCarcassCx + (nodeState.carcassOffset?.dx ?? 0);
-  const carcassCy = baseCarcassCy + (nodeState.carcassOffset?.dy ?? 0);
 
   // Planar axes in isometric projection for target squares
   const isoXVec = {
@@ -1215,9 +1306,6 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
   })();
 
   const detailDiameterMm = Math.max(60, Math.min(800, nodeState.diameterMm || 220));
-  const detailPaperR = Math.min(22, (topZoneH - 16) * 0.42);
-  const defaultDetailX = Math.max(frameX + detailPaperR + 8, stampX - detailPaperR - 10);
-  const defaultDetailY = frameY + topZoneH * 0.5;
   const detailCenterX = nodeState.insetPos
     ? Math.max(frameX + detailPaperR + 2, Math.min(frameX + frameW - detailPaperR - 2, nodeState.insetPos.x))
     : defaultDetailX;
@@ -1354,7 +1442,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
     startY: number,
   ): { el: React.ReactNode; endY: number } => {
     if (rows.length === 0 || startY + 10 > frameY + frameH) return { el: null, endY: startY };
-    const cols = [
+    const rawCols = [
       { label: 'Поз.', w: 11, align: 'center' as const },
       { label: 'Наименование детали', w: 42, align: 'left' as const },
       { label: 'Кол-во', w: 12, align: 'center' as const },
@@ -1367,6 +1455,9 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
       { label: 'Материал', w: Math.max(24, tableW - 165), align: 'left' as const },
       { label: 'Примеч.', w: 26, align: 'left' as const },
     ];
+    const rawSum = rawCols.reduce((acc, c) => acc + c.w, 0);
+    const colScale = rawSum > tableW ? tableW / rawSum : 1;
+    const cols = rawCols.map((c) => ({ ...c, w: c.w * colScale }));
 
     const colOffsets: number[] = [];
     let accX = tableX;
@@ -1669,7 +1760,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         <g
           className={onStartDragViewPart ? 'cursor-move' : undefined}
           onPointerDown={(e) => {
-            if (!onStartDragViewPart || e.button !== 0) return;
+            if (!onStartDragViewPart || e.button !== 0 || e.altKey || e.shiftKey) return;
             e.stopPropagation();
             onStartDragViewPart('facades', e);
           }}
@@ -1727,7 +1818,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
                   key={`f-call-${c.row.position}`}
                   className={onStartDragContourCallout ? 'cursor-grab active:cursor-grabbing' : undefined}
                   onPointerDown={(e) => {
-                    if (!onStartDragContourCallout || e.button !== 0 || !facadeBuilt.rect) return;
+                    if (!onStartDragContourCallout || e.button !== 0 || e.altKey || e.shiftKey || !facadeBuilt.rect) return;
                     e.stopPropagation();
                     onStartDragContourCallout(c.contourKey, facadeBuilt.rect, e);
                   }}
@@ -1785,7 +1876,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
         <g
           className={onStartDragViewPart ? 'cursor-move' : undefined}
           onPointerDown={(e) => {
-            if (!onStartDragViewPart || e.button !== 0) return;
+            if (!onStartDragViewPart || e.button !== 0 || e.altKey || e.shiftKey) return;
             e.stopPropagation();
             onStartDragViewPart('carcass', e);
           }}
@@ -1843,7 +1934,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
                   key={`c-call-${c.row.position}`}
                   className={onStartDragContourCallout ? 'cursor-grab active:cursor-grabbing' : undefined}
                   onPointerDown={(e) => {
-                    if (!onStartDragContourCallout || e.button !== 0 || !carcassBuilt.rect) return;
+                    if (!onStartDragContourCallout || e.button !== 0 || e.altKey || e.shiftKey || !carcassBuilt.rect) return;
                     e.stopPropagation();
                     onStartDragContourCallout(c.contourKey, carcassBuilt.rect, e);
                   }}
@@ -1931,7 +2022,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
           <g
             className={onStartDragFocus ? 'cursor-move' : undefined}
             onPointerDown={(e) => {
-              if (!onStartDragFocus || e.button !== 0) return;
+              if (!onStartDragFocus || e.button !== 0 || e.altKey || e.shiftKey) return;
               e.stopPropagation();
               onStartDragFocus(e);
             }}
@@ -1971,7 +2062,7 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
           <g
             className={onStartDragInset ? 'cursor-move' : undefined}
             onPointerDown={(e) => {
-              if (!onStartDragInset || e.button !== 0) return;
+              if (!onStartDragInset || e.button !== 0 || e.altKey || e.shiftKey) return;
               e.stopPropagation();
               onStartDragInset(e, { x: detailCenterX, y: detailCenterY });
             }}

@@ -19,7 +19,6 @@ export interface NarrationBuildResult {
 const RENDER_MODE_RU: Record<RenderMode, string> = {
   wireframe: 'Каркас (линии)',
   sketch: 'Набросок с тенями',
-  'hidden-line': 'Скрытие линий',
   color: 'Заливка цветом',
   'color-contours': 'Цвет с контурами',
   textured: 'Текстуры с линиями',
@@ -456,24 +455,6 @@ export function describeSectionAction(
   };
 }
 
-export function describeTimelapseStep(
-  mod: SceneModule,
-  stepIndex: number,
-  totalSteps: number,
-  detail: NarrationDetailStyle,
-): NarrationBuildResult {
-  const matFront = MATERIAL_MAP[mod.frontMaterialId]?.name ?? '';
-  const hasFaces = mod.doorCount > 0 || mod.drawerCount > 0;
-  return {
-    title: `Модуль №${stepIndex} из ${totalSteps}`,
-    category: 'module',
-    phrase:
-      detail === 'detailed'
-        ? `Собираем изделие №${stepIndex}: «${mod.name}» размером ${Math.round(mod.w)} на ${Math.round(mod.h)} миллиметров${hasFaces && matFront ? `, фасады «${matFront}»` : ''}.`
-        : `Модуль №${stepIndex}: собираем «${mod.name}».`,
-  };
-}
-
 export function describeAssemblySubstep(
   mod: SceneModule,
   stepIndex: number,
@@ -544,20 +525,6 @@ export function describeAssemblySubstep(
         phrase: `Устанавливаем собранный модуль «${mod.name}» на проектное место.`,
       };
   }
-}
-
-export function describeScenario2Cue(
-  title: string,
-  phraseDetailed: string,
-  phraseConcise: string,
-  category: RecordedCueCategory,
-  detail: NarrationDetailStyle,
-): NarrationBuildResult {
-  return {
-    title,
-    category,
-    phrase: detail === 'detailed' ? phraseDetailed : phraseConcise,
-  };
 }
 
 function formatSrtTimestamp(sec: number): string {

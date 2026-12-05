@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Схема: единый список деталей</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#0f172a;--mut:#64748b;--line:#94a3b8;
+--ok-b:#dcfce7;--ok-s:#16a34a;--wa-b:#fef3c7;--wa-s:#d97706;--no-b:#e2e8f0;--no-s:#64748b;--core-b:#dbeafe;--core-s:#2563eb;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--card:#1e293b;--ink:#f1f5f9;--mut:#94a3b8;--line:#64748b;
+--ok-b:#14532d;--ok-s:#4ade80;--wa-b:#78350f;--wa-s:#fbbf24;--no-b:#334155;--no-s:#94a3b8;--core-b:#1e3a8a;--core-s:#60a5fa}}
+:root[data-theme="dark"]{--bg:#0f172a;--card:#1e293b;--ink:#f1f5f9;--mut:#94a3b8;--line:#64748b;
+--ok-b:#14532d;--ok-s:#4ade80;--wa-b:#78350f;--wa-s:#fbbf24;--no-b:#334155;--no-s:#94a3b8;--core-b:#1e3a8a;--core-s:#60a5fa}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Plus Jakarta Sans",-apple-system,"Segoe UI",sans-serif;line-height:1.45}
+main{max-width:1040px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:0 0 6px}
+p.lead{margin:0 0 16px;color:var(--mut);font-size:14px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;margin:0 0 14px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:14px;height:14px;border-radius:4px;border:2px solid;display:inline-block}
+.wrap{overflow-x:auto;background:var(--card);border-radius:12px;padding:10px;border:1px solid var(--line)}
+svg{display:block;min-width:760px;width:100%;height:auto}
+svg text{fill:var(--ink);font-family:inherit}
+.t1{font-size:14px;font-weight:700}.t2{font-size:11.5px;fill:var(--mut)}
+.ok{fill:var(--ok-b);stroke:var(--ok-s);stroke-width:2}
+.wa{fill:var(--wa-b);stroke:var(--wa-s);stroke-width:2}
+.no{fill:var(--no-b);stroke:var(--no-s);stroke-width:2;stroke-dasharray:6 4}
+.core{fill:var(--core-b);stroke:var(--core-s);stroke-width:3}
+.ln{fill:none;stroke:var(--line);stroke-width:2;marker-end:url(#ar)}
+.lab{font-size:11px;font-weight:600;fill:var(--mut)}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:16px}
+.rules div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13.5px}
+.rules b{display:block;margin-bottom:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>Как всё должно быть устроено</h1>
+<p class="lead">Шкаф один раз превращается в единый список деталей и фурнитуры. Размеры считает только генератор, данные производителей лежат отдельным справочником. Всё остальное читает готовый список.</p>
+<div class="legend">
+<span><i style="background:var(--ok-b);border-color:var(--ok-s)"></i>есть и работает, или данные получены</span>
+<span><i style="background:var(--wa-b);border-color:var(--wa-s)"></i>частично, или считает сам: переключить на список</span>
+<span><i style="background:var(--no-b);border-color:var(--no-s);border-style:dashed"></i>нужно построить / позже</span>
+</div>
+<div class="wrap">
+<svg viewBox="0 0 1000 700" role="img" aria-label="Блок-схема: исходные данные, два генератора, единый список, потребители, выходы">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--line)"/></marker></defs>
+
+<text x="20" y="18" class="lab">1. ИСХОДНЫЕ ДАННЫЕ</text>
+<rect class="ok" x="20" y="28" width="176" height="70" rx="10"/><text class="t1" x="32" y="54">Комната</text><text class="t2" x="32" y="74">стены, окна, двери</text>
+<rect class="ok" x="221" y="28" width="176" height="70" rx="10"/><text class="t1" x="233" y="54">Тип корпуса</text><text class="t2" x="233" y="74">8 вариантов из PDF</text>
+<rect class="wa" x="422" y="28" width="176" height="70" rx="10"/><text class="t1" x="434" y="54">Правила автора</text><text class="t2" x="434" y="74">16 мм, 1 мм, цоколь 15/20</text>
+<rect class="ok" x="623" y="28" width="176" height="70" rx="10"/><text class="t1" x="635" y="54">Материалы, кромка</text><text class="t2" x="635" y="74">плиты, цены, 0,4 и 0,8</text>
+<rect class="wa" x="824" y="28" width="176" height="70" rx="10"/><text class="t1" x="836" y="54">Справочник фурн.</text><text class="t2" x="836" y="74">таблицы производителей</text>
+
+<path class="ln" d="M108 98V118H100V160"/><path class="ln" d="M309 98V118H230V160"/><path class="ln" d="M510 98V124H360V160"/><path class="ln" d="M711 98V134H490V160"/><path class="ln" d="M912 98V124H760V160"/>
+
+<text x="20" y="150" class="lab">2. ОДИН РАСЧЁТ</text>
+<rect class="no" x="20" y="160" width="500" height="100" rx="10"/>
+<text class="t1" x="36" y="186">Генератор корпуса</text>
+<text class="t2" x="36" y="206">накладная горизонталь = ширина × глубина</text>
+<text class="t2" x="36" y="222">вкладная = (ширина − 2t) × (глубина − 1)</text>
+<text class="t2" x="36" y="238">боковина = высота − t за каждую накладную</text>
+<text class="t2" x="36" y="254">сверка: 400×600×300 даёт 584 · 400 · 368 · 299</text>
+<rect class="no" x="540" y="160" width="440" height="100" rx="10"/>
+<text class="t1" x="556" y="186">Правила фурнитуры</text>
+<text class="t2" x="556" y="206">петли: тип, наложение, планка, зазор</text>
+<text class="t2" x="556" y="222">подъёмники: положение от высоты корпуса</text>
+<text class="t2" x="556" y="238">крепёж: «от базы» или симметрично, шаг 32</text>
+<path class="ln" d="M270 260V290"/><path class="ln" d="M700 260V290"/>
+
+<text x="200" y="282" class="lab">3. ЕДИНЫЙ СПИСОК</text>
+<rect class="core" x="200" y="290" width="560" height="104" rx="12"/>
+<text class="t1" x="220" y="318">Список деталей и фурнитуры</text>
+<text class="t2" x="220" y="340">деталь: название · размеры · место в шкафу · материал · кромка · обработки</text>
+<text class="t2" x="220" y="360">фурнитура: петли, подъёмники, стяжки, шканты: у каждой своя позиция</text>
+<text class="t2" x="220" y="380">ниже по схеме ничего не считается заново</text>
+<rect class="ok" x="20" y="290" width="150" height="104" rx="10"/><text class="t1" x="34" y="320">Редактор сцены</text><text class="t2" x="34" y="340">двигаете, меняете</text><text class="t2" x="34" y="358">размеры и число</text><text class="t2" x="34" y="376">дверей шкафа целиком</text>
+<path class="ln" d="M170 342H198"/><text class="lab" x="22" y="282">меняет параметры</text>
+
+<text x="20" y="438" class="lab">4. ЧИТАЮТ СПИСОК</text>
+<path class="ln" d="M240 394V416H110V460"/><path class="ln" d="M330 394V416H305V460"/><path class="ln" d="M480 394V460"/><path class="ln" d="M630 394V416H695V460"/><path class="ln" d="M720 394V406H890V460"/>
+<rect class="wa" x="20" y="460" width="180" height="62" rx="10"/><text class="t1" x="34" y="486">3D-сцена</text><text class="t2" x="34" y="506">панели и петли</text>
+<rect class="wa" x="215" y="460" width="180" height="62" rx="10"/><text class="t1" x="229" y="486">Разрезы</text><text class="t2" x="229" y="506">штриховка деталей</text>
+<rect class="wa" x="410" y="460" width="180" height="62" rx="10"/><text class="t1" x="424" y="486">Смета</text><text class="t2" x="424" y="506">площадь, кромка, цена</text>
+<rect class="wa" x="605" y="460" width="180" height="62" rx="10"/><text class="t1" x="619" y="486">Карта раскроя</text><text class="t2" x="619" y="506">позиции, размеры</text>
+<rect class="wa" x="800" y="460" width="180" height="62" rx="10"/><text class="t1" x="814" y="486">Чертежи</text><text class="t2" x="814" y="506">листы, размеры, выноски</text>
+
+<text x="20" y="588" class="lab">5. ВЫХОД</text>
+<path class="ln" d="M500 522V610"/><path class="ln" d="M695 522V560H680V610"/><path class="ln" d="M890 522V570H650V610"/>
+<path class="ln" d="M760 342H992V645H982"/>
+<rect class="ok" x="20" y="610" width="680" height="70" rx="10"/><text class="t1" x="36" y="638">Печать, PDF, таблица CSV</text><text class="t2" x="36" y="658">смета, карта раскроя, листы чертежей</text>
+<rect class="no" x="720" y="610" width="260" height="70" rx="10"/><text class="t1" x="736" y="638">Базис (позже)</text><text class="t2" x="736" y="658">панели строятся скриптом из списка</text>
+</svg>
+</div>
+<div class="rules">
+<div><b>Правило 1. Размеры считаются один раз.</b>Если число встречается в двух местах, одно из них лишнее.</div>
+<div><b>Правило 2. Данные отдельно, правила отдельно.</b>Таблицы производителей лежат в справочнике, формулы подбора один раз в коде. Новая марка петли добавляется листом данных.</div>
+<div><b>Правило 3. Базис ничего не придумывает.</b>Он получает готовый список и строит по нему.</div>
+<div><b>Пока нет.</b>Рисунок присадки (отверстия), листы на стяжку и шкант, подъёмники кроме HF, полунакладная и вкладная петля прочитаны не до конца.</div>
+</div>
+</main>
+</body>
+</html>

@@ -846,6 +846,16 @@ export const GostBorderAndRotatedHeader: React.FC<{
   mainStrokeMm?: number;
   roomLabel?: string;
 }> = ({ frameX, frameY, frameW, frameH, mainStrokeMm = 0.28, roomLabel }) => {
+  const safeLabel = (roomLabel ?? '').trim();
+  const maxBoxW = Math.max(44, frameW * 0.54);
+  const titleBoxW = safeLabel
+    ? Math.min(maxBoxW, Math.max(44, safeLabel.length * 2.25 + 8))
+    : 44;
+  const titleFontSize = safeLabel
+    ? Math.max(2.15, Math.min(3.5, ((titleBoxW - 5) / Math.max(1, safeLabel.length)) * 1.65))
+    : 3.5;
+  const clipId = `gost-hdr-clip-${Math.round(frameW)}-${Math.round(frameH)}`;
+
   return (
     <g>
       <rect
@@ -858,28 +868,34 @@ export const GostBorderAndRotatedHeader: React.FC<{
         strokeWidth={mainStrokeMm}
       />
 
-      {roomLabel && (
+      {safeLabel && (
         <g>
+          <defs>
+            <clipPath id={clipId}>
+              <rect x={frameX + 1} y={frameY + 0.3} width={titleBoxW - 2} height={7} />
+            </clipPath>
+          </defs>
           <rect
             x={frameX}
             y={frameY}
-            width={44}
+            width={titleBoxW}
             height={7.5}
             fill="#ffffff"
             stroke="#0f172a"
             strokeWidth={mainStrokeMm * 0.85}
           />
           <text
-            x={frameX + 22}
-            y={frameY + 5.2}
+            x={frameX + titleBoxW * 0.5}
+            y={frameY + 5.1}
             textAnchor="middle"
-            fontSize={3.5}
+            fontSize={titleFontSize}
             fontFamily="serif"
             fontStyle="italic"
             fontWeight={600}
             fill="#1e3a8a"
+            clipPath={`url(#${clipId})`}
           >
-            {roomLabel}
+            {safeLabel}
           </text>
         </g>
       )}
@@ -902,44 +918,73 @@ export const GostForm1StampSvg: React.FC<{
   config: DrawingConfig;
   scaleLabel: string;
 }> = ({ x, y, w, h, roomLabel, orderNumber, subtitle, config, scaleLabel }) => {
-  const leftW = Math.min(46, w * 0.3);
-  const rightW = Math.min(34, w * 0.24);
-  const midW = w - leftW - rightW;
+  const leftW = Math.min(44, w * 0.31);
+  const rightW = Math.min(32, w * 0.23);
+  const midW = Math.max(24, w - leftW - rightW);
   const midRowY = y + h * 0.5;
+  const mainTitle = `${roomLabel}${orderNumber ? ` · ${orderNumber}` : ''}`;
+  const mainTitleFont = Math.max(
+    1.95,
+    Math.min(3.15, ((midW - 4) / Math.max(1, mainTitle.length)) * 1.65),
+  );
+  const subTitleFont = Math.max(
+    1.75,
+    Math.min(2.45, ((midW - 4) / Math.max(1, (subtitle || ' ').length)) * 1.7),
+  );
+  const leftTextFont = Math.max(1.65, Math.min(2.15, (leftW / 24) * 1.15));
+  const stampId = `stamp-clip-${Math.round(x)}-${Math.round(y)}-${Math.round(w)}`;
 
   return (
     <g>
+      <defs>
+        <clipPath id={`${stampId}-l`}>
+          <rect x={x + 0.8} y={y + 0.4} width={Math.max(8, leftW - 1.6)} height={h - 0.8} />
+        </clipPath>
+        <clipPath id={`${stampId}-m`}>
+          <rect x={x + leftW + 0.8} y={y + 0.4} width={Math.max(8, midW - 1.6)} height={h - 0.8} />
+        </clipPath>
+        <clipPath id={`${stampId}-r`}>
+          <rect
+            x={x + leftW + midW + 0.8}
+            y={y + 0.4}
+            width={Math.max(8, rightW - 1.6)}
+            height={h - 0.8}
+          />
+        </clipPath>
+      </defs>
       <rect x={x} y={y} width={w} height={h} fill="#ffffff" stroke="#0f172a" strokeWidth={0.55} />
       <line x1={x + leftW} y1={y} x2={x + leftW} y2={y + h} stroke="#0f172a" strokeWidth={0.4} />
       <line x1={x + leftW + midW} y1={y} x2={x + leftW + midW} y2={y + h} stroke="#0f172a" strokeWidth={0.4} />
       <line x1={x} y1={midRowY} x2={x + w} y2={midRowY} stroke="#0f172a" strokeWidth={0.3} />
 
       {/* Left: Author & Checker */}
-      <text x={x + 2} y={y + h * 0.34} fontSize={2.2} fill="#334155">
+      <text x={x + 1.8} y={y + h * 0.34} fontSize={leftTextFont} fill="#334155" clipPath={`url(#${stampId}-l)`}>
         Разраб.: <tspan fill="#1e3a8a" fontStyle="italic">{config.stamp.author || '—'}</tspan>
       </text>
-      <text x={x + 2} y={y + h * 0.82} fontSize={2.2} fill="#334155">
+      <text x={x + 1.8} y={y + h * 0.82} fontSize={leftTextFont} fill="#334155" clipPath={`url(#${stampId}-l)`}>
         Пров.: <tspan fill="#1e3a8a" fontStyle="italic">{config.stamp.checker || '—'}</tspan>
       </text>
 
       {/* Center: Room / Project + Order & Subtitle */}
       <text
         x={x + leftW + midW * 0.5}
-        y={y + h * 0.36}
+        y={y + h * 0.35}
         textAnchor="middle"
-        fontSize={3.2}
+        fontSize={mainTitleFont}
         fontWeight={700}
         fill="#1e3a8a"
+        clipPath={`url(#${stampId}-m)`}
       >
-        {roomLabel}{orderNumber ? ` · ${orderNumber}` : ''}
+        {mainTitle}
       </text>
       <text
         x={x + leftW + midW * 0.5}
-        y={y + h * 0.82}
+        y={y + h * 0.81}
         textAnchor="middle"
-        fontSize={2.5}
+        fontSize={subTitleFont}
         fontStyle="italic"
         fill="#0f172a"
+        clipPath={`url(#${stampId}-m)`}
       >
         {subtitle}
       </text>
@@ -949,9 +994,10 @@ export const GostForm1StampSvg: React.FC<{
         x={x + leftW + midW + rightW * 0.5}
         y={y + h * 0.34}
         textAnchor="middle"
-        fontSize={2.25}
+        fontSize={2.15}
         fontFamily="JetBrains Mono, monospace"
         fill="#0f172a"
+        clipPath={`url(#${stampId}-r)`}
       >
         М {scaleLabel}
       </text>
@@ -959,9 +1005,10 @@ export const GostForm1StampSvg: React.FC<{
         x={x + leftW + midW + rightW * 0.5}
         y={y + h * 0.82}
         textAnchor="middle"
-        fontSize={2.25}
+        fontSize={2.15}
         fontFamily="JetBrains Mono, monospace"
         fill="#1e3a8a"
+        clipPath={`url(#${stampId}-r)`}
       >
         Л. {config.stamp.sheetNumber}/{config.stamp.sheetsTotal}
       </text>

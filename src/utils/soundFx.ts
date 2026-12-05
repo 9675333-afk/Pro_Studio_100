@@ -172,34 +172,6 @@ export function playInteriorCascadeNote(stepIndex: number, totalSteps = 1): void
   }
 }
 
-/**
- * Subtle tactile live tick while dragging the interior probe across each new shelf/divider.
- */
-export function playInteriorLiveTick(segmentIndex: number): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  try {
-    const now = ctx.currentTime;
-    const freq = INTERIOR_FREQS[Math.max(0, segmentIndex) % INTERIOR_FREQS.length];
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq * 1.25, now);
-    osc.frequency.exponentialRampToValueAtTime(freq, now + 0.045);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.032, now + 0.005);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.09);
-  } catch {
-    // Ignore
-  }
-}
-
 export function playInteriorCompleteChime(): void {
   const ctx = getAudioContext();
   if (!ctx) return;

@@ -2333,39 +2333,6 @@ export function createPro100GridTexture(
   return tex;
 }
 
-export interface ProceduralTextureCacheStats {
-  total: number;
-  colorCount: number;
-  bumpCount: number;
-  roughnessCount: number;
-  utilityCount: number;
-  keys: string[];
-}
-
-export function getProceduralTextureCacheStats(): ProceduralTextureCacheStats {
-  const keys = Array.from(textureCache.keys());
-  let bumpCount = 0;
-  let roughnessCount = 0;
-  let utilityCount = 0;
-  let colorCount = 0;
-
-  for (const k of keys) {
-    if (k.includes('__bump__') || k.includes('__normal__')) bumpCount += 1;
-    else if (k.includes('__roughness__')) roughnessCount += 1;
-    else if (k.startsWith('grid_') || k.startsWith('__pro100_')) utilityCount += 1;
-    else colorCount += 1;
-  }
-
-  return {
-    total: keys.length,
-    colorCount,
-    bumpCount,
-    roughnessCount,
-    utilityCount,
-    keys,
-  };
-}
-
 export function syncSectionMaterialsSide(
   doubleSide: boolean,
   root?: THREE.Object3D,

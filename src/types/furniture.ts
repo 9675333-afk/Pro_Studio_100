@@ -336,7 +336,6 @@ export interface CustomDimension {
 export type RenderMode =
   | 'wireframe'
   | 'sketch'
-  | 'hidden-line'
   | 'color'
   | 'color-contours'
   | 'textured'
@@ -402,6 +401,13 @@ export interface CostCategorySummary {
   cost: number;
 }
 
+export interface EstimateGap {
+  kind: 'material' | 'hdf' | 'edge' | 'hardware';
+  itemId: string;
+  label: string;
+  reason: 'missing-price' | 'zero-price';
+}
+
 export interface BOMResult {
   parts: PartRow[];
   summary: CostCategorySummary[];
@@ -420,6 +426,7 @@ export interface BOMResult {
     rods: number;
     sinks: number;
   };
+  priceGaps?: EstimateGap[];
 }
 
 export type DrawingViewType = 'top' | 'front' | 'right' | 'iso';

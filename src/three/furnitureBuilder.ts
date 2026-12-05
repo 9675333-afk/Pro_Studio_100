@@ -872,7 +872,7 @@ function resolveMaterialForMode(
   roleKey: string,
 ): THREE.Material {
   if (renderMode === 'wireframe') return wireframeDepthMat;
-  if (renderMode === 'sketch' || renderMode === 'hidden-line') return hiddenLineWhiteMat;
+  if (renderMode === 'sketch') return hiddenLineWhiteMat;
   if (renderMode === 'color' || renderMode === 'color-contours') {
     return getColorVariant(baseMat, roleKey);
   }
@@ -908,8 +908,7 @@ function attachModeEdges(
   const showEdges =
     renderMode === 'color-contours' ||
     renderMode === 'translucent' ||
-    ((renderMode === 'sketch' || renderMode === 'hidden-line' || renderMode === 'textured') &&
-      withEdges);
+    ((renderMode === 'sketch' || renderMode === 'textured') && withEdges);
 
   if (!showEdges) return;
 
@@ -919,8 +918,7 @@ function attachModeEdges(
     renderMode === 'color-contours' ||
     renderMode === 'translucent' ||
     renderMode === 'textured' ||
-    renderMode === 'sketch' ||
-    renderMode === 'hidden-line'
+    renderMode === 'sketch'
       ? strongEdgeLineMat
       : sharedEdgeLineMat;
   const line = new THREE.LineSegments(edges, edgeMat);

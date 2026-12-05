@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FileSpreadsheet, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, RotateCcw, X } from 'lucide-react';
 import { MATERIALS, createDefaultPriceConfig } from '../data/materials';
 import { BOMResult, PriceConfig } from '../types/furniture';
 import { exportBOMtoCSV, formatCurrency } from '../utils/costCalculator';
@@ -167,6 +167,30 @@ export const CostModal: React.FC<CostModalProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {bom.priceGaps && bom.priceGaps.length > 0 && (
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <div className="font-semibold">
+                      Неполные данные прайс-листа ({bom.priceGaps.length})
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-amber-800">
+                      Для позиций ниже не задана цена или указан 0 ₽ — уточните стоимость во вкладке «Прайс-лист»:
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {bom.priceGaps.map((gap) => (
+                        <span
+                          key={`${gap.kind}-${gap.itemId}`}
+                          className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900"
+                        >
+                          {gap.label} ({gap.reason === 'missing-price' ? 'нет в прайсе' : '0 ₽'})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-lg border border-slate-200 p-4">
                 <h3 className="text-xs font-semibold text-slate-800 mb-2">

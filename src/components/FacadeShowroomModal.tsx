@@ -22,6 +22,7 @@ import { MATERIAL_MAP, MATERIALS, getEffectiveMaterialRoughness } from '../data/
 import { PriceConfig, SceneModule } from '../types/furniture';
 import { getFurnitureMaterial } from '../three/proceduralTextures';
 import { getMilledFrontGeometry } from '../three/furnitureBuilder';
+import { getWebGLSupportState } from '../utils/webglSupport';
 
 export type LuminaireType = 'track-spots' | 'grazing-raking' | 'studio-softbox' | 'evening-gallery';
 
@@ -272,20 +273,8 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     const initW = Math.max(container.clientWidth, 320);
     const initH = Math.max(container.clientHeight, 320);
 
-    // Detect software WebGL (SwiftShader / llvmpipe / WARP)
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return false;
-      }
-    })();
+    const { supported, isSoftwareGl } = getWebGLSupportState();
+    if (!supported) return;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -326,11 +315,8 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     controls.target.copy(defaultCamTarget);
     controls.update();
 
-    // Mandatory studio environment map via RoomEnvironment
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envRT.texture;
-    pmremGenerator.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    let envRafId = 0;
 
     // Initialize RectAreaLight uniforms when GPU-capable
     if (!isSoftwareGl) {
@@ -1154,6 +1140,15 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     requestRenderRef.current = requestRender;
     requestRender();
 
+    envRafId = requestAnimationFrame(() => {
+      if (disposed) return;
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envRT.texture;
+      pmremGenerator.dispose();
+      requestRender();
+    });
+
     // ResizeObserver for crisp responsive viewport
     const handleResize = () => {
       if (!container || disposed) return;
@@ -1170,6 +1165,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      cancelAnimationFrame(envRafId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
 
@@ -1182,7 +1178,7 @@ export const FacadeShowroomModal: React.FC<FacadeShowroomModalProps> = ({
       controls.removeEventListener('change', onControlsChange);
       controls.dispose();
 
-      envRT.dispose();
+      envRT?.dispose();
       contactShadowTex.dispose();
       for (const g of localGeos) g.dispose();
       for (const m of localMats) m.dispose();

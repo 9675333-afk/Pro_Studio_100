@@ -1,0 +1,331 @@
+﻿.gitignore
+CONTEXT.md
+DECISIONS.md
+jsconfig.json
+package-lock.json
+package.json
+README.md
+STATUS.md
+structure.txt
+Независимое проектирование базы.md
+.zwork\.gitignore
+.zwork\artifacts\00ce2234-be57-41d3-8008-5502903b7c57\DECISIONS.md
+.zwork\artifacts\0a594e01-193c-4716-a0cd-775a41a3b749\index.js
+.zwork\artifacts\15398c6e-fad6-4b11-b8ab-678ebcf3f66c\snapshot.test.js
+.zwork\artifacts\17cb9ba9-07b3-4a6a-b349-0037e7a7a571\release.test.js
+.zwork\artifacts\1a41d796-0a79-4433-8cbd-c15ebdef67e9\index.js
+.zwork\artifacts\1ce71a2d-00e7-4e79-8976-ff8a8e9db756\README.md
+.zwork\artifacts\1d2295e1-59a7-40ba-9b10-9ac8e98507c9\snapshot.test.js
+.zwork\artifacts\1eff05a4-e965-4f5c-b94c-720f47c45419\index.js
+.zwork\artifacts\29f383eb-c7cb-4489-8668-85f2555c408b\release.js
+.zwork\artifacts\2a737c71-af3b-4355-ba7a-a177a9bb6cce\index.js
+.zwork\artifacts\616770f6-c562-4c64-bc89-eb633efeb8e3\snapshot.test.js
+.zwork\artifacts\68591278-c428-4360-9a08-4fa6cb54b7f7\release.js
+.zwork\artifacts\726fcec8-3ba1-4b89-914a-aaa548e4392f\index.js
+.zwork\artifacts\7656bae3-e4c2-4047-8c59-0e9ac1513aca\release.test.js
+.zwork\artifacts\7beb2ae3-bb7b-4b8e-9257-d0f5d194f0e0\CONTEXT.md
+.zwork\artifacts\7f1e92fb-5204-4051-9e45-6bb2c2ba1f0f\README.md
+.zwork\artifacts\8278e81f-5526-4642-b292-bf65e5a0d1ac\snapshot.test.js
+.zwork\artifacts\8464edec-9a88-4735-a1ad-55bdd9943715\release.js
+.zwork\artifacts\88f91cf0-90db-468c-af73-88bb2cf1cefd\index.js
+.zwork\artifacts\8cb50f62-9e17-436b-a56c-70295afb5931\release.js
+.zwork\artifacts\913218fa-ea7e-494f-b5ea-b83a3b3a896f\release.js
+.zwork\artifacts\9b69272b-b396-4669-9350-c7d67c63ad21\release.js
+.zwork\artifacts\9f4a0839-80b3-48df-b74c-21d898952aa5\release.js
+.zwork\artifacts\b2be833a-487c-4696-b75c-700c87ceda85\release.test.js
+.zwork\artifacts\b939f4d9-cd46-4618-b905-07fc9501d309\DECISIONS.md
+.zwork\artifacts\bb53e805-fb24-401e-a325-126f5fb44ec7\index.js
+.zwork\artifacts\bec2844f-1043-432c-9768-44b2f039e1c6\release.js
+.zwork\artifacts\c759e6d6-a3cf-412d-aef6-c537cade6f40\snapshot.test.js
+.zwork\artifacts\cb103615-4b4c-4c9b-aa45-c51944a1a284\release.js
+.zwork\artifacts\d06cb1b5-901f-4b31-9c61-d011f484fd8f\README.md
+.zwork\artifacts\d1c162cb-3ce2-4b67-88fe-ebd604fc573f\release.js
+.zwork\artifacts\d5761b06-4eec-4eb2-9cb5-09ad33716d32\CONTEXT.md
+.zwork\artifacts\d6ee3117-f4ff-48f8-8cc3-7055defa20ef\release.test.js
+.zwork\artifacts\d94452e6-9eee-4571-bcdb-1a1c7ba25d09\release.test.js
+.zwork\artifacts\e15f7559-b475-4367-a7dc-2356d7b32e37\index.js
+.zwork\artifacts\ebfbfe0c-63af-450e-afea-241d02069d14\index.js
+.zwork\artifacts\f2795030-999c-4f95-b47d-043360de480c\README.md
+.zwork\artifacts\f7ea39f8-f140-42dc-9084-a154cdfef6c1\release.js
+.zwork\artifacts\fa0d00e2-019c-41bb-960b-b3db0d4c26a3\release.test.js
+.zwork\artifacts\fd44e2c9-4c69-4d37-abf6-93e8d4b9bd99\release.js
+.zwork\attachments\799e24c6-6545-419e-98a1-38c9f0488091\pasted_text_20261126T074508734Z_e6318a56.txt
+.zwork\derived\catalog-summary.json
+app\release.js
+app\settings.js
+calc\bom\index.js
+calc\estimate\index.js
+calc\pricing\index.js
+catalog\import\index.js
+catalog\match\index.js
+catalog\materials\index.js
+catalog\templates\corpus-v1.json
+catalog\templates\index.js
+contracts\canon-v1.js
+contracts\contracts.js
+contracts\types-confirmed.js
+contracts\types-document.js
+contracts\types-new.js
+contracts\types-projection.js
+contracts\types-release.js
+contracts\types-revision.js
+contracts\types-storage.js
+contracts\.zwork\.gitignore
+contracts\.zwork\artifacts\2c91960a-0ff3-47c7-ba8c-85ddecb3c3e3\contracts.js
+core\diff\index.js
+core\document\index.js
+core\snapshot\index.js
+core\storage\index.js
+core\storage\indexeddb.js
+core\validate\index.js
+core\versions\index.js
+docs\index.js
+export\bazis\index.js
+export\blender\index.js
+import\plan\index.js
+infra\contracts\contract-check.js
+infra\contracts\index.js
+infra\docs\doc-check.js
+infra\docs\doc-write.js
+infra\docs\facts.js
+infra\stand\index.js
+infra\status\status-check.js
+mockups\app-screens.html
+mockups\PRO-lite-документы-заказа.html
+mockups\screenshots\app-estimate.png
+mockups\screenshots\app-model.png
+render\scene\index.js
+spec\C6-развёртка-контракт.md
+spec\C9-BOM-контракт.md
+spec\D59-слепок-прайса.md
+spec\D68-хост-читатель-сметы.md
+spec\Doc-sync-контракт.md
+spec\OrderRevision-контракт.md
+spec\ProjectDraft-контракт.md
+spec\R3-экран-сметы.md
+spec\R4-распределение-нераспределённого.md
+spec\RESOLUTIONS_v2.md
+spec\Storage-контракт.md
+spec\Ui-контракт.md
+spec\ValidationReport-контракт.md
+spec\База-материалов-контракт.md
+spec\Выпуск-из-экрана-контракт.md
+spec\Клиентские-фразы-контракт.md
+spec\Смета-R2-контракт.md
+spec\Структура-базы-таксономии.md
+spec\Шаблоны-изделий-контракт.md
+spec\archive\D5-роли-проектирование.md
+spec\archive\PRO-lite_UX_каркас_v2_моделирование_2026-11-25.md
+spec\archive\PRO-lite_продуктовый_слой_v1.md
+spec\archive\PRO-lite_скелет.md
+tests\autosave.test.js
+tests\bom.test.js
+tests\canon.test.js
+tests\catalog.test.js
+tests\contracts.test.js
+tests\doc-sync.test.js
+tests\doclint.test.js
+tests\document.test.js
+tests\estimate.test.js
+tests\materials.test.js
+tests\release.test.js
+tests\snapshot.test.js
+tests\status.test.js
+tests\storage-rejects.test.js
+tests\storage.test.js
+tests\ui.test.js
+tests\unfold.test.js
+tests\validate.test.js
+tests\fixtures\bazis\лдсп для пролайт.xml
+tests\fixtures\bazis\профиль для пролайт.xml
+tests\fixtures\bazis\тетст кромка для пролайт.xml
+tmp\build-template.js
+tmp\scenarios.js
+tmp\smoke.js
+ui\app.js
+ui\browser-shim.js
+ui\estimate-app.js
+ui\estimate.html
+ui\index.html
+ui\index.js
+ui\serve.js
+ui\sha256.js
+ui\mockups\editor-room.html
+ui\mockups\editor-states.html
+ui\mockups\editor-views.html
+ui\mockups\editor.css
+ui\mockups\editor.html
+ui\mockups\front.css
+ui\mockups\front.html
+ui\mockups\README-editor.md
+ui\mockups\README.md
+ui\mockups\shell.css
+ui\mockups\view3d.css
+ui\mockups\view3d.html
+ui\mockups\screenshots\editor-room.png
+ui\mockups\screenshots\editor-states.png
+ui\mockups\screenshots\editor-views.png
+ui\mockups\screenshots\editor.png
+ui\mockups\screenshots\front-check.png
+ui\mockups\screenshots\front.png
+ui\mockups\screenshots\view3d-facade.png
+ui\mockups\screenshots\view3d.png
+unfold\index.js
+Пригодиться_Склад владельца\Ревизия_сводки_решений_28.11.2026.md
+Пригодиться_Склад владельца\Редактор дерева таксономии.html
+Пригодиться_Склад владельца\Сводка_трёх_ревью_29.11.2026.md
+Пригодиться_Склад владельца\Срез улутшения пролайт проработка.md
+Пригодиться_Склад владельца\Фурнитура как пример базы из Базиса.xml
+Пригодиться_Склад владельца\furniture-research\01-catalog-axes.html
+Пригодиться_Склад владельца\furniture-research\01-catalog-axes.md
+Пригодиться_Склад владельца\furniture-research\02-patterns-by-type.html
+Пригодиться_Склад владельца\furniture-research\02-patterns-by-type.md
+Пригодиться_Склад владельца\furniture-research\03-cabinet-config-matrix.html
+Пригодиться_Склад владельца\furniture-research\03-cabinet-config-matrix.md
+Пригодиться_Склад владельца\furniture-research\04-extra-topics.html
+Пригодиться_Склад владельца\furniture-research\04-extra-topics.md
+Пригодиться_Склад владельца\furniture-research\build_html.py
+Пригодиться_Склад владельца\furniture-research\index.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\CONTEXT.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\DECISIONS.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\jsconfig.json
+САМОСТОЯТЕЛЬНАЯ СМЕТА\package-lock.json
+САМОСТОЯТЕЛЬНАЯ СМЕТА\package.json
+САМОСТОЯТЕЛЬНАЯ СМЕТА\README.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\STATUS.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ЗАПУСТИТЬ.bat
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ЧИТАЙ-МЕНЯ.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\app\release.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\app\settings.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\calc\bom\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\calc\estimate\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\calc\pricing\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\catalog\import\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\catalog\match\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\catalog\materials\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\catalog\templates\corpus-v1.json
+САМОСТОЯТЕЛЬНАЯ СМЕТА\catalog\templates\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\canon-v1.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\contracts.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-confirmed.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-document.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-new.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-projection.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-release.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-revision.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\types-storage.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\.zwork\.gitignore
+САМОСТОЯТЕЛЬНАЯ СМЕТА\contracts\.zwork\artifacts\2c91960a-0ff3-47c7-ba8c-85ddecb3c3e3\contracts.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\diff\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\document\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\snapshot\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\storage\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\storage\indexeddb.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\validate\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\core\versions\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\docs\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\export\bazis\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\export\blender\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\import\plan\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\contracts\contract-check.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\contracts\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\docs\doc-check.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\docs\doc-write.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\docs\facts.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\stand\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\infra\status\status-check.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\mockups\app-screens.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\mockups\PRO-lite-документы-заказа.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\mockups\screenshots\app-estimate.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\mockups\screenshots\app-model.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\render\scene\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\C6-развёртка-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\C9-BOM-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\D59-слепок-прайса.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\D68-хост-читатель-сметы.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Doc-sync-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\OrderRevision-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\ProjectDraft-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\R3-экран-сметы.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\R4-распределение-нераспределённого.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\RESOLUTIONS_v2.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Storage-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Ui-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\ValidationReport-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\База-материалов-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Выпуск-из-экрана-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Клиентские-фразы-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Смета-R2-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Структура-базы-таксономии.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\Шаблоны-изделий-контракт.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\archive\D5-роли-проектирование.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\archive\PRO-lite_UX_каркас_v2_моделирование_2026-11-25.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\archive\PRO-lite_продуктовый_слой_v1.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\spec\archive\PRO-lite_скелет.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\autosave.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\bom.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\canon.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\catalog.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\contracts.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\doc-sync.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\doclint.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\document.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\estimate.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\materials.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\release.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\snapshot.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\status.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\storage-rejects.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\storage.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\ui.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\unfold.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\validate.test.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\fixtures\bazis\лдсп для пролайт.xml
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\fixtures\bazis\профиль для пролайт.xml
+САМОСТОЯТЕЛЬНАЯ СМЕТА\tests\fixtures\bazis\тетст кромка для пролайт.xml
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\app.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\browser-shim.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\estimate-app.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\estimate.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\index.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\serve.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\sha256.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\editor-room.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\editor-states.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\editor-views.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\editor.css
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\editor.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\front.css
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\front.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\README-editor.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\README.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\shell.css
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\view3d.css
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\view3d.html
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\editor-room.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\editor-states.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\editor-views.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\editor.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\front-check.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\front.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\view3d-facade.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ui\mockups\screenshots\view3d.png
+САМОСТОЯТЕЛЬНАЯ СМЕТА\unfold\index.js
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ПРАЙС-ЛИСТЫ\ДЕМО-ПРАЙС.csv
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ПРАЙС-ЛИСТЫ\ДЕМО-ПРАЙС.md
+САМОСТОЯТЕЛЬНАЯ СМЕТА\ПРАЙС-ЛИСТЫ\ОБРАЗЕЦ-ПРАЙС-БАЗИС.xml
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\cabinetBuilder.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\cabinetUtils.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\catalog.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\config.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\index.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\index_sbor.txt
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\logger.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\materialManager.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\objectUtils.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\sectionFiller.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\specValidator.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\utils.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\геометрияДляИИ.js
+СБОРЩИК БАЗИСА НЕ ПРАВИТЬ\Журнал_Сборщик.md

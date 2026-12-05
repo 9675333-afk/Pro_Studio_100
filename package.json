@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "contracts": "node scripts/check-contracts.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -36,10 +36,6 @@ export function getPhotoSheetMeta(materialId: string): MaterialPhotoSheetMeta | 
   return metasCache[materialId];
 }
 
-export function getAllPhotoSheetMetas(): Record<string, MaterialPhotoSheetMeta> {
-  return metasCache;
-}
-
 export function getEffectivePhotoSheetMeta(materialId: string): MaterialPhotoSheetMeta | undefined {
   const userMeta = metasCache[materialId];
   if (userMeta) return userMeta;
