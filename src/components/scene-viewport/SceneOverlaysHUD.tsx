@@ -97,13 +97,13 @@ export const SceneOverlaysHUD: React.FC<SceneOverlaysHUDProps> = ({
 
       {section.enabled && section.mode === 'plane' && section.pickPlaneActive && (
         <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-sky-400 bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-md">
-          Кликните по стене или грани модуля, чтобы задать секущую плоскость (или Shift+клик)
+          Кликните в 3D по стене или грани модуля, чтобы задать плоскость (также Shift+клик в 3D)
         </div>
       )}
 
       {section.enabled && section.mode === 'local' && section.pickCenterActive && (
         <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-lg border border-sky-400 bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-md">
-          Кликните в 3D-сцене, чтобы задать центр местного сечения (или Shift+клик)
+          Кликните в 3D-сцене, чтобы задать центр местного сечения (также Shift+клик в 3D)
         </div>
       )}
 

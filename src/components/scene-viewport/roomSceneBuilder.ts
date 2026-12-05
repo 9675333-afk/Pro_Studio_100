@@ -24,6 +24,7 @@ export interface RoomLightingRigState {
 
 export interface RebuildRoomContext {
   room: RoomConfig;
+  roomFeatures: RoomFeature[];
   showGrid: boolean;
   maxAnisotropy: number;
   roomGroup: THREE.Group;
@@ -83,6 +84,7 @@ export const disposeGroupChildren = (grp: THREE.Group) => {
 export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
   const {
     room,
+    roomFeatures,
     showGrid,
     maxAnisotropy,
     roomGroup,
@@ -155,23 +157,106 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
   floorMesh.receiveShadow = true;
   roomGroup.add(floorMesh);
 
-  // Build each wall segment (supports non-orthogonal & angled walls!)
+  // Build each wall segment with real punched openings for wall-mounted windows and doors
+  const revealDepthM = 0.13;
+  const revealMat = new THREE.MeshStandardMaterial({
+    color: '#f1f5f9',
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+
   for (const w of walls) {
     const lenM = w.lengthMm * MM_TO_M;
-    const midX = ((w.x1 + w.x2) * 0.5) * MM_TO_M;
-    const midZ = ((w.z1 + w.z2) * 0.5) * MM_TO_M;
+    const midXMm = (w.x1 + w.x2) * 0.5;
+    const midZMm = (w.z1 + w.z2) * 0.5;
+    const midX = midXMm * MM_TO_M;
+    const midZ = midZMm * MM_TO_M;
+    const rotY = Math.atan2(w.nx, w.nz);
+    const ux = Math.cos(rotY);
+    const uz = -Math.sin(rotY);
 
-    const wallGeo = new THREE.PlaneGeometry(lenM, rh);
+    // Collect visible windows and doors snapped to this wall segment
+    const rawHoles: Array<{ u0: number; u1: number; v0: number; v1: number }> = [];
+    for (const feat of roomFeatures) {
+      if (!feat.visible || (feat.kind !== 'window' && feat.kind !== 'door')) continue;
+      const fRotRad = THREE.MathUtils.degToRad(feat.rotationY);
+      const fnx = Math.sin(fRotRad);
+      const fnz = Math.cos(fRotRad);
+      if (fnx * w.nx + fnz * w.nz < 0.82) continue;
+
+      const distNormMm = (feat.x - midXMm) * w.nx + (feat.z - midZMm) * w.nz;
+      if (Math.abs(distNormMm) > Math.max(190, feat.d * 0.75 + 90)) continue;
+
+      const uCenterM = ((feat.x - midXMm) * ux + (feat.z - midZMm) * uz) * MM_TO_M;
+      const trimInsetM = (feat.kind === 'window' ? 28 : 34) * MM_TO_M;
+      const halfCutW = Math.max(0.06, feat.w * 0.5 * MM_TO_M - trimInsetM);
+      const u0 = Math.max(-lenM * 0.5 + 0.015, uCenterM - halfCutW);
+      const u1 = Math.min(lenM * 0.5 - 0.015, uCenterM + halfCutW);
+
+      const botMarginM = (feat.kind === 'window' ? 22 : 4) * MM_TO_M;
+      const topMarginM = (feat.kind === 'window' ? 22 : 28) * MM_TO_M;
+      const minBotM = feat.y <= 5 ? 0.004 : 0.015;
+      const v0 = Math.max(minBotM, feat.y * MM_TO_M + botMarginM) - rh * 0.5;
+      const v1 = Math.min(rh - 0.015, (feat.y + feat.h) * MM_TO_M - topMarginM) - rh * 0.5;
+
+      if (u1 - u0 > 0.08 && v1 - v0 > 0.08) {
+        rawHoles.push({ u0, u1, v0, v1 });
+      }
+    }
+
+    // Prevent touching/overlapping holes from breaking earcut triangulation
+    rawHoles.sort((a, b) => a.u0 - b.u0);
+    const holes: typeof rawHoles = [];
+    for (const h of rawHoles) {
+      const prev = holes[holes.length - 1];
+      if (prev && h.u0 < prev.u1 + 0.012) {
+        const clampedU0 = prev.u1 + 0.012;
+        if (h.u1 - clampedU0 > 0.08) {
+          holes.push({ ...h, u0: clampedU0 });
+        }
+      } else {
+        holes.push(h);
+      }
+    }
+
+    const wallShape = new THREE.Shape();
+    wallShape.moveTo(-lenM * 0.5, -rh * 0.5);
+    wallShape.lineTo(lenM * 0.5, -rh * 0.5);
+    wallShape.lineTo(lenM * 0.5, rh * 0.5);
+    wallShape.lineTo(-lenM * 0.5, rh * 0.5);
+    wallShape.closePath();
+
+    for (const h of holes) {
+      const holePath = new THREE.Path();
+      holePath.moveTo(h.u0, h.v0);
+      holePath.lineTo(h.u0, h.v1);
+      holePath.lineTo(h.u1, h.v1);
+      holePath.lineTo(h.u1, h.v0);
+      holePath.closePath();
+      wallShape.holes.push(holePath);
+    }
+
+    const wallGeo = new THREE.ShapeGeometry(wallShape);
+    const wPos = wallGeo.attributes.position;
+    const wUv = wallGeo.attributes.uv;
+    for (let i = 0; i < wPos.count; i++) {
+      const px = wPos.getX(i);
+      const py = wPos.getY(i);
+      wUv.setXY(i, (px + lenM * 0.5) / 0.5, (py + rh * 0.5) / 0.5);
+    }
+    wUv.needsUpdate = true;
+
     let wallMat: THREE.MeshStandardMaterial;
     if (wallTex) {
       const wt = wallTex.clone();
       wt.needsUpdate = true;
-      wt.repeat.set(lenM / 0.5, rh / 0.5);
       wallMat = new THREE.MeshStandardMaterial({
         map: wt,
         roughness: 0.92,
         metalness: 0.0,
         side: THREE.FrontSide,
+        shadowSide: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: 2,
         polygonOffsetUnits: 2,
@@ -182,6 +267,7 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
         roughness: 0.92,
         metalness: 0.0,
         side: THREE.FrontSide,
+        shadowSide: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: 2,
         polygonOffsetUnits: 2,
@@ -190,10 +276,35 @@ export function buildRoomAndLuminaires(ctx: RebuildRoomContext): void {
 
     const wallMesh = new THREE.Mesh(wallGeo, wallMat);
     wallMesh.position.set(midX, rh / 2, midZ);
-    // Default PlaneGeometry normal is +Z; rotateY(atan2(nx, nz)) aligns normal with inward (nx, nz)
-    wallMesh.rotation.y = Math.atan2(w.nx, w.nz);
+    wallMesh.rotation.y = rotY;
     wallMesh.receiveShadow = true;
+    wallMesh.userData.disposeMaterial = true;
     roomGroup.add(wallMesh);
+
+    // Architectural wall-thickness jambs/reveals (откосы) around each window/door opening
+    if (holes.length > 0) {
+      const wallRevealGroup = new THREE.Group();
+      wallRevealGroup.position.set(midX, rh / 2, midZ);
+      wallRevealGroup.rotation.y = rotY;
+      for (const h of holes) {
+        const hw = h.u1 - h.u0;
+        const hh = h.v1 - h.v0;
+        const uc = (h.u0 + h.u1) * 0.5;
+        const vc = (h.v0 + h.v1) * 0.5;
+        const addReveal = (wR: number, hR: number, dR: number, px: number, py: number) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(wR, hR, dR), revealMat);
+          m.position.set(px, py, -revealDepthM * 0.5 + 0.004);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          wallRevealGroup.add(m);
+        };
+        addReveal(0.012, hh, revealDepthM, h.u0 - 0.006, vc);
+        addReveal(0.012, hh, revealDepthM, h.u1 + 0.006, vc);
+        addReveal(hw + 0.024, 0.012, revealDepthM, uc, h.v1 + 0.006);
+        addReveal(hw + 0.024, 0.012, revealDepthM, uc, h.v0 - 0.006);
+      }
+      roomGroup.add(wallRevealGroup);
+    }
 
     // Crisp corner vertical line
     const cornerLineGeo = new THREE.BufferGeometry().setFromPoints([

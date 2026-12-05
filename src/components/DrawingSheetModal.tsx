@@ -1,32 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Eye,
-  EyeOff,
-  FileImage,
-  FileSpreadsheet,
-  Hand,
-  Link2,
-  Maximize2,
-  MessageSquarePlus,
-  MousePointer,
-  PanelRightClose,
-  PanelRightOpen,
-  PencilRuler,
-  Printer,
-  RotateCcw,
-  Ruler,
-  ScanLine,
-  Sliders,
-  Tag,
-  X,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import {
   AxonDisplayMode,
   CustomDimension,
@@ -43,10 +16,10 @@ import {
 } from '../types/furniture';
 import { formatCurrency } from '../utils/costCalculator';
 import { pxToPaperMm } from '../utils/drawingDefaults';
-import { UNIFIED_DIM_TOOLS, isDimToolMode } from '../utils/dimTools';
+import { isDimToolMode } from '../utils/dimTools';
 import { DEFAULT_RESIZE_DIRECTIONS, ResizeDirections } from '../utils/mathEval';
-import { MathNumberInput } from './MathNumberInput';
 import { buildProjectAssemblySpecs } from '../utils/partSpecBuilder';
+import { exportSvgsToPdf } from '../utils/pdfExport';
 import { getRoomBounds, getRoomPolygon, getRoomWalls } from '../utils/roomGeometry';
 import {
   computeInteriorFillChain,
@@ -62,31 +35,42 @@ import {
   playInteriorCompleteChime,
   playToolExitClick,
 } from '../utils/soundFx';
-import { getModuleBounds } from '../utils/snapEngine';
 import {
   AssemblySheetContent,
   AssemblySnapPoint,
-  computeAssemblyModuleTransform,
-  computeAssemblyOverviewTransform,
   ContourRect,
-  isoProj,
   ModuleFocusSnapPoint,
   PartHitBox,
   projectPointOntoRectPerimeter,
 } from './drawing/AssemblySheetContent';
 import { AgreementViewRenderer } from './drawing/AgreementViewRenderer';
+import { DrawingAlbumPrint } from './drawing/DrawingAlbumPrint';
+import { DrawingContextMenu2D } from './drawing/DrawingContextMenu2D';
 import { DrawingOverlays } from './drawing/DrawingOverlays';
-import { DrawingRightPanel } from './drawing/DrawingRightPanel';
 import {
+  buildAgreementSnapCandidates,
+  computeDrawingLayout,
+  computeDrawingScale,
+  computeSheetSize,
+  createAgreementViewProjector,
+  findRapidHitAtPaper as findRapidHitOnSheet,
+} from './drawing/drawingProjector';
+import { DrawingRightPanel } from './drawing/DrawingRightPanel';
+import { DrawingRubberBandLayer, RapidDragState } from './drawing/DrawingRubberBandLayer';
+import { DrawingSettingsModal } from './drawing/DrawingSettingsModal';
+import { DrawingTopToolbar } from './drawing/DrawingTopToolbar';
+import {
+  CalloutDragDraftState,
+  CalloutEditDragState,
   computeReverseRefLine,
   computeSmartExtOffset,
   DimSlideDragState,
-  DOC_TABS,
   DraggingInsetState,
   DraggingViewState,
   DrawingSheetModalProps,
   DrawingToolMode,
   DrawingViewKey,
+  EditingCalloutState,
   getSheetKey,
   LoupeTargetState,
   PendingCalloutState,
@@ -95,7 +79,6 @@ import {
   SnapCandidate,
   UNIFIED_RADIAL_2D,
 } from './drawing/drawingSheetTypes';
-import { DrawingSettingsModal } from './drawing/DrawingSettingsModal';
 import { RadialPieMenu } from './drawing/RadialPieMenu';
 import { SpecificationSheetContent } from './drawing/SpecificationSheetContent';
 import {
@@ -128,6 +111,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   onDeleteDrawingDimension,
   drawingCallouts,
   onAddDrawingCallout,
+  onUpdateDrawingCallout,
   onDeleteDrawingCallout,
   activeSection,
   savedSections,
@@ -159,6 +143,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   onClose,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const albumContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const partHitBoxesRef = useRef<PartHitBox[]>([]);
   const assemblySnapPointsRef = useRef<AssemblySnapPoint[]>([]);
@@ -203,18 +188,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
 
   const [selectedDimId, setSelectedDimId] = useState<string | null>(null);
   const [dimSlideDrag, setDimSlideDrag] = useState<DimSlideDragState | null>(null);
-  const [rapidDrag, setRapidDrag] = useState<{
-    mode: 'rapid-overall' | 'rapid-interior';
-    mod: SceneModule;
-    view: DrawingViewKey | 'sheet';
-    viewPart?: 'carcass' | 'facades' | 'overview';
-    startWorld: Vec3Mm;
-    hitNormalWorld: Vec3Mm;
-    curWorld: Vec3Mm;
-    scale: number;
-    projectFn: (p: Vec3Mm) => { sx: number; sy: number };
-    unprojectFn: (sx: number, sy: number) => Vec3Mm;
-  } | null>(null);
+  const [rapidDrag, setRapidDrag] = useState<RapidDragState | null>(null);
   const [pendingRowLevelPrompt, setPendingRowLevelPrompt] = useState<PendingRowLevelPromptState | null>(null);
   const [rapidCascadeDims, setRapidCascadeDims] = useState<DrawingDimension[]>([]);
   const cascadeRafRef = useRef<number>(0);
@@ -267,19 +241,11 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   } | null>(null);
 
   // Interactive Callout Drag + Popover State
-  const [calloutDrag, setCalloutDrag] = useState<{
-    anchorX: number;
-    anchorY: number;
-    shelfX: number;
-    shelfY: number;
-    partPosition?: string;
-    partName?: string;
-    materialName?: string;
-    planeAxes?: { ux: number; uy: number; vx: number; vy: number };
-    isOccluded?: boolean;
-    hitFound: boolean;
-  } | null>(null);
+  const [calloutDrag, setCalloutDrag] = useState<CalloutDragDraftState | null>(null);
   const [pendingCallout, setPendingCallout] = useState<PendingCalloutState | null>(null);
+  const [selectedCalloutId, setSelectedCalloutId] = useState<string | null>(null);
+  const [calloutEditDrag, setCalloutEditDrag] = useState<CalloutEditDragState | null>(null);
+  const [editingCalloutPos, setEditingCalloutPos] = useState<EditingCalloutState | null>(null);
   const [calloutCustomText, setCalloutCustomText] = useState('');
   const [calloutCircleBadge, setCalloutCircleBadge] = useState(false);
   const [pendingInteriorPrompt, setPendingInteriorPrompt] = useState<PendingInteriorPromptState | null>(null);
@@ -290,6 +256,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   const [draggingView, setDraggingView] = useState<DraggingViewState | null>(null);
   const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null);
   const [printAlbumMode, setPrintAlbumMode] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [resizeDirs, setResizeDirs] = useState<ResizeDirections>(DEFAULT_RESIZE_DIRECTIONS);
   const [wrapSize, setWrapSize] = useState<{ w: number; h: number }>({ w: 960, h: 680 });
 
@@ -356,7 +323,9 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     setDimOffsetDrag(null);
     setReverseRefLine(null);
     setCalloutDrag(null);
+    setCalloutEditDrag(null);
     setPendingCallout(null);
+    setEditingCalloutPos(null);
     setPendingInteriorPrompt(null);
     setPendingRowLevelPrompt(null);
     setRapidDrag(null);
@@ -412,6 +381,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     classicMenuOpen,
     settingsOpen,
     selectedDimId,
+    selectedCalloutId,
     activeTool,
     activeDimKind: 'linear' as DrawingDimensionKind,
     dimPoints,
@@ -420,6 +390,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     calloutDrag,
     rapidDrag,
     pendingCallout,
+    editingCalloutPos,
     pendingInteriorPrompt,
     pendingRowLevelPrompt,
     isPickingNodeFocus,
@@ -429,9 +400,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     setToolUnified: (_t: DrawingToolMode) => {},
     onDeleteCustomDimension,
     onDeleteDrawingDimension,
+    onDeleteDrawingCallout,
   });
 
-  // Keyboard shortcuts inside Drawing Studio (Esc staged cancel, Del selected dim, Enter commit chain, Q radial menu, Space pan)
+  // Keyboard shortcuts inside Drawing Studio (Esc staged cancel, Del selected dim/callout, Enter commit chain, Q radial menu, Space pan)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -457,6 +429,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
           ctx.classicMenuOpen ||
           ctx.settingsOpen ||
           ctx.pendingCallout ||
+          ctx.editingCalloutPos ||
           ctx.pendingInteriorPrompt ||
           ctx.pendingRowLevelPrompt
         ) {
@@ -465,6 +438,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
           setClassicMenuOpen(false);
           setSettingsOpen(false);
           setPendingCallout(null);
+          setEditingCalloutPos(null);
           setPendingInteriorPrompt(null);
           setPendingRowLevelPrompt(null);
           return;
@@ -481,13 +455,21 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
           playToolExitClick();
           return;
         }
-        if (ctx.selectedDimId) {
+        if (ctx.selectedDimId || ctx.selectedCalloutId) {
           setSelectedDimId(null);
+          setSelectedCalloutId(null);
           return;
         }
         ctx.resetActiveToolState();
         ctx.setToolUnified('select');
         playToolExitClick();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && ctx.selectedCalloutId) {
+        e.preventDefault();
+        ctx.onDeleteDrawingCallout(ctx.selectedCalloutId);
+        if (ctx.editingCalloutPos?.id === ctx.selectedCalloutId) {
+          setEditingCalloutPos(null);
+        }
+        setSelectedCalloutId(null);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && ctx.selectedDimId) {
         e.preventDefault();
         if (ctx.customDimensions.some((cd) => cd.id === ctx.selectedDimId)) {
@@ -554,12 +536,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   const poly = useMemo(() => getRoomPolygon(room), [room]);
   const walls = useMemo(() => getRoomWalls(room), [room]);
 
-  const sheetSize = useMemo(() => {
-    const base = config.paperFormat === 'A3' ? { long: 420, short: 297 } : { long: 297, short: 210 };
-    return config.orientation === 'landscape'
-      ? { w: base.long, h: base.short }
-      : { w: base.short, h: base.long };
-  }, [config.paperFormat, config.orientation]);
+  const sheetSize = useMemo(
+    () => computeSheetSize(config),
+    [config.paperFormat, config.orientation],
+  );
 
   const activeSheetKey = getSheetKey(docType, assemblyModuleId);
   const isSheetDeleted = deletedSheetKeys.includes(activeSheetKey);
@@ -593,132 +573,23 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
   const axonMode: AxonDisplayMode = config.axonDisplayMode ?? 'hidden-thin';
 
   // Compact Paper Frame & Adaptive Zones (Portrait & A4/A3 aware)
-  const layout = useMemo(() => {
-    const frameX = 10;
-    const frameY = 6;
-    const frameW = sheetSize.w - 16;
-    const frameH = sheetSize.h - 12;
-    const isPortrait = frameH > frameW;
+  const layout = useMemo(
+    () =>
+      computeDrawingLayout(
+        sheetSize,
+        config,
+        docType,
+        modules.length,
+        bounds,
+        room.height,
+      ),
+    [sheetSize, config, docType, modules.length, bounds, room.height],
+  );
 
-    const isForm1 = docType !== 'assembly';
-    const stampH = !isForm1 || config.stampPosition === 'hidden' ? 0 : 18;
-    const stampW =
-      config.stampPosition === 'bottom-full' ? frameW : Math.min(148, frameW * 0.56);
-    const stampX = config.stampPosition === 'bottom-full' ? frameX : frameX + frameW - stampW;
-    const stampY = frameY + frameH - stampH;
-
-    let specRect = { x: 0, y: 0, w: 0, h: 0 };
-    let drawW = frameW;
-    let drawH = frameH;
-
-    if (docType === 'agreement') {
-      if (config.specPosition === 'right') {
-        const sw = isPortrait
-          ? Math.min(config.paperFormat === 'A3' ? 84 : 60, frameW * 0.34)
-          : config.paperFormat === 'A3'
-            ? 105
-            : 80;
-        const sh =
-          config.stampPosition === 'bottom-full' || config.stampPosition === 'bottom-right'
-            ? frameH - stampH
-            : frameH;
-        specRect = { x: frameX + frameW - sw, y: frameY, w: sw, h: sh };
-        drawW = frameW - sw;
-        if (config.stampPosition === 'bottom-full') drawH = frameH - stampH;
-      } else if (config.specPosition === 'bottom') {
-        const sh = isPortrait
-          ? Math.min(frameH * 0.24, 14 + Math.min(modules.length, 6) * 4.8)
-          : Math.min(52, 16 + modules.length * 5.6);
-        specRect = {
-          x: frameX,
-          y: frameY + frameH - stampH - sh,
-          w: frameW,
-          h: sh,
-        };
-        drawH = frameH - stampH - sh;
-      } else if (config.stampPosition === 'bottom-full') {
-        drawH = frameH - stampH;
-      } else if (config.stampPosition === 'bottom-right') {
-        drawH = frameH - Math.max(0, stampH - 2);
-      }
-    }
-
-    const drawArea = { x: frameX, y: frameY, w: drawW, h: drawH };
-
-    const views =
-      config.enabledViews.length > 0 ? config.enabledViews : (['top'] as DrawingViewKey[]);
-    const maxSpanX = Math.max(bounds.width, bounds.depth, 1000);
-    const maxSpanY = Math.max(bounds.depth, room.height, 1000);
-    const cellPad = config.paperFormat === 'A4' ? 14 : 22;
-    const candidateCols = views.length <= 1 ? [1] : [1, 2];
-    let cols = views.length === 1 ? 1 : 2;
-    let bestGridScale = -1;
-    for (const cCand of candidateCols) {
-      const rCand = Math.ceil(views.length / cCand);
-      const cw = Math.max(20, drawArea.w / cCand - cellPad);
-      const ch = Math.max(20, drawArea.h / rCand - cellPad);
-      const candScale = Math.min(cw / maxSpanX, ch / maxSpanY);
-      if (candScale > bestGridScale + 1e-6) {
-        bestGridScale = candScale;
-        cols = cCand;
-      }
-    }
-    const rows = Math.ceil(views.length / cols);
-    const cellW = drawArea.w / cols;
-    const cellH = drawArea.h / rows;
-
-    const baseViewBoxes: Partial<Record<DrawingViewKey, { x: number; y: number; w: number; h: number }>> =
-      {};
-    const viewBoxes: Partial<Record<DrawingViewKey, { x: number; y: number; w: number; h: number }>> =
-      {};
-    views.forEach((v, idx) => {
-      const c = idx % cols;
-      const r = Math.floor(idx / cols);
-      const base = {
-        x: drawArea.x + c * cellW,
-        y: drawArea.y + r * cellH,
-        w: cellW,
-        h: cellH,
-      };
-      baseViewBoxes[v] = base;
-      const off = config.viewOffsets[v] ?? { dx: 0, dy: 0 };
-      viewBoxes[v] = {
-        x: base.x + off.dx,
-        y: base.y + off.dy,
-        w: cellW,
-        h: cellH,
-      };
-    });
-
-    return {
-      frameX,
-      frameY,
-      frameW,
-      frameH,
-      stampRect: { x: stampX, y: stampY, w: stampW, h: stampH },
-      specRect,
-      drawArea,
-      cols,
-      rows,
-      baseViewBoxes,
-      viewBoxes,
-    };
-  }, [sheetSize, config, docType, modules.length, bounds, room.height]);
-
-  const { scaleFactor, scaleLabel } = useMemo(() => {
-    if (config.scaleMode !== 'auto') {
-      const denom = Number(config.scaleMode.split(':')[1]) || 25;
-      return { scaleFactor: 1 / denom, scaleLabel: config.scaleMode };
-    }
-    const cellPad = config.paperFormat === 'A4' ? 14 : 22;
-    const cellW = Math.max(20, layout.drawArea.w / layout.cols - cellPad);
-    const cellH = Math.max(20, layout.drawArea.h / layout.rows - cellPad);
-    const maxSpanX = Math.max(bounds.width, bounds.depth, 1000);
-    const maxSpanY = Math.max(bounds.depth, room.height, 1000);
-    const s = Math.min(cellW / maxSpanX, cellH / maxSpanY);
-    const niceDenom = Math.max(10, Math.round(1 / s / 5) * 5);
-    return { scaleFactor: s, scaleLabel: `1:${niceDenom}` };
-  }, [config.scaleMode, config.paperFormat, layout.drawArea, layout.cols, layout.rows, bounds, room.height]);
+  const { scaleFactor, scaleLabel } = useMemo(
+    () => computeDrawingScale(config, layout, bounds, room.height),
+    [config.scaleMode, config.paperFormat, layout.drawArea, layout.cols, layout.rows, bounds, room.height],
+  );
 
   const fitSheetPx = useMemo(() => {
     const availW = Math.max(240, wrapSize.w - 32);
@@ -730,117 +601,46 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     };
   }, [wrapSize, sheetSize]);
 
-  const getViewProjector = (view: DrawingViewKey) => {
-    const box = layout.viewBoxes[view];
-    if (!box) return null;
-    const cx = box.x + box.w * 0.5;
-    const cy = box.y + box.h * 0.54;
-    const midX = (bounds.minX + bounds.maxX) * 0.5;
-    const midY = room.height * 0.5;
-    const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
-    const s = scaleFactor;
-
-    const project = (p: { x: number; y: number; z: number }): { sx: number; sy: number } => {
-      if (view === 'top') return { sx: cx + (p.x - midX) * s, sy: cy + (p.z - midZ) * s };
-      if (view === 'front') return { sx: cx + (p.x - midX) * s, sy: cy - (p.y - midY) * s };
-      if (view === 'right') return { sx: cx + (midZ - p.z) * s, sy: cy - (p.y - midY) * s };
-      const rx = p.x - midX;
-      const ry = p.y - midY;
-      const rz = p.z - midZ;
-      const isoS = s * 0.78;
-      return {
-        sx: cx + (rx - rz) * 0.8660254 * isoS,
-        sy: cy + (rx + rz) * 0.5 * isoS - ry * isoS,
-      };
-    };
-
-    const unproject = (sx: number, sy: number): { x: number; y: number; z: number } => {
-      if (view === 'top') {
-        return { x: Math.round(midX + (sx - cx) / s), y: 0, z: Math.round(midZ + (sy - cy) / s) };
-      }
-      if (view === 'front') {
-        return {
-          x: Math.round(midX + (sx - cx) / s),
-          y: Math.round(Math.max(0, midY - (sy - cy) / s)),
-          z: bounds.minZ,
-        };
-      }
-      if (view === 'right') {
-        return {
-          x: bounds.maxX,
-          y: Math.round(Math.max(0, midY - (sy - cy) / s)),
-          z: Math.round(midZ - (sx - cx) / s),
-        };
-      }
-      return { x: Math.round(midX), y: 0, z: Math.round(midZ) };
-    };
-
-    return { box, project, unproject, viewScale: view === 'iso' ? s * 0.78 : s };
-  };
+  const getViewProjector = (view: DrawingViewKey) =>
+    createAgreementViewProjector(view, layout, bounds, room.height, scaleFactor);
 
   // Precompute snap candidates for Agreement views
   const agreementSnapCandidates = useMemo(() => {
     if (docType !== 'agreement') return [] as SnapCandidate[];
-    const pts3D: Array<{
-      x: number;
-      y: number;
-      z: number;
-      kind: 'corner' | 'mid' | 'center';
-      label: string;
-    }> = [];
-    for (const p of poly) {
-      pts3D.push({ x: p.x, y: 0, z: p.z, kind: 'corner', label: 'Угол стены' });
-      pts3D.push({ x: p.x, y: room.height, z: p.z, kind: 'corner', label: 'Верх угла' });
-    }
-    for (const w of walls) {
-      pts3D.push({
-        x: (w.x1 + w.x2) * 0.5,
-        y: 0,
-        z: (w.z1 + w.z2) * 0.5,
-        kind: 'mid',
-        label: 'Середина стены',
-      });
-    }
-    for (const m of modules) {
-      if (!m.visible) continue;
-      const b = getModuleBounds(m);
-      for (const bx of [b.minX, b.maxX]) {
-        for (const by of [b.minY, b.maxY]) {
-          for (const bz of [b.minZ, b.maxZ]) {
-            pts3D.push({ x: bx, y: by, z: bz, kind: 'corner', label: 'Угол модуля' });
-          }
-        }
-      }
-      pts3D.push({
-        x: m.x,
-        y: m.y + m.h * 0.5,
-        z: m.z,
-        kind: 'center',
-        label: 'Центр модуля',
-      });
-      pts3D.push({ x: m.x, y: b.minY, z: b.maxZ, kind: 'mid', label: 'Середина низа' });
-      pts3D.push({ x: m.x, y: b.maxY, z: b.maxZ, kind: 'mid', label: 'Середина верха' });
-    }
+    return buildAgreementSnapCandidates(
+      poly,
+      walls,
+      room.height,
+      modules,
+      config.enabledViews,
+      layout,
+      bounds,
+      scaleFactor,
+    );
+  }, [docType, poly, walls, room.height, modules, config.enabledViews, layout, bounds, scaleFactor]);
 
-    const res: SnapCandidate[] = [];
-    for (const view of config.enabledViews) {
-      const proj = getViewProjector(view);
-      if (!proj) continue;
-      for (const p3 of pts3D) {
-        const { sx, sy } = proj.project(p3);
-        res.push({
-          sx,
-          sy,
-          kind: p3.kind,
-          label: p3.label,
-          p3: { x: p3.x, y: p3.y, z: p3.z },
-          paperPerRealMm: proj.viewScale,
-          view,
-        });
+  const swapTargetView = useMemo<DrawingViewKey | null>(() => {
+    if (!draggingView || docType !== 'agreement') return null;
+    const draggedBox = layout.viewBoxes[draggingView.view];
+    const probe = draggedBox
+      ? { sx: draggedBox.x + draggedBox.w * 0.5, sy: draggedBox.y + draggedBox.h * 0.5 }
+      : pointerPaper;
+    if (!probe) return null;
+    for (const v of config.enabledViews) {
+      if (v === draggingView.view) continue;
+      const bb = layout.baseViewBoxes[v];
+      if (
+        bb &&
+        probe.sx >= bb.x &&
+        probe.sx <= bb.x + bb.w &&
+        probe.sy >= bb.y &&
+        probe.sy <= bb.y + bb.h
+      ) {
+        return v;
       }
     }
-    return res;
-  }, [docType, poly, walls, room.height, modules, config.enabledViews, layout, scaleFactor]);
+    return null;
+  }, [draggingView, docType, layout.viewBoxes, layout.baseViewBoxes, config.enabledViews, pointerPaper]);
 
   if (!open) return null;
 
@@ -980,7 +780,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     return { dx: 0, dy: 0 };
   };
 
-  const getDimRenderShift = (dim: DrawingDimension) => {
+  const getDimRenderShiftForNode = (
+    dim: DrawingDimension,
+    nodeState: SheetNodeState,
+  ) => {
     if (docType === 'agreement' && dim.view !== 'sheet') {
       const cur = config.viewOffsets[dim.view] ?? { dx: 0, dy: 0 };
       return {
@@ -991,10 +794,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     if (docType === 'assembly' && dim.viewPart) {
       const cur =
         dim.viewPart === 'carcass'
-          ? activeNodeState.carcassOffset
+          ? nodeState.carcassOffset
           : dim.viewPart === 'facades'
-            ? activeNodeState.facadesOffset
-            : activeNodeState.overviewOffset;
+            ? nodeState.facadesOffset
+            : nodeState.overviewOffset;
       return {
         dx: (cur?.dx ?? 0) - (dim.anchorOffsetDx ?? 0),
         dy: (cur?.dy ?? 0) - (dim.anchorOffsetDy ?? 0),
@@ -1002,6 +805,38 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     }
     return { dx: 0, dy: 0 };
   };
+
+  const getDimRenderShift = (dim: DrawingDimension) =>
+    getDimRenderShiftForNode(dim, activeNodeState);
+
+  const getCalloutRenderShiftForNode = (
+    callout: DrawingCallout,
+    nodeState: SheetNodeState,
+  ) => {
+    if (docType === 'agreement' && callout.view && callout.view !== 'sheet') {
+      const cur = config.viewOffsets[callout.view] ?? { dx: 0, dy: 0 };
+      return {
+        dx: cur.dx - (callout.anchorOffsetDx ?? 0),
+        dy: cur.dy - (callout.anchorOffsetDy ?? 0),
+      };
+    }
+    if (docType === 'assembly' && callout.viewPart) {
+      const cur =
+        callout.viewPart === 'carcass'
+          ? nodeState.carcassOffset
+          : callout.viewPart === 'facades'
+            ? nodeState.facadesOffset
+            : nodeState.overviewOffset;
+      return {
+        dx: (cur?.dx ?? 0) - (callout.anchorOffsetDx ?? 0),
+        dy: (cur?.dy ?? 0) - (callout.anchorOffsetDy ?? 0),
+      };
+    }
+    return { dx: 0, dy: 0 };
+  };
+
+  const getCalloutRenderShift = (callout: DrawingCallout) =>
+    getCalloutRenderShiftForNode(callout, activeNodeState);
 
   const getDimSlideNormal = (dim: DrawingDimension): { ux: number; uy: number } => {
     const lock = dim.axisLock ?? 'auto';
@@ -1111,317 +946,66 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     setReverseRefLine(null);
   };
 
-  const hitTestIsoModule = (
-    m: SceneModule,
+  const findRapidHitAtPaper = (sx: number, sy: number) =>
+    findRapidHitOnSheet({
+      sx,
+      sy,
+      docType,
+      assemblyModuleId,
+      config,
+      layout,
+      bounds,
+      room,
+      modules,
+      moduleSpecs: assemblyData.moduleSpecs,
+      activeNodeState,
+      scaleFactor,
+    });
+
+  const resolveCalloutHostView = (
     sx: number,
     sy: number,
-    cx: number,
-    cy: number,
-    isoS: number,
-    mid: { x: number; y: number; z: number },
-    view: DrawingViewKey | 'sheet',
-    viewPart?: 'carcass' | 'facades' | 'overview',
-  ) => {
-    const rad = (m.rotationY * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const hx = m.w * 0.5;
-    const hz = m.d * 0.5;
-    const toWorld = (lx: number, ly: number, lz: number): Vec3Mm => ({
-      x: m.x + lx * cos + lz * sin,
-      y: m.y + ly,
-      z: m.z - lx * sin + lz * cos,
-    });
-    const proj = (p: Vec3Mm) =>
-      isoProj({ x: p.x - mid.x, y: p.y - mid.y, z: p.z - mid.z }, cx, cy, isoS);
+    snap: SnapCandidate,
+    hit: PartHitBox | null,
+  ): {
+    view: DrawingViewKey | 'sheet';
+    viewPart?: 'carcass' | 'facades' | 'overview';
+    anchorOffsetDx: number;
+    anchorOffsetDy: number;
+  } => {
+    let view: DrawingViewKey | 'sheet' = 'sheet';
+    let viewPart: 'carcass' | 'facades' | 'overview' | undefined;
 
-    let minSx = Infinity;
-    let maxSx = -Infinity;
-    let minSy = Infinity;
-    let maxSy = -Infinity;
-    for (const lx of [-hx, hx]) {
-      for (const ly of [0, m.h]) {
-        for (const lz of [-hz, hz]) {
-          const sp = proj(toWorld(lx, ly, lz));
-          minSx = Math.min(minSx, sp.sx);
-          maxSx = Math.max(maxSx, sp.sx);
-          minSy = Math.min(minSy, sp.sy);
-          maxSy = Math.max(maxSy, sp.sy);
+    if (docType === 'agreement') {
+      if (snap.kind && snap.view !== 'sheet') {
+        view = snap.view;
+      } else if (hit?.view && hit.view !== 'sheet') {
+        view = hit.view;
+      } else {
+        for (const v of config.enabledViews) {
+          const b = layout.viewBoxes[v];
+          if (b && sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) {
+            view = v;
+            break;
+          }
         }
       }
-    }
-    if (sx < minSx - 2 || sx > maxSx + 2 || sy < minSy - 2 || sy > maxSy + 2) return null;
-
-    const rayBase = (psx: number, psy: number): Vec3Mm => {
-      const u = (psx - cx) / (0.8660254 * isoS);
-      const v = (psy - cy) / isoS;
-      return { x: mid.x + u, y: mid.y + 0.5 * u - v, z: mid.z };
-    };
-
-    const facesLocal: Array<{ pt: Vec3Mm; norm: Vec3Mm }> = [
-      { pt: { x: 0, y: m.h, z: 0 }, norm: { x: 0, y: 1, z: 0 } },
-      { pt: { x: 0, y: m.h * 0.5, z: hz }, norm: { x: 0, y: 0, z: 1 } },
-      { pt: { x: 0, y: m.h * 0.5, z: -hz }, norm: { x: 0, y: 0, z: -1 } },
-      { pt: { x: hx, y: m.h * 0.5, z: 0 }, norm: { x: 1, y: 0, z: 0 } },
-      { pt: { x: -hx, y: m.h * 0.5, z: 0 }, norm: { x: -1, y: 0, z: 0 } },
-    ];
-
-    const p0 = rayBase(sx, sy);
-    let bestT = -Infinity;
-    let bestHit: Vec3Mm | null = null;
-    let bestNorm: Vec3Mm | null = null;
-    let bestPlanePt: Vec3Mm | null = null;
-
-    for (const f of facesLocal) {
-      const nW: Vec3Mm = {
-        x: f.norm.x * cos + f.norm.z * sin,
-        y: f.norm.y,
-        z: -f.norm.x * sin + f.norm.z * cos,
-      };
-      const denom = nW.x + nW.y + nW.z;
-      if (denom <= 0.05) continue;
-      const fW = toWorld(f.pt.x, f.pt.y, f.pt.z);
-      const t =
-        ((fW.x - p0.x) * nW.x + (fW.y - p0.y) * nW.y + (fW.z - p0.z) * nW.z) / denom;
-      const cand: Vec3Mm = { x: p0.x + t, y: p0.y + t, z: p0.z + t };
-      const dx = cand.x - m.x;
-      const dy = cand.y - m.y;
-      const dz = cand.z - m.z;
-      const lx = dx * cos - dz * sin;
-      const lz = dx * sin + dz * cos;
-      if (
-        lx >= -hx - 8 &&
-        lx <= hx + 8 &&
-        dy >= -8 &&
-        dy <= m.h + 8 &&
-        lz >= -hz - 8 &&
-        lz <= hz + 8 &&
-        t > bestT
-      ) {
-        bestT = t;
-        bestHit = cand;
-        bestNorm = nW;
-        bestPlanePt = fW;
-      }
+    } else if (docType === 'assembly') {
+      viewPart =
+        (snap.kind ? snap.viewPart : undefined) ??
+        hit?.viewPart ??
+        findRapidHitAtPaper(sx, sy)?.viewPart ??
+        (assemblyModuleId === '__overview__' ? 'overview' : undefined);
+      view = viewPart ? 'iso' : 'sheet';
     }
 
-    if (!bestHit || !bestNorm || !bestPlanePt) {
-      // Fallback to frontmost vertical face
-      const fallbackFace = facesLocal[1];
-      const nW: Vec3Mm = {
-        x: fallbackFace.norm.x * cos + fallbackFace.norm.z * sin,
-        y: 0,
-        z: -fallbackFace.norm.x * sin + fallbackFace.norm.z * cos,
-      };
-      const fW = toWorld(0, m.h * 0.5, hz);
-      const denom = nW.x + nW.z;
-      bestNorm = denom > 0.05 ? nW : { x: 0, y: 1, z: 0 };
-      bestPlanePt = denom > 0.05 ? fW : toWorld(0, m.h, 0);
-      const d = bestNorm.x + bestNorm.y + bestNorm.z || 1;
-      const t =
-        ((bestPlanePt.x - p0.x) * bestNorm.x +
-          (bestPlanePt.y - p0.y) * bestNorm.y +
-          (bestPlanePt.z - p0.z) * bestNorm.z) /
-        d;
-      bestHit = { x: p0.x + t, y: p0.y + t, z: p0.z + t };
-    }
-
-    const planePt = bestPlanePt;
-    const hitNormalWorld = bestNorm;
-    const denom = hitNormalWorld.x + hitNormalWorld.y + hitNormalWorld.z || 1;
-
-    const planeUnproject = (psx: number, psy: number): Vec3Mm => {
-      const pb = rayBase(psx, psy);
-      const t =
-        ((planePt.x - pb.x) * hitNormalWorld.x +
-          (planePt.y - pb.y) * hitNormalWorld.y +
-          (planePt.z - pb.z) * hitNormalWorld.z) /
-        denom;
-      return { x: pb.x + t, y: pb.y + t, z: pb.z + t };
-    };
-
+    const offSnap = getViewOffsetSnapshot(view, viewPart);
     return {
-      mod: m,
       view,
       viewPart,
-      startWorld: bestHit,
-      hitNormalWorld,
-      scale: isoS,
-      projectFn: proj,
-      unprojectFn: planeUnproject,
+      anchorOffsetDx: offSnap.dx,
+      anchorOffsetDy: offSnap.dy,
     };
-  };
-
-  const findRapidHitAtPaper = (sx: number, sy: number) => {
-    if (docType === 'agreement') {
-      const midX = (bounds.minX + bounds.maxX) * 0.5;
-      const midY = room.height * 0.5;
-      const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
-      for (const view of config.enabledViews) {
-        const proj = getViewProjector(view);
-        if (!proj) continue;
-        const { box, project, unproject, viewScale } = proj;
-        if (sx < box.x || sx > box.x + box.w || sy < box.y || sy > box.y + box.h) continue;
-
-        if (view === 'iso') {
-          const ordered = [...modules]
-            .filter((m) => m.visible)
-            .sort((a, b) => b.x + b.y + b.z - (a.x + a.y + a.z));
-          for (const m of ordered) {
-            const isoHit = hitTestIsoModule(
-              m,
-              sx,
-              sy,
-              box.x + box.w * 0.5,
-              box.y + box.h * 0.54,
-              viewScale,
-              { x: midX, y: midY, z: midZ },
-              'iso',
-            );
-            if (isoHit) return isoHit;
-          }
-          continue;
-        }
-
-        for (const m of modules) {
-          if (!m.visible) continue;
-          const mb = getModuleBounds(m);
-          const pts = [
-            project({ x: mb.minX, y: mb.minY, z: mb.minZ }),
-            project({ x: mb.maxX, y: mb.minY, z: mb.minZ }),
-            project({ x: mb.maxX, y: mb.minY, z: mb.maxZ }),
-            project({ x: mb.minX, y: mb.minY, z: mb.maxZ }),
-            project({ x: mb.minX, y: mb.maxY, z: mb.minZ }),
-            project({ x: mb.maxX, y: mb.maxY, z: mb.minZ }),
-            project({ x: mb.maxX, y: mb.maxY, z: mb.maxZ }),
-            project({ x: mb.minX, y: mb.maxY, z: mb.maxZ }),
-          ];
-          const rx = Math.min(...pts.map((p) => p.sx)) - 2;
-          const ry = Math.min(...pts.map((p) => p.sy)) - 2;
-          const rx2 = Math.max(...pts.map((p) => p.sx)) + 2;
-          const ry2 = Math.max(...pts.map((p) => p.sy)) + 2;
-          if (sx >= rx && sx <= rx2 && sy >= ry && sy <= ry2) {
-            const rawWorld = unproject(sx, sy);
-            const startWorld: Vec3Mm = {
-              x: Math.max(mb.minX, Math.min(mb.maxX, rawWorld.x)),
-              y:
-                view === 'top'
-                  ? m.y + m.h * 0.5
-                  : Math.max(mb.minY, Math.min(mb.maxY, rawWorld.y)),
-              z:
-                view === 'front'
-                  ? m.z
-                  : Math.max(mb.minZ, Math.min(mb.maxZ, rawWorld.z)),
-            };
-            const hitNormalWorld: Vec3Mm =
-              view === 'top'
-                ? { x: 0, y: 1, z: 0 }
-                : view === 'front'
-                  ? { x: 0, y: 0, z: 1 }
-                  : { x: 1, y: 0, z: 0 };
-            const planeUnproject = (psx: number, psy: number): Vec3Mm => {
-              const u = unproject(psx, psy);
-              if (view === 'top') return { x: u.x, y: startWorld.y, z: u.z };
-              if (view === 'front') return { x: u.x, y: u.y, z: startWorld.z };
-              return { x: startWorld.x, y: u.y, z: u.z };
-            };
-            return {
-              mod: m,
-              view,
-              viewPart: undefined as 'carcass' | 'facades' | 'overview' | undefined,
-              startWorld,
-              hitNormalWorld,
-              scale: viewScale,
-              projectFn: project,
-              unprojectFn: planeUnproject,
-            };
-          }
-        }
-      }
-      return null;
-    }
-
-    if (docType === 'assembly') {
-      if (assemblyModuleId === '__overview__' || assemblyData.moduleSpecs.length === 0) {
-        const { midX, midY, midZ, s, cx, cy } = computeAssemblyOverviewTransform(
-          layout.frameX,
-          layout.frameY,
-          layout.frameW,
-          layout.frameH,
-          room,
-          modules,
-          activeNodeState,
-        );
-        const ordered = [...modules]
-          .filter((m) => m.visible)
-          .sort((a, b) => b.x + b.y + b.z - (a.x + a.y + a.z));
-        for (const m of ordered) {
-          const hit = hitTestIsoModule(
-            m,
-            sx,
-            sy,
-            cx,
-            cy,
-            s,
-            { x: midX, y: midY, z: midZ },
-            'iso',
-            'overview',
-          );
-          if (hit) return hit;
-        }
-        return null;
-      }
-
-      const spec =
-        assemblyData.moduleSpecs.find((sp) => sp.module.id === assemblyModuleId) ??
-        assemblyData.moduleSpecs[0];
-      if (!spec) return null;
-      const tr = computeAssemblyModuleTransform(
-        layout.frameX,
-        layout.frameY,
-        layout.frameW,
-        layout.frameH,
-        spec,
-        config,
-        activeNodeState,
-      );
-      const localMod: SceneModule = {
-        ...spec.module,
-        x: 0,
-        y: 0,
-        z: 0,
-        rotationY: 0,
-      };
-      if (tr.showCarcass) {
-        const cHit = hitTestIsoModule(
-          localMod,
-          sx,
-          sy,
-          tr.carcassCx,
-          tr.carcassCy,
-          tr.modScale,
-          { x: 0, y: tr.localMidY, z: 0 },
-          'iso',
-          'carcass',
-        );
-        if (cHit) return cHit;
-      }
-      if (tr.hasFacades) {
-        const fHit = hitTestIsoModule(
-          localMod,
-          sx,
-          sy,
-          tr.facadeCx,
-          tr.facadeCy,
-          tr.modScale,
-          { x: 0, y: tr.localMidY, z: 0 },
-          'iso',
-          'facades',
-        );
-        if (fHit) return fHit;
-      }
-    }
-    return null;
   };
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -1529,12 +1113,17 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
       const snap = findNearestSnap(pt.sx, pt.sy);
       const anchorPt = snap.kind ? { sx: snap.sx, sy: snap.sy } : pt;
       const hit = hitTestPartBox(anchorPt.sx, anchorPt.sy) ?? hitTestPartBox(pt.sx, pt.sy);
+      const host = resolveCalloutHostView(anchorPt.sx, anchorPt.sy, snap, hit);
       setPendingCallout(null);
       setCalloutDrag({
         anchorX: anchorPt.sx,
         anchorY: anchorPt.sy,
         shelfX: anchorPt.sx + 10,
         shelfY: anchorPt.sy - 8,
+        view: host.view,
+        viewPart: host.viewPart,
+        anchorOffsetDx: host.anchorOffsetDx,
+        anchorOffsetDy: host.anchorOffsetDy,
         partPosition: hit?.partPosition,
         partName: hit?.partName,
         materialName: hit?.materialName,
@@ -1547,6 +1136,8 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
 
     if (activeTool === 'select') {
       setSelectedDimId(null);
+      setSelectedCalloutId(null);
+      setEditingCalloutPos(null);
     }
   };
 
@@ -1657,6 +1248,68 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
       return;
     }
 
+    if (calloutEditDrag && pt) {
+      const targetCallout = drawingCallouts.find((c) => c.id === calloutEditDrag.id);
+      if (targetCallout && onUpdateDrawingCallout) {
+        const moved =
+          calloutEditDrag.moved ||
+          Math.hypot(pt.sx - calloutEditDrag.startPaperX, pt.sy - calloutEditDrag.startPaperY) > 0.35;
+        if (moved !== calloutEditDrag.moved) {
+          setCalloutEditDrag((prev) => (prev ? { ...prev, moved } : null));
+        }
+        if (calloutEditDrag.target === 'shelf') {
+          const rawX = calloutEditDrag.origX + (pt.sx - calloutEditDrag.startPaperX);
+          const rawY = calloutEditDrag.origY + (pt.sy - calloutEditDrag.startPaperY);
+          const nextShelfX = Number(rawX.toFixed(2));
+          const nextShelfY = Number(rawY.toFixed(2));
+          onUpdateDrawingCallout(targetCallout.id, {
+            shelfX: nextShelfX,
+            shelfY: nextShelfY,
+            shelfDir: nextShelfX >= targetCallout.anchorX ? 'right' : 'left',
+          });
+        } else {
+          const curShift = getCalloutRenderShift(targetCallout);
+          const renderedX = calloutEditDrag.origX + curShift.dx + (pt.sx - calloutEditDrag.startPaperX);
+          const renderedY = calloutEditDrag.origY + curShift.dy + (pt.sy - calloutEditDrag.startPaperY);
+          const snap = findNearestSnap(renderedX, renderedY);
+          const finalRenderedX = snap.kind ? snap.sx : renderedX;
+          const finalRenderedY = snap.kind ? snap.sy : renderedY;
+
+          const hasBoundHost = Boolean(
+            (targetCallout.view && targetCallout.view !== 'sheet') || targetCallout.viewPart,
+          );
+          if (hasBoundHost) {
+            const nextAnchorX = Number((finalRenderedX - curShift.dx).toFixed(2));
+            const nextAnchorY = Number((finalRenderedY - curShift.dy).toFixed(2));
+            onUpdateDrawingCallout(targetCallout.id, {
+              anchorX: nextAnchorX,
+              anchorY: nextAnchorY,
+              shelfDir: targetCallout.shelfX >= nextAnchorX ? 'right' : 'left',
+            });
+          } else {
+            const hit = hitTestPartBox(finalRenderedX, finalRenderedY);
+            const host = resolveCalloutHostView(finalRenderedX, finalRenderedY, snap, hit);
+            const nextAnchorX = Number(finalRenderedX.toFixed(2));
+            const nextAnchorY = Number(finalRenderedY.toFixed(2));
+            const nextShelfX = Number((targetCallout.shelfX + curShift.dx).toFixed(2));
+            const nextShelfY = Number((targetCallout.shelfY + curShift.dy).toFixed(2));
+            onUpdateDrawingCallout(targetCallout.id, {
+              anchorX: nextAnchorX,
+              anchorY: nextAnchorY,
+              shelfX: nextShelfX,
+              shelfY: nextShelfY,
+              shelfDir: nextShelfX >= nextAnchorX ? 'right' : 'left',
+              view: host.view,
+              viewPart: host.viewPart,
+              anchorOffsetDx: host.anchorOffsetDx,
+              anchorOffsetDy: host.anchorOffsetDy,
+            });
+          }
+        }
+      }
+      return;
+    }
+
     if (calloutDrag && pt) {
       setCalloutDrag((prev) => (prev ? { ...prev, shelfX: pt.sx, shelfY: pt.sy } : null));
       return;
@@ -1729,29 +1382,6 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     }
   };
 
-  const swapTargetView = useMemo<DrawingViewKey | null>(() => {
-    if (!draggingView || docType !== 'agreement') return null;
-    const draggedBox = layout.viewBoxes[draggingView.view];
-    const probe = draggedBox
-      ? { sx: draggedBox.x + draggedBox.w * 0.5, sy: draggedBox.y + draggedBox.h * 0.5 }
-      : pointerPaper;
-    if (!probe) return null;
-    for (const v of config.enabledViews) {
-      if (v === draggingView.view) continue;
-      const bb = layout.baseViewBoxes[v];
-      if (
-        bb &&
-        probe.sx >= bb.x &&
-        probe.sx <= bb.x + bb.w &&
-        probe.sy >= bb.y &&
-        probe.sy <= bb.y + bb.h
-      ) {
-        return v;
-      }
-    }
-    return null;
-  }, [draggingView, docType, layout.viewBoxes, layout.baseViewBoxes, config.enabledViews, pointerPaper]);
-
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     try {
       if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
@@ -1762,19 +1392,56 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     }
 
     if (draggingView && swapTargetView && swapTargetView !== draggingView.view) {
-      const idxA = config.enabledViews.indexOf(draggingView.view);
-      const idxB = config.enabledViews.indexOf(swapTargetView);
+      const viewA = draggingView.view;
+      const viewB = swapTargetView;
+      const idxA = config.enabledViews.indexOf(viewA);
+      const idxB = config.enabledViews.indexOf(viewB);
       if (idxA !== -1 && idxB !== -1) {
+        const baseA = layout.baseViewBoxes[viewA];
+        const baseB = layout.baseViewBoxes[viewB];
+        if (baseA && baseB) {
+          const dxAB = baseB.x + baseB.w * 0.5 - (baseA.x + baseA.w * 0.5);
+          const dyAB = baseB.y + baseB.h * 0.5 - (baseA.y + baseA.h * 0.5);
+          for (const c of drawingCallouts) {
+            if (c.docType !== 'agreement' || (c.view !== viewA && c.view !== viewB)) continue;
+            const sign = c.view === viewA ? 1 : -1;
+            const shiftX = sign * dxAB - (c.anchorOffsetDx ?? 0);
+            const shiftY = sign * dyAB - (c.anchorOffsetDy ?? 0);
+            onUpdateDrawingCallout?.(c.id, {
+              anchorX: Number((c.anchorX + shiftX).toFixed(2)),
+              anchorY: Number((c.anchorY + shiftY).toFixed(2)),
+              shelfX: Number((c.shelfX + shiftX).toFixed(2)),
+              shelfY: Number((c.shelfY + shiftY).toFixed(2)),
+              anchorOffsetDx: 0,
+              anchorOffsetDy: 0,
+            });
+          }
+          for (const d of drawingDimensions) {
+            if (d.docType !== 'agreement' || (d.view !== viewA && d.view !== viewB)) continue;
+            const sign = d.view === viewA ? 1 : -1;
+            const shiftX = sign * dxAB - (d.anchorOffsetDx ?? 0);
+            const shiftY = sign * dyAB - (d.anchorOffsetDy ?? 0);
+            onUpdateDrawingDimension?.(d.id, {
+              points: d.points.map((p) => ({
+                ...p,
+                sx: Number((p.sx + shiftX).toFixed(2)),
+                sy: Number((p.sy + shiftY).toFixed(2)),
+              })),
+              anchorOffsetDx: 0,
+              anchorOffsetDy: 0,
+            });
+          }
+        }
         const nextViews = [...config.enabledViews];
-        nextViews[idxA] = swapTargetView;
-        nextViews[idxB] = draggingView.view;
+        nextViews[idxA] = viewB;
+        nextViews[idxB] = viewA;
         updateConfig({
           ...config,
           enabledViews: nextViews,
           viewOffsets: {
             ...config.viewOffsets,
-            [draggingView.view]: { dx: 0, dy: 0 },
-            [swapTargetView]: { dx: 0, dy: 0 },
+            [viewA]: { dx: 0, dy: 0 },
+            [viewB]: { dx: 0, dy: 0 },
           },
         });
       }
@@ -1782,6 +1449,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
 
     setPanDrag(null);
     setDimSlideDrag(null);
+    setCalloutEditDrag(null);
     setDraggingInset(null);
     setDraggingFocus(false);
     setDraggingView(null);
@@ -2050,6 +1718,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
           }
 
           if (neighbors.length > 0 || mappedCrossed.length > 0) {
+            const intOff = getViewOffsetSnapshot(rapidDrag.view, rapidDrag.viewPart);
             setInteriorIncludeCrossed(mappedCrossed.length > 0);
             setPendingInteriorPrompt({
               clientX: e.clientX,
@@ -2061,6 +1730,9 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
               projectFn: rapidDrag.projectFn,
               scale: rapidDrag.scale,
               view: rapidDrag.view,
+              viewPart: rapidDrag.viewPart,
+              anchorOffsetDx: intOff.dx,
+              anchorOffsetDy: intOff.dy,
             });
           }
         }
@@ -2083,6 +1755,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
         shelfY: sy,
         clientX: e.clientX,
         clientY: e.clientY,
+        view: calloutDrag.view,
+        viewPart: calloutDrag.viewPart,
+        anchorOffsetDx: calloutDrag.anchorOffsetDx,
+        anchorOffsetDy: calloutDrag.anchorOffsetDy,
         partPosition: calloutDrag.partPosition,
         partName: calloutDrag.partName,
         materialName: calloutDrag.materialName,
@@ -2113,6 +1789,8 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
       if (activeTool === 'select') {
         setSelectedModId(null);
         setSelectedDimId(null);
+        setSelectedCalloutId(null);
+        setEditingCalloutPos(null);
       }
       return;
     }
@@ -2263,6 +1941,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     classicMenuOpen,
     settingsOpen,
     selectedDimId,
+    selectedCalloutId,
     activeTool,
     activeDimKind,
     dimPoints,
@@ -2271,6 +1950,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     calloutDrag,
     rapidDrag,
     pendingCallout,
+    editingCalloutPos,
     pendingInteriorPrompt,
     pendingRowLevelPrompt,
     isPickingNodeFocus,
@@ -2286,6 +1966,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     setToolUnified,
     onDeleteCustomDimension,
     onDeleteDrawingDimension,
+    onDeleteDrawingCallout,
   };
 
   const commitCalloutChoice = (source: DrawingCalloutSource, textValue: string) => {
@@ -2296,6 +1977,10 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
       id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       docType,
       moduleId: docType === 'assembly' ? assemblyModuleId : undefined,
+      view: pendingCallout.view,
+      viewPart: pendingCallout.viewPart,
+      anchorOffsetDx: pendingCallout.anchorOffsetDx,
+      anchorOffsetDy: pendingCallout.anchorOffsetDy,
       anchorX: pendingCallout.anchorX,
       anchorY: pendingCallout.anchorY,
       shelfX: pendingCallout.shelfX,
@@ -2399,12 +2084,47 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
     ...assemblyData.moduleSpecs.map((s) => s.module.id),
   ].filter((id) => !deletedSheetKeys.includes(`assembly:${id}`));
 
-  const handlePrintAllAssembly = () => {
+  const handleDownloadPdf = async () => {
+    const svg = svgRef.current;
+    if (!svg || isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      await exportSvgsToPdf(
+        [{ svgElement: svg, widthMm: sheetSize.w, heightMm: sheetSize.h }],
+        `${projectName || 'чертеж'}_${docType}`,
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handlePrintAllAssembly = async () => {
+    if (isExportingPdf || activeAssemblyOrder.length === 0) return;
+    setIsExportingPdf(true);
     setPrintAlbumMode(true);
-    setTimeout(() => {
-      window.print();
-      setTimeout(() => setPrintAlbumMode(false), 600);
-    }, 120);
+    try {
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      });
+      const svgs = Array.from(
+        albumContainerRef.current?.querySelectorAll('svg') ?? [],
+      ) as SVGSVGElement[];
+      if (svgs.length > 0) {
+        await exportSvgsToPdf(
+          svgs.map((svgElement) => ({
+            svgElement,
+            widthMm: sheetSize.w,
+            heightMm: sheetSize.h,
+          })),
+          `${projectName || 'чертеж'}_альбом_сборка`,
+        );
+      }
+    } finally {
+      setPrintAlbumMode(false);
+      setIsExportingPdf(false);
+    }
   };
 
   const addNote = () => {
@@ -2491,446 +2211,65 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-900/60">
-      {/* Top Document Tabs & Export Bar (never printed) */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 text-xs print:hidden">
-        <div className="flex items-center gap-3">
-          <span className="text-sm font-bold text-slate-900">Чертежи (ГОСТ)</span>
-          <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5">
-            {DOC_TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  onChangeDocType(t.id);
-                  resetActiveToolState();
-                }}
-                className={`rounded-md px-3 py-1 font-semibold transition-colors ${
-                  docType === t.id
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <span className="hidden xl:inline rounded bg-slate-100 px-2 py-0.5 font-mono-num text-[11px] text-slate-600">
-            {config.paperFormat} · {config.orientation === 'landscape' ? 'Альбомная' : 'Книжная'} ·{' '}
-            {scaleLabel}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
-            title="Толщина линий, цвета, параметры текста, размеров и кругового меню"
-          >
-            <Sliders className="h-3.5 w-3.5 text-blue-600" />
-            <span>Настройки чертежа</span>
-          </button>
-
-          {docType === 'assembly' && (
-            <button
-              type="button"
-              onClick={handlePrintAllAssembly}
-              className="flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-semibold text-blue-700 hover:bg-blue-100"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              <span>Печать альбома ({activeAssemblyOrder.length} л.)</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleDownloadSvg}
-            className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>SVG</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadPng}
-            className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <FileImage className="h-3.5 w-3.5" />
-            <span>PNG</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Печать / PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRightPanelOpen((v) => !v)}
-            className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-semibold transition-colors ${
-              rightPanelOpen
-                ? 'border-blue-300 bg-blue-50 text-blue-700'
-                : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-            title="Свернуть/развернуть правую панель листа и библиотеки"
-          >
-            {rightPanelOpen ? (
-              <PanelRightClose className="h-3.5 w-3.5" />
-            ) : (
-              <PanelRightOpen className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden md:inline">Панель листа</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="ml-1 rounded-md p-1.5 text-slate-500 hover:bg-slate-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Grouped CAD Drafting Tools + Zoom/Fit Strip (never printed) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs print:hidden">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Group 1: Navigation */}
-          <div className="flex items-center rounded-md border border-slate-200 bg-white p-0.5">
-            <button
-              type="button"
-              title="Выбор и перемещение видов/размеров (Esc / ПКМ)"
-              onClick={() => {
-                resetActiveToolState();
-                setToolUnified('select');
-              }}
-              className={`flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
-                activeTool === 'select' && !isPickingNodeFocus
-                  ? 'bg-slate-800 text-white shadow-xs'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <MousePointer className="h-3.5 w-3.5" />
-              <span>Выбор</span>
-            </button>
-            <button
-              type="button"
-              title="Панорама листа (СКМ или Пробел+ЛКМ)"
-              onClick={() => {
-                resetActiveToolState();
-                setToolUnified('pan');
-              }}
-              className={`flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
-                activeTool === 'pan'
-                  ? 'bg-slate-800 text-white shadow-xs'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <Hand className="h-3.5 w-3.5" />
-              <span>Рука</span>
-            </button>
-          </div>
-
-          {/* Group 2: Auto Rapid Dimensions */}
-          <div className="flex items-center rounded-md border border-orange-200 bg-orange-50/60 p-0.5">
-            {UNIFIED_DIM_TOOLS.filter((t) => t.group === 'rapid').map((tool) => {
-              const dt = tool.id;
-              const active = activeTool === dt && !isPickingNodeFocus;
-              return (
-                <button
-                  key={dt}
-                  type="button"
-                  title={tool.label}
-                  onClick={() => {
-                    resetActiveToolState();
-                    setToolUnified(dt);
-                  }}
-                  className={`flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
-                    active
-                      ? tool.id === 'rapid-interior'
-                        ? 'bg-teal-600 text-white shadow-xs'
-                        : 'bg-orange-600 text-white shadow-xs'
-                      : 'text-slate-700 hover:bg-white'
-                  }`}
-                >
-                  {tool.id === 'rapid-interior' ? (
-                    <ScanLine className="h-3.5 w-3.5" />
-                  ) : (
-                    <Maximize2 className="h-3.5 w-3.5" />
-                  )}
-                  <span>{tool.short}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Group 3: Classic GOST Dimensions Dropdown */}
-          <div className="relative">
-            {(() => {
-              const activeClassic = UNIFIED_DIM_TOOLS.find(
-                (t) => t.group === 'classic' && t.id === activeTool,
-              );
-              return (
-                <button
-                  type="button"
-                  onClick={() => setClassicMenuOpen((v) => !v)}
-                  title="Классические размеры ГОСТ (Линейный, Наоборот, Цепной, От базы, R, Ø)"
-                  className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
-                    activeClassic
-                      ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <PencilRuler className="h-3.5 w-3.5" />
-                  <span>{activeClassic ? activeClassic.short : 'ГОСТ размеры'}</span>
-                  <ChevronDown className="h-3 w-3 opacity-80" />
-                </button>
-              );
-            })()}
-            {classicMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setClassicMenuOpen(false)} />
-                <div className="absolute left-0 top-full z-50 mt-1 w-60 rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Классические размеры
-                  </div>
-                  {UNIFIED_DIM_TOOLS.filter((t) => t.group === 'classic').map((tool) => {
-                    const active = activeTool === tool.id;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => {
-                          resetActiveToolState();
-                          setToolUnified(tool.id);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                          active
-                            ? 'bg-blue-50 font-semibold text-blue-700'
-                            : 'text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2">
-                          <Ruler className="h-3.5 w-3.5 opacity-75" />
-                          <span>{tool.short}</span>
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="text-[10px] text-slate-400">{tool.sub}</span>
-                          {active && <Check className="h-3.5 w-3.5 text-blue-600" />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Group 4: Callouts, Notes & Visibility */}
-          <button
-            type="button"
-            title="Выноска на полку (Alt+ЛКМ)"
-            onClick={() => {
-              resetActiveToolState();
-              setToolUnified('callout');
-            }}
-            className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-              activeTool === 'callout'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Tag className="h-3.5 w-3.5" />
-            <span>Выноска</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={addNote}
-            className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            <span>+ Заметка</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              updateConfig({ ...config, hideAllDims: !config.hideAllDims });
-              onToggleShowDimensions?.();
-            }}
-            title="Показать или скрыть размеры (синхронно с 3D)"
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 font-semibold transition-colors ${
-              config.hideAllDims || showDimensions === false
-                ? 'border-amber-300 bg-amber-100 text-amber-900 shadow-xs'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {config.hideAllDims || showDimensions === false ? (
-              <EyeOff className="h-3.5 w-3.5 text-amber-700" />
-            ) : (
-              <Eye className="h-3.5 w-3.5 text-slate-500" />
-            )}
-            <span>
-              {config.hideAllDims || showDimensions === false ? 'Размеры скрыты' : 'Размеры вкл'}
-            </span>
-          </button>
-
-          {onToggleModuleInteraction && (
-            <button
-              type="button"
-              onClick={onToggleModuleInteraction}
-              title={
-                moduleInteraction
-                  ? 'Взаимодействие модулей ВКЛ: изменение габаритов корректирует соседние модули'
-                  : 'Взаимодействие модулей ВЫКЛ: габариты каждого модуля меняются независимо'
-              }
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 font-semibold transition-colors ${
-                moduleInteraction
-                  ? 'border-teal-400 bg-teal-50 text-teal-800 shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <Link2 className={`h-3.5 w-3.5 ${moduleInteraction ? 'text-teal-600' : 'text-slate-500'}`} />
-              <span>Связь модулей</span>
-            </button>
-          )}
-
-          {isDimTool && (
-            <div className="ml-2 flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-2 py-0.5">
-              <span className="text-[11px] text-blue-900">Ось:</span>
-              {(
-                [
-                  ['auto', 'Авто'],
-                  ['h', 'Гориз.'],
-                  ['v', 'Верт.'],
-                ] as const
-              ).map(([ax, lbl]) => (
-                <button
-                  key={ax}
-                  type="button"
-                  onClick={() => setDimAxisLock(ax)}
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                    dimAxisLock === ax ? 'bg-blue-600 text-white' : 'text-blue-800 hover:bg-blue-100'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-              {(activeDimKind === 'chain' || activeDimKind === 'baseline') && (
-                <label className="ml-1 flex items-center gap-1 text-[11px] text-blue-900">
-                  <span>Вынос:</span>
-                  <MathNumberInput
-                    step={2}
-                    min={-30}
-                    max={30}
-                    value={dimOffsetMm}
-                    onCommit={(val) => setDimOffsetMm(val)}
-                    advanceOnEnter={false}
-                    className="w-11 rounded border border-blue-200 bg-white px-1 py-0.5 font-mono-num text-[11px] focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
-              )}
-              {(activeDimKind === 'chain' ||
-                activeDimKind === 'baseline' ||
-                activeDimKind === 'reverse') &&
-                dimPoints.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      commitDimPoints(
-                        dimPoints,
-                        activeDimKind,
-                        activeDimKind === 'reverse' ? reverseRefLine?.offsetMm : undefined,
-                        activeDimKind === 'reverse' ? reverseRefLine?.extDir : undefined,
-                      )
-                    }
-                    className="ml-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                  >
-                    Завершить ({dimPoints.length} т.)
-                  </button>
-                )}
-            </div>
-          )}
-        </div>
-
-        {/* Zoom + Fit to Sheet + Assembly Sheet Stepper */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewZoom((z) => Math.max(0.4, Number((z / 1.2).toFixed(2))))}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              title="Уменьшить (колёсико вниз)"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="min-w-11 text-center font-mono-num text-[11px] font-semibold text-slate-700">
-              {Math.round(viewZoom * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setViewZoom((z) => Math.min(6.0, Number((z * 1.2).toFixed(2))))}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              title="Приблизить (колёсико вверх)"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={fitToSheet}
-              className="flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-              title="Вписать чертёж в лист"
-            >
-              <Maximize2 className="h-3 w-3" />
-              <span>Вписать в лист</span>
-            </button>
-          </div>
-
-          {docType === 'assembly' && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => stepAssemblySheet(-1)}
-                className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100"
-                title="Предыдущий корпус"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <select
-                value={assemblyModuleId}
-                onChange={(e) => {
-                  setAssemblyModuleId(e.target.value);
-                  setIsPickingNodeFocus(false);
-                }}
-                className="max-w-52 rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800"
-              >
-                <option value="__overview__">
-                  Общая схема (1..{assemblyData.moduleSpecs.length})
-                </option>
-                {assemblyData.moduleSpecs.map((ms) => (
-                  <option key={ms.module.id} value={ms.module.id}>
-                    Корпус {ms.moduleIndex}: {ms.module.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => stepAssemblySheet(1)}
-                className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100"
-                title="Следующий корпус"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-              <span className="font-mono-num text-[11px] text-slate-500">
-                {currentAssemblyIdx === -1
-                  ? `Обзор · 1/${assemblyData.moduleSpecs.length + 1}`
-                  : `${currentAssemblyIdx + 2}/${assemblyData.moduleSpecs.length + 1}`}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
+      <DrawingTopToolbar
+        docType={docType}
+        onChangeDocType={onChangeDocType}
+        config={config}
+        updateConfig={updateConfig}
+        scaleLabel={scaleLabel}
+        onOpenSettings={() => setSettingsOpen(true)}
+        isExportingPdf={isExportingPdf}
+        printAlbumMode={printAlbumMode}
+        isSheetDeleted={isSheetDeleted}
+        activeAssemblyOrderCount={activeAssemblyOrder.length}
+        onPrintAllAssembly={handlePrintAllAssembly}
+        onDownloadSvg={handleDownloadSvg}
+        onDownloadPng={handleDownloadPng}
+        onDownloadPdf={handleDownloadPdf}
+        rightPanelOpen={rightPanelOpen}
+        onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+        onClose={onClose}
+        activeTool={activeTool}
+        isPickingNodeFocus={isPickingNodeFocus}
+        classicMenuOpen={classicMenuOpen}
+        onToggleClassicMenu={() => setClassicMenuOpen((v) => !v)}
+        onCloseClassicMenu={() => setClassicMenuOpen(false)}
+        resetActiveToolState={resetActiveToolState}
+        setToolUnified={setToolUnified}
+        onAddNote={addNote}
+        showDimensions={showDimensions}
+        onToggleShowDimensions={onToggleShowDimensions}
+        moduleInteraction={moduleInteraction}
+        onToggleModuleInteraction={onToggleModuleInteraction}
+        isDimTool={isDimTool}
+        activeDimKind={activeDimKind}
+        dimAxisLock={dimAxisLock}
+        onChangeDimAxisLock={setDimAxisLock}
+        dimOffsetMm={dimOffsetMm}
+        onChangeDimOffsetMm={setDimOffsetMm}
+        dimPoints={dimPoints}
+        reverseRefLocked={Boolean(reverseRefLine?.locked)}
+        onCommitMultiPointDim={() =>
+          commitDimPoints(
+            dimPoints,
+            activeDimKind,
+            activeDimKind === 'reverse' ? reverseRefLine?.offsetMm : undefined,
+            activeDimKind === 'reverse' ? reverseRefLine?.extDir : undefined,
+          )
+        }
+        viewZoom={viewZoom}
+        onZoomOut={() => setViewZoom((z) => Math.max(0.4, Number((z / 1.2).toFixed(2))))}
+        onZoomIn={() => setViewZoom((z) => Math.min(6.0, Number((z * 1.2).toFixed(2))))}
+        onFitToSheet={fitToSheet}
+        assemblyModuleId={assemblyModuleId}
+        onSelectAssemblyModuleId={(id) => {
+          setAssemblyModuleId(id);
+          setIsPickingNodeFocus(false);
+        }}
+        onStepAssemblySheet={stepAssemblySheet}
+        moduleSpecs={assemblyData.moduleSpecs}
+        currentAssemblyIdx={currentAssemblyIdx}
+      />
 
       {/* Main Studio Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -2999,6 +2338,7 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
                 onPointerUp={handleSvgPointerUp}
                 onPointerLeave={() => {
                   setPanDrag(null);
+                  setCalloutEditDrag(null);
                   setDraggingInset(null);
                   setDraggingFocus(false);
                   setDraggingView(null);
@@ -3408,17 +2748,88 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
                       );
                     })}
 
-                  {/* User Leader Callouts (with planar target squares) */}
-                  {currentDocCallouts.map((c) => (
-                    <GostCalloutSvg
-                      key={c.id}
-                      callout={c}
-                      color={lineSettings.dimColor}
-                      thinStrokeMm={thinMm}
-                      fontSizeMm={lineSettings.textFontSizeMm}
-                      onDelete={() => onDeleteDrawingCallout(c.id)}
-                    />
-                  ))}
+                  {/* User Leader Callouts (bound to views + interactive shelf/anchor edit) */}
+                  {currentDocCallouts.map((c) => {
+                    const shift = getCalloutRenderShift(c);
+                    const shiftedCallout =
+                      shift.dx === 0 && shift.dy === 0
+                        ? c
+                        : {
+                            ...c,
+                            anchorX: c.anchorX + shift.dx,
+                            anchorY: c.anchorY + shift.dy,
+                            shelfX: c.shelfX + shift.dx,
+                            shelfY: c.shelfY + shift.dy,
+                          };
+                    const allowCalloutInteract =
+                      !isDimTool &&
+                      !isRapidDimTool &&
+                      activeTool !== 'callout' &&
+                      activeTool !== 'pan' &&
+                      !spacePressed &&
+                      !isPickingNodeFocus;
+                    return (
+                      <GostCalloutSvg
+                        key={c.id}
+                        callout={shiftedCallout}
+                        color={lineSettings.dimColor}
+                        thinStrokeMm={thinMm}
+                        fontSizeMm={lineSettings.textFontSizeMm}
+                        selected={c.id === selectedCalloutId}
+                        onSelectAndStartDragShelf={
+                          allowCalloutInteract
+                            ? (e) => {
+                                setSelectedDimId(null);
+                                setSelectedCalloutId(c.id);
+                                const pt = clientToPaperCoords(e.clientX, e.clientY);
+                                if (!pt) return;
+                                setCalloutEditDrag({
+                                  id: c.id,
+                                  target: 'shelf',
+                                  startPaperX: pt.sx,
+                                  startPaperY: pt.sy,
+                                  origX: c.shelfX,
+                                  origY: c.shelfY,
+                                  moved: false,
+                                });
+                              }
+                            : undefined
+                        }
+                        onStartDragAnchor={
+                          allowCalloutInteract
+                            ? (e) => {
+                                setSelectedDimId(null);
+                                setSelectedCalloutId(c.id);
+                                const pt = clientToPaperCoords(e.clientX, e.clientY);
+                                if (!pt) return;
+                                setCalloutEditDrag({
+                                  id: c.id,
+                                  target: 'anchor',
+                                  startPaperX: pt.sx,
+                                  startPaperY: pt.sy,
+                                  origX: c.anchorX,
+                                  origY: c.anchorY,
+                                  moved: false,
+                                });
+                              }
+                            : undefined
+                        }
+                        onEdit={
+                          allowCalloutInteract
+                            ? (e) => {
+                                setSelectedDimId(null);
+                                setSelectedCalloutId(c.id);
+                                setEditingCalloutPos({
+                                  id: c.id,
+                                  clientX: e.clientX,
+                                  clientY: e.clientY,
+                                });
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
 
                   {/* Notes */}
                   {config.annotations.map((n) => {
@@ -3453,280 +2864,24 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
                 </g>
 
                 {/* Non-mirrored Overlays: Visible Snap Markers & Rubber-Bands */}
-                {nearbySnapDots.slice(0, 60).map((sd, i) => (
-                  <circle
-                    key={`snap-dot-${i}`}
-                    cx={sd.sx}
-                    cy={sd.sy}
-                    r={0.5 / Math.max(0.8, viewZoom * 0.6)}
-                    fill={sd.kind === 'corner' ? '#0284c7' : sd.kind === 'mid' ? '#10b981' : '#8b5cf6'}
-                    fillOpacity={0.55}
-                    className="pointer-events-none"
-                  />
-                ))}
-
-                {dimHover && (
-                  <g className="pointer-events-none">
-                    <circle
-                      cx={dimHover.sx}
-                      cy={dimHover.sy}
-                      r={1.8 / Math.max(0.8, viewZoom * 0.65)}
-                      fill="none"
-                      stroke="#ea580c"
-                      strokeWidth={0.35}
-                    />
-                    <circle cx={dimHover.sx} cy={dimHover.sy} r={0.55} fill="#ea580c" />
-                  </g>
-                )}
-
-                {/* Step 3 Live Linear Dimension Offset Drag Preview */}
-                {dimOffsetDrag && (
-                  <g className="pointer-events-none">
-                    <GostUserDimensionSvg
-                      dim={{
-                        id: '__draft_offset__',
-                        docType,
-                        kind: 'linear',
-                        view: dimOffsetDrag.p1.view,
-                        points: [dimOffsetDrag.p1, dimOffsetDrag.p2],
-                        offsetMm: dimOffsetDrag.offsetMm,
-                        extDir: dimOffsetDrag.extDir,
-                        axisLock: dimAxisLock,
-                        paperPerRealMm:
-                          dimOffsetDrag.p1.paperPerRealMm ?? dimOffsetDrag.p2.paperPerRealMm,
-                      }}
-                      paperPerRealMm={scaleFactor}
-                      lineSettings={lineSettings}
-                      color="#ea580c"
-                    />
-                  </g>
-                )}
-
-                {/* Reverse Linear Dimension Reference Line Preview */}
-                {activeDimKind === 'reverse' && dimPoints.length >= 1 && reverseRefLine && (
-                  <g className="pointer-events-none">
-                    {(() => {
-                      const p0 = dimPoints[0];
-                      const rx = p0.sx + reverseRefLine.extDir.ux * reverseRefLine.offsetMm;
-                      const ry = p0.sy + reverseRefLine.extDir.uy * reverseRefLine.offsetMm;
-                      const tx = -reverseRefLine.extDir.uy;
-                      const ty = reverseRefLine.extDir.ux;
-                      return (
-                        <>
-                          <line
-                            x1={p0.sx}
-                            y1={p0.sy}
-                            x2={rx}
-                            y2={ry}
-                            stroke="#ea580c"
-                            strokeWidth={0.22}
-                            strokeDasharray="1.2 0.8"
-                          />
-                          <line
-                            x1={rx - tx * 40}
-                            y1={ry - ty * 40}
-                            x2={rx + tx * 40}
-                            y2={ry + ty * 40}
-                            stroke="#ea580c"
-                            strokeWidth={0.24}
-                            strokeDasharray="2.0 1.2"
-                          />
-                        </>
-                      );
-                    })()}
-                  </g>
-                )}
-
-                {/* Live Multi-Point / 2-Point Rubber-Band Preview */}
-                {isDimTool && !dimOffsetDrag && dimPoints.length > 0 && (
-                  <g className="pointer-events-none">
-                    {dimPoints.map((pt, i) => (
-                      <circle key={i} cx={pt.sx} cy={pt.sy} r={0.85} fill="#2563eb" />
-                    ))}
-                    {dimHover && (
-                      <GostUserDimensionSvg
-                        dim={{
-                          id: '__draft__',
-                          docType,
-                          kind: activeDimKind,
-                          view: dimPoints[0].view,
-                          points: [...dimPoints, dimHover],
-                          offsetMm:
-                            activeDimKind === 'reverse' && reverseRefLine
-                              ? reverseRefLine.offsetMm
-                              : activeDimKind === 'linear' ||
-                                  activeDimKind === 'chain' ||
-                                  activeDimKind === 'baseline'
-                                ? dimOffsetMm
-                                : 0,
-                          extDir: activeDimKind === 'reverse' ? reverseRefLine?.extDir : undefined,
-                          axisLock: dimAxisLock,
-                          paperPerRealMm:
-                            dimPoints[0].paperPerRealMm ?? dimHover.paperPerRealMm,
-                        }}
-                        paperPerRealMm={scaleFactor}
-                        lineSettings={lineSettings}
-                        color="#ea580c"
-                      />
-                    )}
-                  </g>
-                )}
-
-                {rapidDrag &&
-                  (() => {
-                    if (rapidDrag.mode === 'rapid-overall') {
-                      const res = computeRapidModuleOverallDim(
-                        rapidDrag.mod,
-                        rapidDrag.startWorld,
-                        rapidDrag.hitNormalWorld,
-                        rapidDrag.curWorld,
-                      );
-                      const s1 = rapidDrag.projectFn(res.p1);
-                      const s2 = rapidDrag.projectFn(res.p2);
-                      const sOff = rapidDrag.projectFn({
-                        x: (res.p1.x + res.p2.x) * 0.5 + res.offsetVec.x * 100,
-                        y: (res.p1.y + res.p2.y) * 0.5 + res.offsetVec.y * 100,
-                        z: (res.p1.z + res.p2.z) * 0.5 + res.offsetVec.z * 100,
-                      });
-                      const midPaper = { sx: (s1.sx + s2.sx) * 0.5, sy: (s1.sy + s2.sy) * 0.5 };
-                      const extDx = sOff.sx - midPaper.sx;
-                      const extDy = sOff.sy - midPaper.sy;
-                      const extLen = Math.hypot(extDx, extDy) || 1;
-                      const extDir = { ux: extDx / extLen, uy: extDy / extLen };
-                      const offPaperMm = Number(Math.max(4, res.offsetMm * rapidDrag.scale).toFixed(1));
-                      return (
-                        <g className="pointer-events-none">
-                          <GostUserDimensionSvg
-                            dim={{
-                              id: '__rapid_ov__',
-                              docType,
-                              kind: 'linear',
-                              view: rapidDrag.view,
-                              points: [
-                                { sx: s1.sx, sy: s1.sy, p3: res.p1 },
-                                { sx: s2.sx, sy: s2.sy, p3: res.p2 },
-                              ],
-                              offsetMm: offPaperMm,
-                              extDir,
-                              axisLock: dimAxisLock,
-                              paperPerRealMm: rapidDrag.scale,
-                            }}
-                            paperPerRealMm={scaleFactor}
-                            lineSettings={lineSettings}
-                            color="#ea580c"
-                          />
-                        </g>
-                      );
-                    }
-                    const chain = computeInteriorFillChain(
-                      rapidDrag.mod,
-                      rapidDrag.startWorld,
-                      rapidDrag.curWorld,
-                    );
-                    const pStart = rapidDrag.projectFn(chain.snappedStartWorld);
-                    const pEnd = rapidDrag.projectFn(chain.snappedEndWorld);
-                    const allSegs = [...chain.segments];
-                    if (chain.liveTail && chain.liveTail.lengthMm >= 12) allSegs.push(chain.liveTail);
-                    return (
-                      <g className="pointer-events-none">
-                        <line
-                          x1={pStart.sx}
-                          y1={pStart.sy}
-                          x2={pEnd.sx}
-                          y2={pEnd.sy}
-                          stroke="#ea580c"
-                          strokeWidth={0.22}
-                          strokeDasharray="1.2 0.8"
-                          opacity={0.75}
-                        />
-                        {allSegs.map((seg, idx) => {
-                          const s1 = rapidDrag.projectFn(seg.p1);
-                          const s2 = rapidDrag.projectFn(seg.p2);
-                          const segLenReal = Math.round(
-                            Math.hypot(seg.p2.x - seg.p1.x, seg.p2.y - seg.p1.y, seg.p2.z - seg.p1.z),
-                          );
-                          if (segLenReal < 6) return null;
-                          return (
-                            <GostUserDimensionSvg
-                              key={`rapid-int-seg-${idx}`}
-                              dim={{
-                                id: `__rapid_int_${idx}__`,
-                                docType,
-                                kind: 'linear',
-                                view: rapidDrag.view,
-                                points: [
-                                  { sx: s1.sx, sy: s1.sy, p3: seg.p1 },
-                                  { sx: s2.sx, sy: s2.sy, p3: seg.p2 },
-                                ],
-                                offsetMm: 0,
-                                axisLock: 'auto',
-                                paperPerRealMm: rapidDrag.scale,
-                                customText: `${segLenReal}`,
-                              }}
-                              paperPerRealMm={scaleFactor}
-                              lineSettings={lineSettings}
-                              color="#ea580c"
-                            />
-                          );
-                        })}
-                        {chain.crossedElements.map((el, idx) => {
-                          const c1 = rapidDrag.projectFn(el.p1);
-                          const c2 = rapidDrag.projectFn(el.p2);
-                          return (
-                            <line
-                              key={`rapid-cross-${idx}`}
-                              x1={c1.sx}
-                              y1={c1.sy}
-                              x2={c2.sx}
-                              y2={c2.sy}
-                              stroke="#f97316"
-                              strokeWidth={0.65}
-                              opacity={0.65}
-                            />
-                          );
-                        })}
-                      </g>
-                    );
-                  })()}
-
-                {rapidCascadeDims.length > 0 && (
-                  <g className="pointer-events-none">
-                    {rapidCascadeDims.map((cd) => (
-                      <GostUserDimensionSvg
-                        key={cd.id}
-                        dim={cd}
-                        paperPerRealMm={scaleFactor}
-                        lineSettings={lineSettings}
-                        color="#2563eb"
-                      />
-                    ))}
-                  </g>
-                )}
-
-                {calloutDrag && (
-                  <g className="pointer-events-none">
-                    <line
-                      x1={calloutDrag.anchorX}
-                      y1={calloutDrag.anchorY}
-                      x2={calloutDrag.shelfX}
-                      y2={calloutDrag.shelfY}
-                      stroke="#059669"
-                      strokeWidth={0.3}
-                    />
-                    <line
-                      x1={calloutDrag.shelfX}
-                      y1={calloutDrag.shelfY}
-                      x2={
-                        calloutDrag.shelfX +
-                        (calloutDrag.shelfX >= calloutDrag.anchorX ? 18 : -18)
-                      }
-                      y2={calloutDrag.shelfY}
-                      stroke="#059669"
-                      strokeWidth={0.3}
-                    />
-                    <circle cx={calloutDrag.anchorX} cy={calloutDrag.anchorY} r={0.65} fill="#059669" />
-                  </g>
-                )}
+                <DrawingRubberBandLayer
+                  docType={docType}
+                  scaleFactor={scaleFactor}
+                  lineSettings={lineSettings}
+                  viewZoom={viewZoom}
+                  nearbySnapDots={nearbySnapDots}
+                  dimHover={dimHover}
+                  dimOffsetDrag={dimOffsetDrag}
+                  dimAxisLock={dimAxisLock}
+                  dimOffsetMm={dimOffsetMm}
+                  activeDimKind={activeDimKind}
+                  dimPoints={dimPoints}
+                  reverseRefLine={reverseRefLine}
+                  isDimTool={isDimTool}
+                  rapidDrag={rapidDrag}
+                  rapidCascadeDims={rapidCascadeDims}
+                  calloutDrag={calloutDrag}
+                />
               </svg>
             </div>
           )}
@@ -3776,6 +2931,18 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
             onChangeCalloutCustomText={setCalloutCustomText}
             onChangeCalloutCircleBadge={setCalloutCircleBadge}
             onCommitCalloutChoice={commitCalloutChoice}
+            editingCallout={
+              editingCalloutPos
+                ? (drawingCallouts.find((c) => c.id === editingCalloutPos.id) ?? null)
+                : null
+            }
+            editingCalloutPos={editingCalloutPos}
+            onCloseEditingCallout={() => setEditingCalloutPos(null)}
+            onUpdateDrawingCallout={onUpdateDrawingCallout}
+            onDeleteDrawingCallout={(id) => {
+              onDeleteDrawingCallout(id);
+              if (selectedCalloutId === id) setSelectedCalloutId(null);
+            }}
             pendingInteriorPrompt={pendingInteriorPrompt}
             interiorIncludeCrossed={interiorIncludeCrossed}
             onChangeInteriorIncludeCrossed={setInteriorIncludeCrossed}
@@ -3836,6 +3003,9 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
             currentDocDims={currentDocDims}
             onDeleteDrawingDimension={onDeleteDrawingDimension}
             currentDocCallouts={currentDocCallouts}
+            selectedCalloutId={selectedCalloutId}
+            onSelectCalloutId={setSelectedCalloutId}
+            onUpdateDrawingCallout={onUpdateDrawingCallout}
             onDeleteDrawingCallout={onDeleteDrawingCallout}
             customDimensions={customDimensions}
             onDeleteCustomDimension={onDeleteCustomDimension}
@@ -3847,196 +3017,58 @@ export const DrawingSheetModal: React.FC<DrawingSheetModalProps> = ({
         )}
       </div>
 
-      {/* Hidden Multi-Page Assembly Album for Print-All */}
+      {/* Offscreen Multi-Page Assembly Album for PDF & Print Export */}
       {printAlbumMode && docType === 'assembly' && (
-        <div className="drawing-print-album hidden print:block">
-          {activeAssemblyOrder.map((sheetModId, idx) => (
-            <div key={sheetModId} className="drawing-album-page">
-              <svg viewBox={`0 0 ${sheetSize.w} ${sheetSize.h}`} className="h-full w-full">
-                <defs>
-                  <pattern
-                    id="gost-hatch-alb"
-                    width="2.1"
-                    height="2.1"
-                    patternUnits="userSpaceOnUse"
-                    patternTransform="rotate(45)"
-                  >
-                    <rect width="2.1" height="2.1" fill="#ffffff" />
-                    <line x1="0" y1="0" x2="0" y2="2.1" stroke="#0f172a" strokeWidth="0.32" />
-                  </pattern>
-                </defs>
-                <rect x={0} y={0} width={sheetSize.w} height={sheetSize.h} fill="#ffffff" />
-                <GostBorderAndRotatedHeader
-                  frameX={layout.frameX}
-                  frameY={layout.frameY}
-                  frameW={layout.frameW}
-                  frameH={layout.frameH}
-                  mainStrokeMm={mainMm}
-                />
-                <AssemblySheetContent
-                  frameX={layout.frameX}
-                  frameY={layout.frameY}
-                  frameW={layout.frameW}
-                  frameH={layout.frameH}
-                  room={room}
-                  modules={modules}
-                  moduleSpecs={assemblyData.moduleSpecs}
-                  selectedModuleId={sheetModId}
-                  config={config}
-                  lineSettings={lineSettings}
-                  resolvedSection={resolvedSection}
-                  nodeState={getNodeStateForSheet(`assembly:${sheetModId}`)}
-                  hitBoxesRef={{ current: [] }}
-                  clipIdSuffix={`alb-${idx}`}
-                />
-              </svg>
-            </div>
-          ))}
-        </div>
+        <DrawingAlbumPrint
+          albumContainerRef={albumContainerRef}
+          activeAssemblyOrder={activeAssemblyOrder}
+          sheetSize={sheetSize}
+          layout={layout}
+          mainMm={mainMm}
+          thinMm={thinMm}
+          room={room}
+          modules={modules}
+          moduleSpecs={assemblyData.moduleSpecs}
+          config={config}
+          lineSettings={lineSettings}
+          resolvedSection={resolvedSection}
+          getNodeStateForSheet={getNodeStateForSheet}
+          drawingDimensions={drawingDimensions}
+          drawingCallouts={drawingCallouts}
+          showDimensions={showDimensions}
+          scaleFactor={scaleFactor}
+          getDimRenderShiftForNode={getDimRenderShiftForNode}
+          getCalloutRenderShiftForNode={getCalloutRenderShiftForNode}
+        />
       )}
 
       {/* Classic Context Menu in 2D Drawings (mirrors 3D SceneContextMenu when radial mode is off) */}
-      {contextMenu2D && (
-        <div
-          className="fixed inset-0 z-50"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setContextMenu2D(null);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setContextMenu2D(null);
-          }}
-        >
-          <div
-            className="absolute w-64 rounded-lg border border-slate-200 bg-white p-1.5 text-xs shadow-2xl"
-            style={{
-              left: Math.max(8, Math.min(window.innerWidth - 268, contextMenu2D.x)),
-              top: Math.max(8, Math.min(window.innerHeight - 360, contextMenu2D.y)),
-            }}
-          >
-            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Инструменты чертежа (Q — круг)
-            </div>
-            <div className="grid grid-cols-3 gap-1 px-1 pb-1.5">
-              {(
-                [
-                  { id: 'select', label: 'Выбор' },
-                  { id: 'pan', label: 'Рука' },
-                  { id: 'callout', label: 'Выноска' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    resetActiveToolState();
-                    setToolUnified(item.id);
-                    setContextMenu2D(null);
-                  }}
-                  className={`rounded px-2 py-1 text-[11px] font-medium ${
-                    activeTool === item.id
-                      ? 'bg-slate-800 text-white'
-                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="border-t border-slate-100 px-2 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Размеры (2D и 3D)
-            </div>
-            <div className="grid grid-cols-2 gap-1 px-1 pb-1.5">
-              {UNIFIED_DIM_TOOLS.map((tool) => (
-                <button
-                  key={tool.id}
-                  type="button"
-                  onClick={() => {
-                    resetActiveToolState();
-                    setToolUnified(tool.id);
-                    setContextMenu2D(null);
-                  }}
-                  className={`rounded px-2 py-1 text-left text-[11px] font-medium ${
-                    activeTool === tool.id
-                      ? 'bg-orange-600 text-white'
-                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {tool.short}
-                </button>
-              ))}
-            </div>
-
-            {selectedDimId && (
-              <div className="border-t border-slate-100 px-1 py-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (customDimensions.some((cd) => cd.id === selectedDimId)) {
-                      onDeleteCustomDimension(selectedDimId);
-                    } else {
-                      onDeleteDrawingDimension(selectedDimId);
-                    }
-                    setSelectedDimId(null);
-                    setContextMenu2D(null);
-                  }}
-                  className="w-full rounded bg-red-50 px-2 py-1 text-left font-semibold text-red-700 hover:bg-red-100"
-                >
-                  Удалить выбранный размер (Del)
-                </button>
-              </div>
-            )}
-
-            <div className="border-t border-slate-100 px-1 pt-1.5 pb-1 flex flex-col gap-1">
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    fitToSheet();
-                    setContextMenu2D(null);
-                  }}
-                  className="flex-1 rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
-                >
-                  Вписать в экран
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleResetViewPositions();
-                    setContextMenu2D(null);
-                  }}
-                  className="flex-1 rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
-                >
-                  Сброс видов
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-1 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContextMenu2D(null);
-                    setSettingsOpen(true);
-                  }}
-                  className="flex-1 rounded bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
-                >
-                  Настройки...
-                </button>
-                <label className="flex cursor-pointer items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[10px] text-slate-600">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(lineSettings.useRadialMenu)}
-                    onChange={(e) =>
-                      onChangeLineSettings({ ...lineSettings, useRadialMenu: e.target.checked })
-                    }
-                  />
-                  <span>По умолчанию круг</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <DrawingContextMenu2D
+        pos={contextMenu2D}
+        activeTool={activeTool}
+        selectedDimId={selectedDimId}
+        selectedCalloutId={selectedCalloutId}
+        customDimensions={customDimensions}
+        lineSettings={lineSettings}
+        onClose={() => setContextMenu2D(null)}
+        onResetActiveToolState={resetActiveToolState}
+        onSetToolUnified={setToolUnified}
+        onDeleteCustomDimension={onDeleteCustomDimension}
+        onDeleteDrawingDimension={onDeleteDrawingDimension}
+        onClearSelectedDimId={() => setSelectedDimId(null)}
+        onEditSelectedCallout={(id, x, y) =>
+          setEditingCalloutPos({ id, clientX: x, clientY: y })
+        }
+        onDeleteSelectedCallout={(id) => {
+          onDeleteDrawingCallout(id);
+          setSelectedCalloutId(null);
+          setEditingCalloutPos(null);
+        }}
+        onFitToSheet={fitToSheet}
+        onResetViewPositions={handleResetViewPositions}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onChangeLineSettings={onChangeLineSettings}
+      />
 
       {/* Unified Radial Pie Menu */}
       {radialMenu && (

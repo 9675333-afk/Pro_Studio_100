@@ -549,6 +549,7 @@ export const AgreementViewRenderer: React.FC<AgreementViewRendererProps> = ({
           sy: hbMinY,
           sw: Math.max(2, hbMaxX - hbMinX),
           sh: Math.max(2, hbMaxY - hbMinY),
+          view,
           partPosition: `${mIdx + 1}`,
           partName: m.name,
           materialName: firstMatName,

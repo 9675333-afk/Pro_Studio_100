@@ -762,10 +762,58 @@ export const GostCalloutSvg: React.FC<{
   color?: string;
   thinStrokeMm?: number;
   fontSizeMm?: number;
+  selected?: boolean;
+  onSelectAndStartDragShelf?: (e: React.PointerEvent<SVGGElement>) => void;
+  onStartDragAnchor?: (e: React.PointerEvent<SVGGElement>) => void;
+  onEdit?: (e: React.MouseEvent<SVGGElement>) => void;
   onDelete?: () => void;
-}> = ({ callout, color = '#1d4ed8', thinStrokeMm = 0.16, fontSizeMm = 2.45, onDelete }) => {
+}> = ({
+  callout,
+  color = '#1d4ed8',
+  thinStrokeMm = 0.16,
+  fontSizeMm = 2.45,
+  selected = false,
+  onSelectAndStartDragShelf,
+  onStartDragAnchor,
+  onEdit,
+}) => {
   const { anchorX, anchorY, shelfX, shelfY, shelfDir, text, isCircleBadge, planeAxes, isOccluded } =
     callout;
+  const strokeColor = selected ? '#ea580c' : color;
+  const interactive = Boolean(onSelectAndStartDragShelf || onStartDragAnchor || onEdit);
+
+  const renderAnchor = () => (
+    <g
+      className={onStartDragAnchor ? 'cursor-crosshair' : undefined}
+      onPointerDown={(e) => {
+        if (!onStartDragAnchor || e.button !== 0) return;
+        e.stopPropagation();
+        onStartDragAnchor(e);
+      }}
+      onClick={(e) => {
+        if (interactive) e.stopPropagation();
+      }}
+    >
+      <PlanarTargetSquareSvg
+        cx={anchorX}
+        cy={anchorY}
+        axes={planeAxes}
+        color={strokeColor}
+        isOccluded={isOccluded}
+      />
+      {selected && (
+        <circle
+          cx={anchorX}
+          cy={anchorY}
+          r={2.3}
+          fill="rgba(234, 88, 12, 0.14)"
+          stroke="#ea580c"
+          strokeWidth={0.22}
+        />
+      )}
+      {onStartDragAnchor && <circle cx={anchorX} cy={anchorY} r={3.2} fill="transparent" />}
+    </g>
+  );
 
   if (isCircleBadge) {
     const r = 3.0;
@@ -778,28 +826,59 @@ export const GostCalloutSvg: React.FC<{
     const lineEndY = shelfY - uy * r;
 
     return (
-      <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
-        <PlanarTargetSquareSvg
-          cx={anchorX}
-          cy={anchorY}
-          axes={planeAxes}
-          color={color}
-          isOccluded={isOccluded}
+      <g>
+        <line
+          x1={anchorX}
+          y1={anchorY}
+          x2={lineEndX}
+          y2={lineEndY}
+          stroke={strokeColor}
+          strokeWidth={thinStrokeMm * (selected ? 1.55 : 1.15)}
         />
-        <line x1={anchorX} y1={anchorY} x2={lineEndX} y2={lineEndY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
-        <circle cx={shelfX} cy={shelfY} r={r} fill="#ffffff" stroke={color} strokeWidth={thinStrokeMm * 1.3} />
-        <text
-          x={shelfX}
-          y={shelfY + 0.9}
-          textAnchor="middle"
-          fill={color}
-          fontSize={fontSizeMm * 1.05}
-          fontFamily="JetBrains Mono, monospace"
-          fontWeight={700}
-          fontStyle="italic"
+        {renderAnchor()}
+        <g
+          className={onSelectAndStartDragShelf ? 'cursor-move' : onEdit ? 'cursor-pointer' : undefined}
+          onPointerDown={(e) => {
+            if (!onSelectAndStartDragShelf || e.button !== 0) return;
+            e.stopPropagation();
+            onSelectAndStartDragShelf(e);
+          }}
+          onDoubleClick={(e) => {
+            if (!onEdit) return;
+            e.stopPropagation();
+            onEdit(e);
+          }}
+          onClick={(e) => {
+            if (interactive) e.stopPropagation();
+          }}
         >
-          {text}
-        </text>
+          <circle
+            cx={shelfX}
+            cy={shelfY}
+            r={r + (onSelectAndStartDragShelf ? 1.4 : 0)}
+            fill="transparent"
+          />
+          <circle
+            cx={shelfX}
+            cy={shelfY}
+            r={r}
+            fill="#ffffff"
+            stroke={strokeColor}
+            strokeWidth={thinStrokeMm * (selected ? 1.75 : 1.3)}
+          />
+          <text
+            x={shelfX}
+            y={shelfY + 0.9}
+            textAnchor="middle"
+            fill={strokeColor}
+            fontSize={fontSizeMm * 1.05}
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight={700}
+            fontStyle="italic"
+          >
+            {text}
+          </text>
+        </g>
       </g>
     );
   }
@@ -807,30 +886,67 @@ export const GostCalloutSvg: React.FC<{
   const shelfLen = Math.max(9, Math.min(72, text.length * (fontSizeMm * 0.58) + 3));
   const endX = shelfDir === 'right' ? shelfX + shelfLen : shelfX - shelfLen;
   const textX = (shelfX + endX) * 0.5;
+  const hitMinX = Math.min(shelfX, endX) - 1;
 
   return (
-    <g className={onDelete ? 'cursor-pointer' : undefined} onDoubleClick={onDelete}>
-      <PlanarTargetSquareSvg
-        cx={anchorX}
-        cy={anchorY}
-        axes={planeAxes}
-        color={color}
-        isOccluded={isOccluded}
+    <g>
+      <line
+        x1={anchorX}
+        y1={anchorY}
+        x2={shelfX}
+        y2={shelfY}
+        stroke={strokeColor}
+        strokeWidth={thinStrokeMm * (selected ? 1.55 : 1.15)}
       />
-      <line x1={anchorX} y1={anchorY} x2={shelfX} y2={shelfY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
-      <line x1={shelfX} y1={shelfY} x2={endX} y2={shelfY} stroke={color} strokeWidth={thinStrokeMm * 1.15} />
-      <text
-        x={textX}
-        y={shelfY - 0.85}
-        textAnchor="middle"
-        fill={color}
-        fontSize={fontSizeMm}
-        fontFamily="serif"
-        fontStyle="italic"
-        fontWeight={600}
+      {renderAnchor()}
+      <g
+        className={onSelectAndStartDragShelf ? 'cursor-move' : onEdit ? 'cursor-pointer' : undefined}
+        onPointerDown={(e) => {
+          if (!onSelectAndStartDragShelf || e.button !== 0) return;
+          e.stopPropagation();
+          onSelectAndStartDragShelf(e);
+        }}
+        onDoubleClick={(e) => {
+          if (!onEdit) return;
+          e.stopPropagation();
+          onEdit(e);
+        }}
+        onClick={(e) => {
+          if (interactive) e.stopPropagation();
+        }}
       >
-        {text}
-      </text>
+        <rect
+          x={hitMinX}
+          y={shelfY - fontSizeMm - 1.8}
+          width={shelfLen + 2}
+          height={fontSizeMm + 3.4}
+          rx={0.8}
+          fill={selected ? 'rgba(234, 88, 12, 0.08)' : 'transparent'}
+          stroke={selected ? '#ea580c' : 'none'}
+          strokeWidth={selected ? 0.16 : 0}
+          strokeDasharray={selected ? '1.1 0.8' : undefined}
+        />
+        <line
+          x1={shelfX}
+          y1={shelfY}
+          x2={endX}
+          y2={shelfY}
+          stroke={strokeColor}
+          strokeWidth={thinStrokeMm * (selected ? 1.55 : 1.15)}
+        />
+        <text
+          x={textX}
+          y={shelfY - 0.85}
+          textAnchor="middle"
+          fill={strokeColor}
+          fontSize={fontSizeMm}
+          fontFamily="serif"
+          fontStyle="italic"
+          fontWeight={600}
+        >
+          {text}
+        </text>
+      </g>
     </g>
   );
 };

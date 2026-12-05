@@ -358,7 +358,7 @@ export const ScenePromptsOverlay: React.FC<ScenePromptsOverlayProps> = ({
         >
           <div className="font-bold text-slate-900">Расставить все на уровне?</div>
           <p className="mt-1 text-[11px] text-slate-500">
-            Найдено модулей в ряду на этом уровне: {pendingRowLevelPrompt.items.length}. Проставить
+            Найдено модулей и разрывов в линии: {pendingRowLevelPrompt.items.length}. Проставить
             цепным размером на том же вылете?
           </p>
           <div className="mt-2.5 flex items-center justify-end gap-1.5">

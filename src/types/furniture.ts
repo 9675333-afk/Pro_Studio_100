@@ -475,6 +475,10 @@ export interface DrawingCallout {
   id: string;
   docType: DrawingDocType;
   moduleId?: string;
+  view?: DrawingViewType | 'sheet';
+  viewPart?: 'carcass' | 'facades' | 'overview';
+  anchorOffsetDx?: number;
+  anchorOffsetDy?: number;
   anchorX: number; // paper mm
   anchorY: number; // paper mm
   shelfX: number; // paper mm
@@ -607,6 +611,9 @@ export type SceneLuminaireType =
   | 'studio-softbox'
   | 'evening-gallery';
 
+export type LedBacklightDensity = 60 | 120 | 240;
+export type LedBacklightVoltage = 12 | 24;
+
 export interface SceneVisualizationSettings {
   luminaireType: SceneLuminaireType;
   lightIntensity: number;
@@ -619,6 +626,8 @@ export interface SceneVisualizationSettings {
   backlightIntensity: number;
   backlightColorTempK: number;
   backlightSpread: number;
+  backlightDensity?: LedBacklightDensity;
+  backlightVoltage?: LedBacklightVoltage;
   windowLightEnabled: boolean;
   windowLightIntensity: number;
   windowLightTempK: number;

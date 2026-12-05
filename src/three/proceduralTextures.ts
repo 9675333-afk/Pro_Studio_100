@@ -2359,6 +2359,73 @@ export function syncSectionMaterialsSide(
   }
 }
 
+export function getLedStripTexture(
+  density: 60 | 120 | 240,
+  voltage: 12 | 24,
+): THREE.CanvasTexture {
+  const key = `led_strip_${density}_${voltage}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  // Diode count across the normalized strip preview (models relative visual dot pitch)
+  const cycles = density === 60 ? 18 : density === 120 ? 36 : 0;
+
+  for (let y = 0; y < h; y++) {
+    const v = (y + 0.5) / h;
+    // Slight diffuser recess falloff at top/bottom aluminum edges
+    const vMask = Math.pow(Math.sin(v * Math.PI), 0.35);
+
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w;
+      // 12V exhibits voltage drop along the run; 24V stays uniform end-to-end
+      const voltFactor =
+        voltage === 12 ? 1.0 - 0.44 * Math.pow(u, 1.3) : 1.0 - 0.03 * u;
+
+      let diodeFactor = 1.0;
+      if (density === 60) {
+        const wave = 0.5 + 0.5 * Math.cos(u * cycles * Math.PI * 2);
+        const bead = Math.pow(wave, 5.2);
+        diodeFactor = 0.14 + 0.86 * bead;
+      } else if (density === 120) {
+        const wave = 0.5 + 0.5 * Math.cos(u * cycles * Math.PI * 2);
+        const bead = Math.pow(wave, 1.85);
+        diodeFactor = 0.54 + 0.46 * bead;
+      } else {
+        // 240 COB: seamless continuous phosphor ribbon
+        diodeFactor = 0.98;
+      }
+
+      const lum = Math.max(0.05, Math.min(1.0, diodeFactor * voltFactor * vMask));
+      const byte = Math.round(lum * 255);
+      const o = (y * w + x) * 4;
+      data[o] = byte;
+      data[o + 1] = byte;
+      data[o + 2] = byte;
+      data[o + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+
+  textureCache.set(key, tex);
+  return tex;
+}
+
 export function disposeCachedTexturesAndMaterials(): void {
   textureCache.forEach((t) => t.dispose());
   textureCache.clear();

@@ -355,31 +355,29 @@ function mergeDrawingConfigs(
 ): DrawingConfigsByDoc {
   const defaults = createDefaultDrawingConfigs(projectName, orderName, roomName);
   if (!saved) return defaults;
+  const mergeOne = (
+    def: DrawingConfig,
+    part: Partial<DrawingConfig> | undefined,
+  ): DrawingConfig => {
+    if (!part) return def;
+    return {
+      ...def,
+      ...part,
+      enabledViews:
+        Array.isArray(part.enabledViews) && part.enabledViews.length > 0
+          ? part.enabledViews
+          : def.enabledViews,
+      annotations: Array.isArray(part.annotations) ? part.annotations : def.annotations,
+      agreementNotes:
+        typeof part.agreementNotes === 'string' ? part.agreementNotes : def.agreementNotes,
+      viewOffsets: { ...def.viewOffsets, ...(part.viewOffsets ?? {}) },
+      stamp: { ...def.stamp, ...(part.stamp ?? {}) },
+    };
+  };
   return {
-    agreement: saved.agreement
-      ? {
-          ...defaults.agreement,
-          ...saved.agreement,
-          viewOffsets: { ...defaults.agreement.viewOffsets, ...(saved.agreement.viewOffsets ?? {}) },
-          stamp: { ...defaults.agreement.stamp, ...(saved.agreement.stamp ?? {}) },
-        }
-      : defaults.agreement,
-    assembly: saved.assembly
-      ? {
-          ...defaults.assembly,
-          ...saved.assembly,
-          viewOffsets: { ...defaults.assembly.viewOffsets, ...(saved.assembly.viewOffsets ?? {}) },
-          stamp: { ...defaults.assembly.stamp, ...(saved.assembly.stamp ?? {}) },
-        }
-      : defaults.assembly,
-    specification: saved.specification
-      ? {
-          ...defaults.specification,
-          ...saved.specification,
-          viewOffsets: { ...defaults.specification.viewOffsets, ...(saved.specification.viewOffsets ?? {}) },
-          stamp: { ...defaults.specification.stamp, ...(saved.specification.stamp ?? {}) },
-        }
-      : defaults.specification,
+    agreement: mergeOne(defaults.agreement, saved.agreement),
+    assembly: mergeOne(defaults.assembly, saved.assembly),
+    specification: mergeOne(defaults.specification, saved.specification),
   };
 }
 
@@ -3137,6 +3135,11 @@ export default function App() {
             '2d-drawing',
           );
         }}
+        onUpdateDrawingCallout={(id, patch) =>
+          setDrawingCallouts((prev) =>
+            prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+          )
+        }
         onDeleteDrawingCallout={(id) =>
           setDrawingCallouts((prev) => prev.filter((c) => c.id !== id))
         }

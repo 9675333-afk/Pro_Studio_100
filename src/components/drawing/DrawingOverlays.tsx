@@ -26,6 +26,7 @@ import {
 import { MathNumberInput } from '../MathNumberInput';
 import { ResizeDirectionBar, ResizeDirectionSummary } from '../ResizeDirectionControl';
 import {
+  EditingCalloutState,
   LoupeTargetState,
   PendingCalloutState,
   PendingInteriorPromptState,
@@ -45,6 +46,11 @@ interface DrawingOverlaysProps {
   onChangeCalloutCustomText: (text: string) => void;
   onChangeCalloutCircleBadge: (checked: boolean) => void;
   onCommitCalloutChoice: (source: DrawingCalloutSource, textValue: string) => void;
+  editingCallout: DrawingCallout | null;
+  editingCalloutPos: EditingCalloutState | null;
+  onCloseEditingCallout: () => void;
+  onUpdateDrawingCallout?: (id: string, patch: Partial<DrawingCallout>) => void;
+  onDeleteDrawingCallout: (id: string) => void;
   pendingInteriorPrompt: PendingInteriorPromptState | null;
   interiorIncludeCrossed: boolean;
   onChangeInteriorIncludeCrossed: (checked: boolean) => void;
@@ -89,6 +95,11 @@ export const DrawingOverlays: React.FC<DrawingOverlaysProps> = ({
   onChangeCalloutCustomText,
   onChangeCalloutCircleBadge,
   onCommitCalloutChoice,
+  editingCallout,
+  editingCalloutPos,
+  onCloseEditingCallout,
+  onUpdateDrawingCallout,
+  onDeleteDrawingCallout,
   pendingInteriorPrompt,
   interiorIncludeCrossed,
   onChangeInteriorIncludeCrossed,
@@ -281,6 +292,150 @@ export const DrawingOverlays: React.FC<DrawingOverlaysProps> = ({
         </div>
       )}
 
+      {/* Existing Callout Inline Editor Popover */}
+      {editingCallout && editingCalloutPos && (
+        <div
+          className="fixed z-50 w-68 rounded-xl border border-orange-200 bg-white p-2.5 text-xs shadow-2xl print:hidden"
+          style={{
+            left: Math.min(window.innerWidth - 284, Math.max(12, editingCalloutPos.clientX + 8)),
+            top: Math.min(window.innerHeight - 250, Math.max(12, editingCalloutPos.clientY - 12)),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-1.5">
+            <span className="font-bold text-slate-900">Редактировать выноску</span>
+            <button
+              type="button"
+              onClick={onCloseEditingCallout}
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-col gap-2">
+            <input
+              type="text"
+              value={editingCallout.text}
+              onChange={(e) =>
+                onUpdateDrawingCallout?.(editingCallout.id, {
+                  text: e.target.value,
+                  sourceKind: 'custom',
+                })
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === 'Escape') {
+                  e.preventDefault();
+                  onCloseEditingCallout();
+                }
+              }}
+              placeholder="Текст выноски..."
+              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-900 focus:border-orange-400 focus:bg-white focus:outline-none"
+              autoFocus
+            />
+
+            {(editingCallout.partName || editingCallout.partPosition || editingCallout.materialName) && (
+              <div className="flex flex-wrap gap-1">
+                {editingCallout.partName && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDrawingCallout?.(editingCallout.id, {
+                        text: editingCallout.partName!,
+                        sourceKind: 'partName',
+                        isCircleBadge: false,
+                      })
+                    }
+                    className="max-w-full truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                  >
+                    {editingCallout.partName}
+                  </button>
+                )}
+                {editingCallout.partPosition && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDrawingCallout?.(editingCallout.id, {
+                        text: editingCallout.partPosition!,
+                        sourceKind: 'position',
+                      })
+                    }
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-num text-[10px] font-bold text-blue-700 hover:border-blue-300 hover:bg-blue-50"
+                  >
+                    №{editingCallout.partPosition}
+                  </button>
+                )}
+                {editingCallout.materialName && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDrawingCallout?.(editingCallout.id, {
+                        text: editingCallout.materialName!,
+                        sourceKind: 'material',
+                        isCircleBadge: false,
+                      })
+                    }
+                    className="max-w-full truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                  >
+                    {editingCallout.materialName}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-1.5 border-t border-slate-100 pt-1.5">
+              <label
+                className="flex cursor-pointer items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[10px] text-slate-700 hover:bg-slate-50"
+                title="Отобразить в кружке"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingCallout.isCircleBadge)}
+                  onChange={(e) =>
+                    onUpdateDrawingCallout?.(editingCallout.id, {
+                      isCircleBadge: e.target.checked,
+                    })
+                  }
+                />
+                <span>(○)</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateDrawingCallout?.(editingCallout.id, {
+                    shelfDir: editingCallout.shelfDir === 'right' ? 'left' : 'right',
+                  })
+                }
+                className="rounded border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                title="Переключить направление полки"
+              >
+                Полка {editingCallout.shelfDir === 'right' ? '→' : '←'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteDrawingCallout(editingCallout.id);
+                  onCloseEditingCallout();
+                }}
+                className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                title="Удалить выноску"
+              >
+                Удалить
+              </button>
+
+              <button
+                type="button"
+                onClick={onCloseEditingCallout}
+                className="rounded bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+              >
+                Готово
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Rapid Interior Fill Crossed-Element Thickness Callouts & Neighbor Cascade Prompt */}
       {pendingInteriorPrompt && (
         <div
@@ -343,6 +498,10 @@ export const DrawingOverlays: React.FC<DrawingOverlaysProps> = ({
                           id: `call_int_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
                           docType: promptData.docType,
                           moduleId: promptData.docType === 'assembly' ? promptData.moduleId : undefined,
+                          view: promptData.view,
+                          viewPart: promptData.viewPart,
+                          anchorOffsetDx: promptData.anchorOffsetDx,
+                          anchorOffsetDy: promptData.anchorOffsetDy,
                           anchorX: el.anchorX,
                           anchorY: el.anchorY,
                           shelfX: el.shelfX,
@@ -485,6 +644,10 @@ export const DrawingOverlays: React.FC<DrawingOverlaysProps> = ({
                           pendingInteriorPrompt.docType === 'assembly'
                             ? pendingInteriorPrompt.moduleId
                             : undefined,
+                        view: pendingInteriorPrompt.view,
+                        viewPart: pendingInteriorPrompt.viewPart,
+                        anchorOffsetDx: pendingInteriorPrompt.anchorOffsetDx,
+                        anchorOffsetDy: pendingInteriorPrompt.anchorOffsetDy,
                         anchorX: el.anchorX,
                         anchorY: el.anchorY,
                         shelfX: el.shelfX,

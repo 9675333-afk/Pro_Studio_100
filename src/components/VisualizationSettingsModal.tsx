@@ -13,15 +13,76 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import { RenderMode, SceneModule, SceneVisualizationSettings } from '../types/furniture';
+import {
+  LedBacklightDensity,
+  LedBacklightVoltage,
+  RenderMode,
+  SceneModule,
+  SceneVisualizationSettings,
+} from '../types/furniture';
 import {
   DEFAULT_VISUALIZATION_SETTINGS,
   KELVIN_QUICK_PRESETS,
+  LED_DENSITY_OPTIONS,
+  LED_VOLTAGE_OPTIONS,
   LUMINAIRE_PRESETS,
   getKelvinBadge,
+  getLedFluxMultiplier,
   getSunDirectionLabel,
   kelvinToColor,
 } from '../utils/sceneLighting';
+
+const LED_COMPARE_ROWS: Array<{
+  density: LedBacklightDensity;
+  voltage: LedBacklightVoltage;
+  title: string;
+  badge: string;
+  note: string;
+}> = [
+  {
+    density: 60,
+    voltage: 12,
+    title: '60 д/м · 12 В',
+    badge: 'Точки + спад ~30%',
+    note: 'Заметный шаг диодов 17 мм и потеря яркости к концу отрезка',
+  },
+  {
+    density: 120,
+    voltage: 12,
+    title: '120 д/м · 12 В',
+    badge: 'Полулиния · 12 В',
+    note: 'Плотный шаг 8 мм, мягкое свечение с плавным затуханием на длине',
+  },
+  {
+    density: 240,
+    voltage: 24,
+    title: '240 COB · 24 В',
+    badge: 'Сплошная · ровно',
+    note: 'Непрерывный люминофор без точек и просадки яркости до 5 м',
+  },
+];
+
+function getLedBarBackground(
+  density: LedBacklightDensity,
+  voltage: LedBacklightVoltage,
+  colorHex: string,
+  intensityRatio: number,
+): string {
+  const alphaBoost = Math.min(1, Math.max(0.28, intensityRatio));
+  const voltFade =
+    voltage === 12
+      ? 'linear-gradient(90deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.18) 58%, rgba(15,23,42,0.58) 100%)'
+      : 'linear-gradient(90deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.03) 100%)';
+
+  if (density === 240) {
+    return `${voltFade}, linear-gradient(180deg, rgba(255,255,255,${(0.35 * alphaBoost).toFixed(2)}) 0%, ${colorHex} 50%, rgba(255,255,255,${(0.2 * alphaBoost).toFixed(2)}) 100%)`;
+  }
+  const pitchPx = density === 60 ? 14 : 7;
+  const dotRadiusPx = density === 60 ? 3.2 : 2.8;
+  const gapAlpha = density === 60 ? 0.16 : 0.48;
+  const diodeLayer = `repeating-linear-gradient(90deg, ${colorHex} 0px, #ffffff ${(dotRadiusPx * 0.55).toFixed(1)}px, ${colorHex} ${dotRadiusPx}px, rgba(15,23,42,${1 - gapAlpha}) ${(dotRadiusPx + 1.4).toFixed(1)}px, rgba(15,23,42,${1 - gapAlpha}) ${pitchPx}px)`;
+  return `${voltFade}, ${diodeLayer}`;
+}
 
 type VisTab = 'luminaires' | 'backlight' | 'environment';
 
@@ -74,6 +135,9 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
 
   if (!open) return null;
 
+  const activeDensity = settings.backlightDensity ?? 120;
+  const activeVoltage = settings.backlightVoltage ?? 24;
+
   const isDefault =
     settings.luminaireType === DEFAULT_VISUALIZATION_SETTINGS.luminaireType &&
     Math.abs(settings.lightIntensity - DEFAULT_VISUALIZATION_SETTINGS.lightIntensity) < 0.01 &&
@@ -86,6 +150,8 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
     Math.abs(settings.backlightIntensity - DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity) < 0.01 &&
     settings.backlightColorTempK === DEFAULT_VISUALIZATION_SETTINGS.backlightColorTempK &&
     Math.abs(settings.backlightSpread - DEFAULT_VISUALIZATION_SETTINGS.backlightSpread) < 0.01 &&
+    activeDensity === (DEFAULT_VISUALIZATION_SETTINGS.backlightDensity ?? 120) &&
+    activeVoltage === (DEFAULT_VISUALIZATION_SETTINGS.backlightVoltage ?? 24) &&
     settings.windowLightEnabled === DEFAULT_VISUALIZATION_SETTINGS.windowLightEnabled &&
     Math.abs(settings.windowLightIntensity - DEFAULT_VISUALIZATION_SETTINGS.windowLightIntensity) < 0.01 &&
     settings.windowLightTempK === DEFAULT_VISUALIZATION_SETTINGS.windowLightTempK &&
@@ -101,7 +167,7 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
     <div
       role="dialog"
       aria-label="Настройка визуализации 3D-сцены"
-      className="fixed top-14 right-3 sm:right-5 z-40 flex w-[calc(100vw-1.5rem)] max-w-[384px] flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900/95 text-slate-100 shadow-2xl"
+      className="fixed top-14 right-3 sm:right-5 z-40 flex max-h-[calc(100vh-4.5rem)] w-[calc(100vw-1.5rem)] max-w-[392px] flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900/95 text-slate-100 shadow-2xl"
     >
       {/* Compact Header */}
       <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-3.5 py-2 shrink-0">
@@ -167,8 +233,8 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
         })}
       </div>
 
-      {/* Body (Designed to fit completely without scrolling) */}
-      <div className="p-3.5 space-y-2.5">
+      {/* Body */}
+      <div className="p-3.5 space-y-2.5 overflow-y-auto">
         {isFlatCadMode && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200">
             <span>В режиме «Каркас» свет не виден на рёбрах</span>
@@ -309,7 +375,7 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                 </div>
                 <input
                   type="range"
-                  min="0.7"
+                  min="0.65"
                   max="1.6"
                   step="0.02"
                   value={settings.exposure}
@@ -457,9 +523,166 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
               </div>
             </div>
 
+            {/* Density & Voltage Selectors */}
+            <div className="grid grid-cols-1 gap-2 border-t border-slate-800 pt-2.5">
+              <div>
+                <div className="flex items-center justify-between text-[10px] mb-1">
+                  <span className="font-semibold text-slate-200">Плотность ленты (диодов/м)</span>
+                  <span className="font-mono text-teal-300">
+                    {LED_DENSITY_OPTIONS.find((d) => d.value === activeDensity)?.pitchMm}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {LED_DENSITY_OPTIONS.map((opt) => {
+                    const selected = activeDensity === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={!settings.backlightEnabled}
+                        onClick={() => onChange({ backlightDensity: opt.value })}
+                        className={`rounded-lg border px-1.5 py-1 text-center transition-colors disabled:opacity-40 ${
+                          selected
+                            ? 'border-teal-500 bg-teal-500/20 text-white font-semibold'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-[10px] leading-tight">{opt.label}</div>
+                        <div className="text-[8px] text-slate-400">{Math.round(opt.fluxMult * 100)}% отд.</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[10px] mb-1">
+                  <span className="font-semibold text-slate-200">Питание ленты</span>
+                  <span className="text-[9px] text-slate-400">
+                    {LED_VOLTAGE_OPTIONS.find((v) => v.value === activeVoltage)?.dropNote}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {LED_VOLTAGE_OPTIONS.map((vOpt) => {
+                    const selected = activeVoltage === vOpt.value;
+                    return (
+                      <button
+                        key={vOpt.value}
+                        type="button"
+                        disabled={!settings.backlightEnabled}
+                        onClick={() => onChange({ backlightVoltage: vOpt.value })}
+                        className={`rounded-lg border px-2 py-1 text-left transition-colors disabled:opacity-40 ${
+                          selected
+                            ? 'border-amber-400/70 bg-amber-500/15 text-amber-100'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-semibold">
+                          <span>{vOpt.label}</span>
+                          <span className="font-mono text-[9px]">
+                            {vOpt.value === 24 ? '100%' : '82%'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Visual Strip Comparison (Density & 12V / 24V) */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-slate-200">
+                  Визуальное сравнение свечения ({settings.backlightColorTempK}K)
+                </span>
+                <span className="font-mono text-[9px] text-teal-300">
+                  поток ×{getLedFluxMultiplier(activeDensity, activeVoltage).toFixed(2)}
+                </span>
+              </div>
+
+              {/* Active Profile Live Bar */}
+              <div className="rounded-lg border border-teal-500/40 bg-slate-900/90 p-1.5 space-y-1">
+                <div className="flex items-center justify-between text-[9px]">
+                  <span className="font-semibold text-teal-200">
+                    Выбрано: {activeDensity === 240 ? '240 COB' : `${activeDensity} д/м`} · {activeVoltage} В
+                  </span>
+                  <span className="font-mono text-slate-400">
+                    {Math.round(settings.backlightIntensity * 100)}%
+                  </span>
+                </div>
+                <div className="h-3 w-full overflow-hidden rounded border border-slate-700 bg-slate-950 p-[2px]">
+                  <div
+                    className="h-full w-full rounded-[2px] transition-all"
+                    style={{
+                      opacity: settings.backlightEnabled
+                        ? Math.max(0.18, Math.min(1, 0.25 + settings.backlightIntensity * 0.6))
+                        : 0.12,
+                      background: getLedBarBackground(
+                        activeDensity,
+                        activeVoltage,
+                        backlightPreviewHex,
+                        settings.backlightIntensity * getLedFluxMultiplier(activeDensity, activeVoltage),
+                      ),
+                      boxShadow: settings.backlightEnabled
+                        ? `0 0 10px ${backlightPreviewHex}66`
+                        : 'none',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Reference Comparison Rows (click to apply) */}
+              <div className="space-y-1.5">
+                {LED_COMPARE_ROWS.map((row) => {
+                  const isCurrent = activeDensity === row.density && activeVoltage === row.voltage;
+                  const rowFlux = getLedFluxMultiplier(row.density, row.voltage);
+                  return (
+                    <button
+                      key={`${row.density}_${row.voltage}`}
+                      type="button"
+                      disabled={!settings.backlightEnabled}
+                      onClick={() =>
+                        onChange({ backlightDensity: row.density, backlightVoltage: row.voltage })
+                      }
+                      className={`w-full rounded-lg border px-2 py-1.5 text-left transition-colors disabled:opacity-40 ${
+                        isCurrent
+                          ? 'border-amber-400/70 bg-amber-500/10'
+                          : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[9px] mb-1">
+                        <span className="font-semibold text-slate-200">{row.title}</span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[8px] text-slate-300">
+                          {row.badge}
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full overflow-hidden rounded border border-slate-800 bg-slate-950 p-[1.5px]">
+                        <div
+                          className="h-full w-full rounded-[1px]"
+                          style={{
+                            opacity: Math.max(0.25, Math.min(1, 0.35 + rowFlux * 0.55)),
+                            background: getLedBarBackground(
+                              row.density,
+                              row.voltage,
+                              backlightPreviewHex,
+                              rowFlux,
+                            ),
+                          }}
+                        />
+                      </div>
+                      <div className="mt-1 text-[8.5px] leading-tight text-slate-400">
+                        {row.note}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="border-t border-slate-800 pt-2.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300">Рассеивание / дальность луча</span>
+                <span className="text-slate-300">Рассеивание / ширина засветки</span>
                 <span className="font-mono text-[10px] text-teal-300">
                   {settings.backlightSpread.toFixed(2)} м
                 </span>
@@ -516,16 +739,16 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                     <div className="flex justify-between text-[10px] text-slate-300">
                       <span>Сила из окна</span>
                       <span className="font-mono text-sky-300">
-                        {Math.round(settings.windowLightIntensity * 100)}%
+                        {Math.round(Math.min(1, settings.windowLightIntensity) * 100)}%
                       </span>
                     </div>
                     <input
                       type="range"
                       min="0"
-                      max="2.5"
-                      step="0.05"
+                      max="1"
+                      step="0.02"
                       disabled={!settings.windowLightEnabled}
-                      value={settings.windowLightIntensity}
+                      value={Math.min(1, settings.windowLightIntensity)}
                       onChange={(e) =>
                         onChange({ windowLightIntensity: parseFloat(e.target.value) })
                       }
@@ -656,11 +879,11 @@ export const VisualizationSettingsModal: React.FC<VisualizationSettingsModalProp
                   </div>
                   <input
                     type="range"
-                    min="1"
-                    max="5"
-                    step="0.2"
+                    min="0.5"
+                    max="2.2"
+                    step="0.1"
                     disabled={!settings.shadowsEnabled}
-                    value={settings.shadowSoftness}
+                    value={Math.min(2.2, Math.max(0.5, settings.shadowSoftness))}
                     onChange={(e) => onChange({ shadowSoftness: parseFloat(e.target.value) })}
                     className="mt-1 w-full cursor-pointer accent-teal-400 disabled:opacity-40"
                   />

@@ -43,6 +43,7 @@ export interface DrawingSheetModalProps {
   onDeleteDrawingDimension: (id: string) => void;
   drawingCallouts: DrawingCallout[];
   onAddDrawingCallout: (callout: DrawingCallout) => void;
+  onUpdateDrawingCallout?: (id: string, patch: Partial<DrawingCallout>) => void;
   onDeleteDrawingCallout: (id: string) => void;
   activeSection: SectionConfig;
   savedSections: SavedSection[];
@@ -150,6 +151,23 @@ export interface DraggingViewState {
   origDy: number;
 }
 
+export interface CalloutDragDraftState {
+  anchorX: number;
+  anchorY: number;
+  shelfX: number;
+  shelfY: number;
+  view?: DrawingViewKey | 'sheet';
+  viewPart?: 'carcass' | 'facades' | 'overview';
+  anchorOffsetDx?: number;
+  anchorOffsetDy?: number;
+  partPosition?: string;
+  partName?: string;
+  materialName?: string;
+  planeAxes?: { ux: number; uy: number; vx: number; vy: number };
+  isOccluded?: boolean;
+  hitFound: boolean;
+}
+
 export interface PendingCalloutState {
   anchorX: number;
   anchorY: number;
@@ -157,6 +175,10 @@ export interface PendingCalloutState {
   shelfY: number;
   clientX: number;
   clientY: number;
+  view?: DrawingViewKey | 'sheet';
+  viewPart?: 'carcass' | 'facades' | 'overview';
+  anchorOffsetDx?: number;
+  anchorOffsetDy?: number;
   partPosition?: string;
   partName?: string;
   materialName?: string;
@@ -164,11 +186,30 @@ export interface PendingCalloutState {
   isOccluded?: boolean;
 }
 
+export interface CalloutEditDragState {
+  id: string;
+  target: 'shelf' | 'anchor';
+  startPaperX: number;
+  startPaperY: number;
+  origX: number;
+  origY: number;
+  moved: boolean;
+}
+
+export interface EditingCalloutState {
+  id: string;
+  clientX: number;
+  clientY: number;
+}
+
 export interface PendingInteriorPromptState {
   clientX: number;
   clientY: number;
   docType: DrawingDocType;
   moduleId?: string;
+  viewPart?: 'carcass' | 'facades' | 'overview';
+  anchorOffsetDx?: number;
+  anchorOffsetDy?: number;
   crossedElements: Array<{
     anchorX: number;
     anchorY: number;

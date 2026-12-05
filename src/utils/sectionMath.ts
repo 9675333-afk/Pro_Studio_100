@@ -962,6 +962,44 @@ export function computeRowLevelOverallDims(
   };
 
   const results: RowLevelOverallDimItem[] = [];
+  const lineEntries: Array<{
+    mod: SceneModule;
+    spanMin: number;
+    spanMax: number;
+    sortDist: number;
+    isAnchor: boolean;
+  }> = [];
+
+  if (anchorRes.axis === 'w') {
+    lineEntries.push({
+      mod: anchorMod,
+      spanMin: -anchorMod.w * 0.5,
+      spanMax: anchorMod.w * 0.5,
+      sortDist: 0,
+      isAnchor: true,
+    });
+  } else if (anchorRes.axis === 'd') {
+    lineEntries.push({
+      mod: anchorMod,
+      spanMin: -anchorMod.d * 0.5,
+      spanMax: anchorMod.d * 0.5,
+      sortDist: 0,
+      isAnchor: true,
+    });
+  } else {
+    lineEntries.push({
+      mod: anchorMod,
+      spanMin: anchorMod.y,
+      spanMax: anchorMod.y + anchorMod.h,
+      sortDist: 0,
+      isAnchor: true,
+    });
+  }
+
+  // For horizontal rows ('w' / 'd'), determine which vertical side/tier the user pulled on
+  // so tall cabinets (e.g. Пенал) never trigger both upper and lower rows simultaneously.
+  const useTopEdge =
+    offLoc.y > 0.5 || (Math.abs(offLoc.y) <= 0.5 && anchorP1Loc.y >= anchorMod.h * 0.5);
 
   for (const m of modules) {
     if (!m.visible || m.id === anchorMod.id) continue;
@@ -969,9 +1007,9 @@ export function computeRowLevelOverallDims(
     if (rotDiff > 8) continue;
 
     const dLoc = worldToModLocal(anchorMod, { x: m.x, y: m.y, z: m.z });
-    const sameTier =
-      Math.abs(m.y - anchorMod.y) <= 220 ||
-      Math.abs(m.y + m.h - (anchorMod.y + anchorMod.h)) <= 220;
+    const samePulledTier = useTopEdge
+      ? Math.abs(m.y + m.h - (anchorMod.y + anchorMod.h)) <= 220
+      : Math.abs(m.y - anchorMod.y) <= 220;
 
     let lp1: Vec3Mm | null = null;
     let lp2: Vec3Mm | null = null;
@@ -979,7 +1017,7 @@ export function computeRowLevelOverallDims(
 
     if (anchorRes.axis === 'w') {
       const alignedPerpZ = Math.abs(dLoc.z) <= Math.max(360, (anchorMod.d + m.d) * 0.45);
-      if (!sameTier || !alignedPerpZ) continue;
+      if (!samePulledTier || !alignedPerpZ) continue;
       const edgeY = Math.abs(offLoc.y) > 0.5 ? (offLoc.y >= 0 ? m.h : 0) : Math.max(0, Math.min(m.h, anchorP1Loc.y));
       const edgeZ =
         Math.abs(offLoc.z) > 0.5
@@ -992,9 +1030,16 @@ export function computeRowLevelOverallDims(
       lp1 = { x: -m.w * 0.5, y: edgeY, z: edgeZ };
       lp2 = { x: m.w * 0.5, y: edgeY, z: edgeZ };
       sortDist = Math.abs(dLoc.x);
+      lineEntries.push({
+        mod: m,
+        spanMin: dLoc.x - m.w * 0.5,
+        spanMax: dLoc.x + m.w * 0.5,
+        sortDist,
+        isAnchor: false,
+      });
     } else if (anchorRes.axis === 'd') {
       const alignedPerpX = Math.abs(dLoc.x) <= Math.max(360, (anchorMod.w + m.w) * 0.45);
-      if (!sameTier || !alignedPerpX) continue;
+      if (!samePulledTier || !alignedPerpX) continue;
       const edgeY = Math.abs(offLoc.y) > 0.5 ? (offLoc.y >= 0 ? m.h : 0) : Math.max(0, Math.min(m.h, anchorP1Loc.y));
       const edgeX =
         Math.abs(offLoc.x) > 0.5
@@ -1007,6 +1052,13 @@ export function computeRowLevelOverallDims(
       lp1 = { x: edgeX, y: edgeY, z: -m.d * 0.5 };
       lp2 = { x: edgeX, y: edgeY, z: m.d * 0.5 };
       sortDist = Math.abs(dLoc.z);
+      lineEntries.push({
+        mod: m,
+        spanMin: dLoc.z - m.d * 0.5,
+        spanMax: dLoc.z + m.d * 0.5,
+        sortDist,
+        isAnchor: false,
+      });
     } else {
       // 'h' vertical chain (modules stacked vertically in the same column)
       const sameCol =
@@ -1032,6 +1084,13 @@ export function computeRowLevelOverallDims(
       lp1 = { x: edgeX, y: 0, z: edgeZ };
       lp2 = { x: edgeX, y: m.h, z: edgeZ };
       sortDist = Math.abs(m.y - anchorMod.y);
+      lineEntries.push({
+        mod: m,
+        spanMin: m.y,
+        spanMax: m.y + m.h,
+        sortDist,
+        isAnchor: false,
+      });
     }
 
     const wp1 = modLocalToWorld(m, lp1);
@@ -1049,6 +1108,39 @@ export function computeRowLevelOverallDims(
       offsetMm: Math.max(25, Math.round(projectedOff)),
       sortDist,
     });
+  }
+
+  // Also dimension gaps (>= 8mm) between consecutive modules along the same line
+  if (lineEntries.length >= 2) {
+    const sortedLine = [...lineEntries].sort((a, b) => a.spanMin - b.spanMin);
+    for (let i = 0; i < sortedLine.length - 1; i++) {
+      const cur = sortedLine[i];
+      const nxt = sortedLine[i + 1];
+      const gapMm = nxt.spanMin - cur.spanMax;
+      if (gapMm < 8) continue;
+
+      let gp1Loc: Vec3Mm;
+      let gp2Loc: Vec3Mm;
+      if (anchorRes.axis === 'w') {
+        gp1Loc = { x: cur.spanMax, y: anchorP1Loc.y, z: anchorP1Loc.z };
+        gp2Loc = { x: nxt.spanMin, y: anchorP1Loc.y, z: anchorP1Loc.z };
+      } else if (anchorRes.axis === 'd') {
+        gp1Loc = { x: anchorP1Loc.x, y: anchorP1Loc.y, z: cur.spanMax };
+        gp2Loc = { x: anchorP1Loc.x, y: anchorP1Loc.y, z: nxt.spanMin };
+      } else {
+        gp1Loc = { x: anchorP1Loc.x, y: cur.spanMax - anchorMod.y, z: anchorP1Loc.z };
+        gp2Loc = { x: anchorP1Loc.x, y: nxt.spanMin - anchorMod.y, z: anchorP1Loc.z };
+      }
+      const gapCenter = (cur.spanMax + nxt.spanMin) * 0.5;
+      results.push({
+        moduleId: cur.mod.id,
+        p1: modLocalToWorld(anchorMod, gp1Loc),
+        p2: modLocalToWorld(anchorMod, gp2Loc),
+        offsetVec: anchorRes.offsetVec,
+        offsetMm: anchorRes.offsetMm,
+        sortDist: Math.abs(gapCenter - (anchorRes.axis === 'h' ? anchorMod.y + anchorMod.h * 0.5 : 0)),
+      });
+    }
   }
 
   results.sort((a, b) => a.sortDist - b.sortDist);
@@ -1376,15 +1468,21 @@ export function computeNeighborInteriorFillDims(
 
   const plans: NeighborInteriorModulePlan[] = [];
 
+  const firstLineWorldY = anchorMod.y + sLoc.y;
+
   for (const m of modules) {
     if (!m.visible || m.id === anchorMod.id) continue;
     const rotDiff = Math.abs((((m.rotationY - anchorMod.rotationY) % 360) + 540) % 360 - 180);
     if (rotDiff > 8) continue;
 
     const dLoc = worldToModLocal(anchorMod, { x: m.x, y: m.y, z: m.z });
+    const firstLineInsideM =
+      firstLineWorldY >= m.y + 24 && firstLineWorldY <= m.y + m.h - 24;
+    const isAboveAfterGap = m.y >= anchorMod.y + anchorMod.h - 40;
     const sameTier =
       Math.abs(m.y - anchorMod.y) <= 240 ||
-      Math.abs(m.y + m.h - (anchorMod.y + anchorMod.h)) <= 240;
+      Math.abs(m.y + m.h - (anchorMod.y + anchorMod.h)) <= 240 ||
+      firstLineInsideM;
     const alignedPerpZ = Math.abs(dLoc.z) <= Math.max(380, (anchorMod.d + m.d) * 0.45);
     const alignedPerpX = Math.abs(dLoc.x) <= Math.max(380, (anchorMod.w + m.w) * 0.45);
     const sameCol =
@@ -1393,9 +1491,13 @@ export function computeNeighborInteriorFillDims(
 
     if (axis === 'z') {
       if (!sameTier || !alignedPerpX) continue;
+    } else if (axis === 'x') {
+      const isRowNeighbor = sameTier && alignedPerpZ;
+      const isUpperTierInSameWall = alignedPerpZ && isAboveAfterGap;
+      if (!isRowNeighbor && !isUpperTierInSameWall) continue;
     } else {
       const isRowNeighbor = sameTier && alignedPerpZ;
-      const isVerticalNeighbor = axis === 'y' && sameCol && Math.abs(m.y - anchorMod.y) >= 40;
+      const isVerticalNeighbor = sameCol && Math.abs(m.y - anchorMod.y) >= 40;
       if (!isRowNeighbor && !isVerticalNeighbor) continue;
     }
 
@@ -1405,8 +1507,10 @@ export function computeNeighborInteriorFillDims(
     if (axis === 'x') {
       const sign = dx >= 0 ? 1 : -1;
       const spanRatio = ax / Math.max(1, anchorMod.w);
-      const uY = Math.max(0.08, Math.min(0.92, sLoc.y / Math.max(1, anchorMod.h)));
-      const sibY = Math.max(24, Math.min(m.h - 24, uY * m.h));
+      // Same world height if the first line intersects this module; otherwise exact module-local height (e.g. upper tier after gap)
+      const sibY = firstLineInsideM
+        ? firstLineWorldY - m.y
+        : Math.max(24, Math.min(m.h - 24, sLoc.y));
       const u0 =
         spanRatio >= 0.62
           ? 0.04
@@ -1417,24 +1521,24 @@ export function computeNeighborInteriorFillDims(
     } else if (axis === 'y') {
       const sign = dy >= 0 ? 1 : -1;
       const spanRatio = ay / Math.max(1, anchorMod.h);
-      const uX = Math.max(-0.44, Math.min(0.44, sLoc.x / Math.max(1, anchorMod.w)));
-      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, uX * m.w));
-      const startFrac =
+      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, sLoc.x));
+      const startY =
         spanRatio >= 0.62
           ? sign > 0
-            ? 0.04
-            : 0.96
-          : Math.max(0.04, Math.min(0.96, sLoc.y / Math.max(1, anchorMod.h)));
-      const startY = startFrac * m.h;
+            ? Math.min(28, m.h * 0.04)
+            : Math.max(m.h - 28, m.h * 0.96)
+          : firstLineInsideM
+            ? firstLineWorldY - m.y
+            : Math.max(24, Math.min(m.h - 24, sLoc.y));
       sibStartLoc = { x: sibX, y: startY, z: sLoc.z };
       sibEndLoc = { x: sibX, y: startY + sign * 40, z: sLoc.z };
     } else {
       const sign = dz >= 0 ? 1 : -1;
       const spanRatio = az / Math.max(1, anchorMod.d);
-      const uX = Math.max(-0.44, Math.min(0.44, sLoc.x / Math.max(1, anchorMod.w)));
-      const uY = Math.max(0.08, Math.min(0.92, sLoc.y / Math.max(1, anchorMod.h)));
-      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, uX * m.w));
-      const sibY = Math.max(24, Math.min(m.h - 24, uY * m.h));
+      const sibX = Math.max(-m.w * 0.5 + 22, Math.min(m.w * 0.5 - 22, sLoc.x));
+      const sibY = firstLineInsideM
+        ? firstLineWorldY - m.y
+        : Math.max(24, Math.min(m.h - 24, sLoc.y));
       const u0 =
         spanRatio >= 0.62
           ? sign > 0

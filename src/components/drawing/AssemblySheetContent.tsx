@@ -4,6 +4,7 @@ import {
   AxonDisplayMode,
   DrawingConfig,
   DrawingLineSettings,
+  DrawingViewType,
   RoomConfig,
   SceneModule,
   SectionConfig,
@@ -38,6 +39,8 @@ export interface PartHitBox {
   sy: number;
   sw: number;
   sh: number;
+  view?: DrawingViewType | 'sheet';
+  viewPart?: 'carcass' | 'facades' | 'overview';
   partPosition: string;
   partName: string;
   materialName: string;
@@ -770,6 +773,8 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
               sy: minSy,
               sw: Math.max(2, maxSx - minSx),
               sh: Math.max(2, maxSy - minSy),
+              view: 'iso',
+              viewPart: 'overview',
               partPosition: `${spec.moduleIndex}`,
               partName: m.name,
               materialName:
@@ -1153,6 +1158,8 @@ export const AssemblySheetContent: React.FC<AssemblySheetContentProps> = ({
           sy: res.bounds.minY,
           sw: Math.max(2.5, res.bounds.maxX - res.bounds.minX),
           sh: Math.max(2.5, res.bounds.maxY - res.bounds.minY),
+          view: 'iso',
+          viewPart,
           partPosition: `${r.position}`,
           partName: r.partName,
           materialName: r.materialName,

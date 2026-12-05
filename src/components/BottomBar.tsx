@@ -85,7 +85,6 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   onCaptureSectionSnapshot,
 }) => {
   const wallCount = getRoomPolygon(room).length;
-  const isPerspectiveOrAxon = cameraMode === 'perspective' || cameraMode === 'axonometry';
 
   return (
     <footer className="relative z-30 flex shrink-0 flex-col border-t border-slate-200 bg-slate-100 text-[11px] text-slate-600">
@@ -101,7 +100,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
                   onUpdateSection({
                     mode: 'plane',
                     pickCenterActive: false,
-                    pickPlaneActive: isPerspectiveOrAxon,
+                    pickPlaneActive: true,
                   })
                 }
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${

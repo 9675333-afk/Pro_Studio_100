@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { SceneLuminaireType, SceneVisualizationSettings } from '../types/furniture';
+import {
+  LedBacklightDensity,
+  LedBacklightVoltage,
+  SceneLuminaireType,
+  SceneVisualizationSettings,
+} from '../types/furniture';
 
 export const LUMINAIRE_PRESETS: Array<{
   id: SceneLuminaireType;
@@ -35,25 +40,90 @@ export const KELVIN_QUICK_PRESETS = [
   { k: 6000, label: '6000K' },
 ];
 
+export const LED_DENSITY_OPTIONS: Array<{
+  value: LedBacklightDensity;
+  label: string;
+  shortLabel: string;
+  pitchMm: string;
+  fluxMult: number;
+  desc: string;
+}> = [
+  {
+    value: 60,
+    label: '60 д/м',
+    shortLabel: '60 д/м',
+    pitchMm: 'шаг 16.7 мм',
+    fluxMult: 0.68,
+    desc: 'Отчётливые диодные точки в профиле, базовая яркость (~7 Вт/м)',
+  },
+  {
+    value: 120,
+    label: '120 д/м',
+    shortLabel: '120 д/м',
+    pitchMm: 'шаг 8.3 мм',
+    fluxMult: 1.0,
+    desc: 'Плотная ровная полоса с мягким переходом (~11 Вт/м)',
+  },
+  {
+    value: 240,
+    label: '240 COB',
+    shortLabel: '240 COB',
+    pitchMm: 'сплошная',
+    fluxMult: 1.32,
+    desc: 'Непрерывная линия люминофора без видимых точек (~15 Вт/м)',
+  },
+];
+
+export const LED_VOLTAGE_OPTIONS: Array<{
+  value: LedBacklightVoltage;
+  label: string;
+  fluxMult: number;
+  dropNote: string;
+}> = [
+  {
+    value: 12,
+    label: '12 В',
+    fluxMult: 0.82,
+    dropNote: 'Плавный спад ~30% к дальнему краю',
+  },
+  {
+    value: 24,
+    label: '24 В',
+    fluxMult: 1.0,
+    dropNote: 'Равномерно до 5 м без просадки',
+  },
+];
+
+export function getLedFluxMultiplier(
+  density: LedBacklightDensity = 120,
+  voltage: LedBacklightVoltage = 24,
+): number {
+  const d = LED_DENSITY_OPTIONS.find((o) => o.value === density)?.fluxMult ?? 1.0;
+  const v = LED_VOLTAGE_OPTIONS.find((o) => o.value === voltage)?.fluxMult ?? 1.0;
+  return d * v;
+}
+
 export const DEFAULT_VISUALIZATION_SETTINGS: SceneVisualizationSettings = {
   luminaireType: 'track-spots',
-  lightIntensity: 1.05,
+  lightIntensity: 0.9,
   colorTempK: 4200,
-  envIntensity: 0.55,
-  exposure: 1.06,
+  envIntensity: 0.28,
+  exposure: 0.9,
   shadowsEnabled: true,
   showCeilingFixtures: true,
   backlightEnabled: true,
-  backlightIntensity: 1.25,
+  backlightIntensity: 0.85,
   backlightColorTempK: 3500,
-  backlightSpread: 1.15,
+  backlightSpread: 1.1,
+  backlightDensity: 120,
+  backlightVoltage: 24,
   windowLightEnabled: true,
-  windowLightIntensity: 1.2,
+  windowLightIntensity: 0.75,
   windowLightTempK: 5600,
-  sunIntensity: 1.0,
+  sunIntensity: 1.45,
   sunAzimuthDeg: 38,
-  sunElevationDeg: 48,
-  shadowSoftness: 2.2,
+  sunElevationDeg: 44,
+  shadowSoftness: 1.2,
   antialiasScale: 1.5,
 };
 
@@ -77,27 +147,37 @@ export function mergeVisualizationSettings(
     typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
   const bool = (val: unknown, fallback: boolean) =>
     typeof val === 'boolean' ? val : fallback;
+  const density: LedBacklightDensity =
+    saved.backlightDensity === 60 || saved.backlightDensity === 120 || saved.backlightDensity === 240
+      ? saved.backlightDensity
+      : (DEFAULT_VISUALIZATION_SETTINGS.backlightDensity ?? 120);
+  const voltage: LedBacklightVoltage =
+    saved.backlightVoltage === 12 || saved.backlightVoltage === 24
+      ? saved.backlightVoltage
+      : (DEFAULT_VISUALIZATION_SETTINGS.backlightVoltage ?? 24);
 
   return {
     luminaireType,
     lightIntensity: clamp(saved.lightIntensity, DEFAULT_VISUALIZATION_SETTINGS.lightIntensity, 0.2, 2.5),
     colorTempK: Math.round(clamp(saved.colorTempK, DEFAULT_VISUALIZATION_SETTINGS.colorTempK, 2200, 7500)),
     envIntensity: clamp(saved.envIntensity, DEFAULT_VISUALIZATION_SETTINGS.envIntensity, 0, 1.5),
-    exposure: clamp(saved.exposure, DEFAULT_VISUALIZATION_SETTINGS.exposure, 0.7, 1.6),
+    exposure: clamp(saved.exposure, DEFAULT_VISUALIZATION_SETTINGS.exposure, 0.65, 1.6),
     shadowsEnabled: bool(saved.shadowsEnabled, DEFAULT_VISUALIZATION_SETTINGS.shadowsEnabled),
     showCeilingFixtures: bool(saved.showCeilingFixtures, DEFAULT_VISUALIZATION_SETTINGS.showCeilingFixtures),
     backlightEnabled: bool(saved.backlightEnabled, DEFAULT_VISUALIZATION_SETTINGS.backlightEnabled),
-    backlightIntensity: clamp(saved.backlightIntensity, DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity, 0.1, 2.5),
+    backlightIntensity: clamp(saved.backlightIntensity, DEFAULT_VISUALIZATION_SETTINGS.backlightIntensity, 0, 2.5),
     backlightColorTempK: Math.round(
       clamp(saved.backlightColorTempK, DEFAULT_VISUALIZATION_SETTINGS.backlightColorTempK, 2200, 7500),
     ),
-    backlightSpread: clamp(saved.backlightSpread, DEFAULT_VISUALIZATION_SETTINGS.backlightSpread, 0.5, 2.0),
+    backlightSpread: clamp(saved.backlightSpread, DEFAULT_VISUALIZATION_SETTINGS.backlightSpread, 0.5, 2.2),
+    backlightDensity: density,
+    backlightVoltage: voltage,
     windowLightEnabled: bool(saved.windowLightEnabled, DEFAULT_VISUALIZATION_SETTINGS.windowLightEnabled),
     windowLightIntensity: clamp(
       saved.windowLightIntensity,
       DEFAULT_VISUALIZATION_SETTINGS.windowLightIntensity,
       0,
-      2.5,
+      1.0,
     ),
     windowLightTempK: Math.round(
       clamp(saved.windowLightTempK, DEFAULT_VISUALIZATION_SETTINGS.windowLightTempK, 2700, 7500),
@@ -119,7 +199,7 @@ export function mergeVisualizationSettings(
     ...(typeof saved.rimIntensity === 'number'
       ? { rimIntensity: clamp(saved.rimIntensity, 0.44, 0, 2.5) }
       : {}),
-    shadowSoftness: clamp(saved.shadowSoftness, DEFAULT_VISUALIZATION_SETTINGS.shadowSoftness, 1, 5),
+    shadowSoftness: clamp(saved.shadowSoftness, DEFAULT_VISUALIZATION_SETTINGS.shadowSoftness, 0.5, 2.2),
     antialiasScale: clamp(saved.antialiasScale, DEFAULT_VISUALIZATION_SETTINGS.antialiasScale, 1, 2),
   };
 }

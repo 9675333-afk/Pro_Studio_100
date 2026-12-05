@@ -15,6 +15,7 @@ import { buildModuleAssemblySpec } from '../utils/partSpecBuilder';
 import { getEffectivePhotoSheetMeta } from '../utils/photoSheetStore';
 import {
   getFurnitureMaterial,
+  getLedStripTexture,
   getSharedAccentMaterial,
   patchMaterialForSection,
 } from './proceduralTextures';
@@ -1244,6 +1245,15 @@ function addBarHandle(
   parent.add(s1, s2);
 }
 
+export interface BacklightStripMeta {
+  xM: number;
+  yM: number;
+  zM: number;
+  widthM: number;
+  aimOffsetZM: number;
+  enclosedByDoor: boolean;
+}
+
 function addBacklightStrip(
   parent: THREE.Group,
   widthMm: number,
@@ -1253,15 +1263,24 @@ function addBacklightStrip(
   anchorLocalMm: { x: number; y: number; z: number },
   aluMat: THREE.Material,
   renderMode: RenderMode,
+  options: { aimOffsetZM?: number; enclosedByDoor?: boolean } = {},
 ): void {
+  const stripW = Math.max(80, widthMm - 48);
   parent.userData.backlightAnchorLocal = {
     x: anchorLocalMm.x * MM_TO_M,
     y: anchorLocalMm.y * MM_TO_M,
     z: anchorLocalMm.z * MM_TO_M,
   };
+  parent.userData.backlightStripMeta = {
+    xM: xMm * MM_TO_M,
+    yM: (yMm - 10) * MM_TO_M,
+    zM: zMm * MM_TO_M,
+    widthM: Math.max(0.08, (stripW - 8) * MM_TO_M),
+    aimOffsetZM: options.aimOffsetZM ?? -0.02,
+    enclosedByDoor: Boolean(options.enclosedByDoor),
+  } satisfies BacklightStripMeta;
   if (renderMode === 'wireframe') return;
 
-  const stripW = Math.max(80, widthMm - 48);
   const channel = tagPart(
     addPartBox(
       parent,
@@ -1286,19 +1305,23 @@ function addBacklightStrip(
 
   if (renderMode === 'textured' || renderMode === 'realistic') {
     const diffuserGeo = getBoxGeo((stripW - 8) * MM_TO_M, 0.004, 0.0085);
+    const ledTex = getLedStripTexture(120, 24);
     const diffuserMat = patchMaterialForSection(
       new THREE.MeshStandardMaterial({
-        color: 0xfff8eb,
+        color: 0xffffff,
+        map: ledTex,
         emissive: 0xffe4b5,
-        emissiveIntensity: 1.5,
+        emissiveMap: ledTex,
+        emissiveIntensity: 0.9,
         roughness: 0.25,
-        metalness: 0.05,
+        metalness: 0.02,
       }),
     );
     const diffuser = new THREE.Mesh(diffuserGeo, diffuserMat);
     diffuser.position.set(xMm * MM_TO_M, (yMm - 2.5) * MM_TO_M, zMm * MM_TO_M);
     diffuser.userData.partRole = 'hardware';
     diffuser.userData.isBacklightStrip = true;
+    diffuser.userData.ledDensityKey = '120_24';
     diffuser.userData.disposeMaterial = true;
     diffuser.castShadow = false;
     diffuser.receiveShadow = false;
@@ -1713,6 +1736,7 @@ export function buildFurnitureGroup(
         { x: 0, y: Math.max(-180, -mod.y * 0.15 - 35), z: carcassCenterZ + 35 },
         aluMat,
         renderMode,
+        { aimOffsetZM: -0.04, enclosedByDoor: false },
       );
     } else if (mod.kind === 'open-shelf') {
       const stripY = carcassBaseY + carcassH - metrics.t - 4;
@@ -1726,10 +1750,12 @@ export function buildFurnitureGroup(
         { x: 0, y: stripY - 65, z: carcassCenterZ + 45 },
         aluMat,
         renderMode,
+        { aimOffsetZM: -0.05, enclosedByDoor: false },
       );
     } else if (H > 1100) {
       const stripY = carcassBaseY + carcassH - metrics.t - 4;
       const stripZ = carcassCenterZ + carcassD / 2 - 36;
+      const hasOpaqueDoors = mod.doorCount > 0 && mod.kind !== 'wall-glass';
       addBacklightStrip(
         group,
         W - metrics.t * 2,
@@ -1739,6 +1765,7 @@ export function buildFurnitureGroup(
         { x: 0, y: stripY - 90, z: carcassCenterZ + 65 },
         aluMat,
         renderMode,
+        { aimOffsetZM: -0.05, enclosedByDoor: hasOpaqueDoors },
       );
     } else {
       const stripY = mod.hasPlinth ? plinthH - 3.5 : H - topThick - 4;
@@ -1752,6 +1779,7 @@ export function buildFurnitureGroup(
         { x: 0, y: Math.max(25, stripY - 12), z: stripZ + 48 },
         aluMat,
         renderMode,
+        { aimOffsetZM: -0.02, enclosedByDoor: false },
       );
     }
   }
@@ -1797,10 +1825,10 @@ export function buildRoomFeatureGroup(
       ? patchMaterialForSection(
           new THREE.MeshPhysicalMaterial({
             color: 0xdbeafe,
-            roughness: 0.08,
+            roughness: 0.06,
             metalness: 0.04,
             transparent: true,
-            opacity: 0.48,
+            opacity: 0.26,
             depthWrite: false,
             emissive: 0xe0f2fe,
             emissiveIntensity: 0.35,
@@ -1808,6 +1836,7 @@ export function buildRoomFeatureGroup(
         )
       : glassMat;
     const pane = addPartBox(group, W - frame * 2, H - frame * 2, 12, 0, H / 2, 0, paneMat, 'front', renderMode, 'wglass', false);
+    pane.castShadow = false;
     if (isShadedWindow) {
       pane.userData.isWindowGlass = true;
       pane.userData.disposeMaterial = true;
